@@ -58,6 +58,7 @@ internal class DataSession : IDataSession
     public int BatchSize { get; }
     public string DataUrl { get; }
 
+    private readonly ISessionContext _context;
     private readonly IControlPlane _control;
     private readonly string? _affinity;
     private readonly TransferParties _parties;
@@ -138,6 +139,7 @@ internal class DataSession : IDataSession
         ISessionContext context, string transferId, int batchSize, string dataUrl, string? affinity,
         TransferParties parties, IBatchSource batches, Func<IChunkSink> openSink)
     {
+        _context = context;
         _control = context;
         _affinity = affinity;
         _parties = parties;
@@ -201,6 +203,15 @@ internal class DataSession : IDataSession
     {
         _config.Logger.LogInformation("Starting Sender Session {TransferId}...", TransferId);
         _isSender = true;
+
+        if (_config.Options.MaxInFlightBatches is null
+            && _config.Options.ReceiveBufferCapacity is not null
+            && _context.TryClaimUnboundedSendWarning())
+        {
+            _config.Logger.LogWarning(
+                "Starting a send without WithMaxInFlightBatches configured: only WithReceiveCapacity is set, so the producer is not throttled by the send window.");
+        }
+
         Encrypt();
 
         _batchProcessor.StartSenderAsync(_cts.Token);
@@ -215,6 +226,15 @@ internal class DataSession : IDataSession
     {
         _config.Logger.LogInformation("Starting Receiver Session {TransferId}...", TransferId);
         _isSender = false;
+
+        if (_config.Options.ReceiveBufferCapacity is null
+            && _config.Options.MaxInFlightBatches is not null
+            && _context.TryClaimUnboundedReceiveWarning())
+        {
+            _config.Logger.LogWarning(
+                "Starting a receive without WithReceiveCapacity configured: only WithMaxInFlightBatches is set, so the receive buffer is unbounded.");
+        }
+
         Encrypt();
 
         await _batchProcessor.StartReceiverAsync();

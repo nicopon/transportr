@@ -230,6 +230,10 @@ public class HttpStreamManagerTests
         public Task ReportTransferAsync(string transferId, string? affinity, long items, long acks, CancellationToken cancellationToken) => Task.CompletedTask;
 
         public Task<bool> ProbeAsync(string transferId, string? affinity, CancellationToken cancellationToken) => Task.FromResult(false);
+
+        public bool TryClaimUnboundedSendWarning() => true;
+
+        public bool TryClaimUnboundedReceiveWarning() => true;
     }
 
     // Reuse StubLogger from others or duplicate for isolation

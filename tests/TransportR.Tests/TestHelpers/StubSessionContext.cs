@@ -45,10 +45,17 @@ internal class StubSessionContext : ISessionContext
     /// <summary>Whether the probe of a reconnecting session finds the hub answering; nobody answers by default.</summary>
     public bool ProbeAnswers { get; init; }
 
+    private int _unboundedSendWarned;
+    private int _unboundedReceiveWarned;
+
     // No hub behind this context: a heartbeat goes nowhere.
     public Task ReportTransferAsync(string transferId, string? affinity, long items, long acks, CancellationToken cancellationToken) => Task.CompletedTask;
 
     public Task<bool> ProbeAsync(string transferId, string? affinity, CancellationToken cancellationToken) => Task.FromResult(ProbeAnswers);
+
+    public bool TryClaimUnboundedSendWarning() => Interlocked.Exchange(ref _unboundedSendWarned, 1) == 0;
+
+    public bool TryClaimUnboundedReceiveWarning() => Interlocked.Exchange(ref _unboundedReceiveWarned, 1) == 0;
 }
 
 public class StubLogger : ILogger, IDisposable

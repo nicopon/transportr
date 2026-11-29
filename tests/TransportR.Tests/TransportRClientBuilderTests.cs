@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Logging;
 using TransportR.Client;
 using TransportR.Client.Sessions;
 using TransportR.Serialization.MessagePack;
@@ -193,5 +194,101 @@ public class TransportRClientBuilderTests
 
         Assert.Throws<InvalidOperationException>(() => client.OnTransferStarted(_ => Task.CompletedTask));
         Assert.Throws<InvalidOperationException>(() => client.OnSendRequested(_ => Task.CompletedTask));
+    }
+
+    [Fact]
+    public async Task AsymmetricBackpressure_WarnsOnceWhenUsedInUnboundedRole_AndNeverForMatchedSingleRole()
+    {
+        using var host = TestHubServerFactory.CreateHost();
+        var server = host.GetTestServer();
+        var bound = TimeSpan.FromSeconds(10);
+
+        // Matched single-role clients: sender has WithMaxInFlightBatches only, receiver has WithReceiveCapacity only.
+        var matchedSenderLogs = new LogRecorder();
+        var matchedReceiverLogs = new LogRecorder();
+        await using var matchedSender = new TransportRClientBuilder<string>()
+            .WithUrl("http://localhost")
+            .WithHttpMessageHandler(server.CreateHandler())
+            .WithWriteTransport(WriteTransportPolicy.SegmentsOnly)
+            .WithMessagePackSerialization()
+            .WithLoggerFactory(matchedSenderLogs.Factory)
+            .WithMaxInFlightBatches(4)
+            .Build();
+        await using var matchedReceiver = new TransportRClientBuilder<string>()
+            .WithUrl("http://localhost")
+            .WithHttpMessageHandler(server.CreateHandler())
+            .WithWriteTransport(WriteTransportPolicy.SegmentsOnly)
+            .WithMessagePackSerialization()
+            .WithLoggerFactory(matchedReceiverLogs.Factory)
+            .WithReceiveCapacity(maxItems: 100)
+            .Build();
+
+        var matchedReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        matchedReceiver.OnTransferStarted(async receive =>
+        {
+            await using (receive)
+            {
+                await foreach (var _ in receive.ReceiveAsync()) { }
+            }
+            matchedReceived.TrySetResult();
+        });
+        await matchedSender.ConnectAsync();
+        await matchedReceiver.ConnectAsync();
+
+        await using (var send = await matchedSender.InitTransferAsync(matchedReceiver.ClientId, batchSize: 4))
+        {
+            await send.SendAsync("a");
+            await send.CompleteAsync().WaitAsync(bound);
+        }
+        await matchedReceived.Task.WaitAsync(bound);
+
+        Assert.False(matchedSenderLogs.Has(LogLevel.Warning, "WithMaxInFlightBatches"));
+        Assert.False(matchedSenderLogs.Has(LogLevel.Warning, "WithReceiveCapacity"));
+        Assert.False(matchedReceiverLogs.Has(LogLevel.Warning, "WithMaxInFlightBatches"));
+        Assert.False(matchedReceiverLogs.Has(LogLevel.Warning, "WithReceiveCapacity"));
+
+        // Reversed roles across two transfers: each warns once on its unbounded role, not twice.
+        var unboundedSenderLogs = new LogRecorder();
+        var unboundedReceiverLogs = new LogRecorder();
+        await using var unboundedSender = new TransportRClientBuilder<string>()
+            .WithUrl("http://localhost")
+            .WithHttpMessageHandler(server.CreateHandler())
+            .WithWriteTransport(WriteTransportPolicy.SegmentsOnly)
+            .WithMessagePackSerialization()
+            .WithLoggerFactory(unboundedSenderLogs.Factory)
+            .WithReceiveCapacity(maxItems: 100)
+            .Build();
+        await using var unboundedReceiver = new TransportRClientBuilder<string>()
+            .WithUrl("http://localhost")
+            .WithHttpMessageHandler(server.CreateHandler())
+            .WithWriteTransport(WriteTransportPolicy.SegmentsOnly)
+            .WithMessagePackSerialization()
+            .WithLoggerFactory(unboundedReceiverLogs.Factory)
+            .WithMaxInFlightBatches(4)
+            .Build();
+
+        var receiveDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        unboundedReceiver.OnTransferStarted(async receive =>
+        {
+            await using (receive)
+            {
+                await foreach (var _ in receive.ReceiveAsync()) { }
+            }
+            receiveDone.TrySetResult();
+        });
+        await unboundedSender.ConnectAsync();
+        await unboundedReceiver.ConnectAsync();
+
+        for (var i = 0; i < 2; i++)
+        {
+            receiveDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using var send = await unboundedSender.InitTransferAsync(unboundedReceiver.ClientId, batchSize: 4);
+            await send.SendAsync("x");
+            await send.CompleteAsync().WaitAsync(bound);
+            await receiveDone.Task.WaitAsync(bound);
+        }
+
+        Assert.Single(unboundedSenderLogs.MessagesFrom(LogLevel.Warning), m => m.Contains("without WithMaxInFlightBatches", StringComparison.Ordinal));
+        Assert.Single(unboundedReceiverLogs.MessagesFrom(LogLevel.Warning), m => m.Contains("without WithReceiveCapacity", StringComparison.Ordinal));
     }
 }

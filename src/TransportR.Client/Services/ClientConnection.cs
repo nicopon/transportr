@@ -38,6 +38,8 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
     private readonly WriteTransportProbe? _probe;
 
     private bool _registered;
+    private int _unboundedSendWarned;
+    private int _unboundedReceiveWarned;
     private CancellationTokenSource? _presenceCts;
     private Task? _presenceTask;
     private TokenRenewer? _renewer;
@@ -93,6 +95,10 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
     public Task<string?> GetAccessTokenAsync(bool forceRefresh = false) => _channel.GetAccessTokenAsync(forceRefresh);
 
     public void RemoveSession(string transferId) => _removeSession(transferId);
+
+    public bool TryClaimUnboundedSendWarning() => Interlocked.Exchange(ref _unboundedSendWarned, 1) == 0;
+
+    public bool TryClaimUnboundedReceiveWarning() => Interlocked.Exchange(ref _unboundedReceiveWarned, 1) == 0;
 
     public async Task ConnectAsync(IEnumerable<string>? groups, CancellationToken cancellationToken)
     {

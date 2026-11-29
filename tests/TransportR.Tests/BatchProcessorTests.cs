@@ -369,6 +369,10 @@ public class BatchProcessorTests
         public Task ReportTransferAsync(string transferId, string? affinity, long items, long acks, CancellationToken cancellationToken) => Task.CompletedTask;
 
         public Task<bool> ProbeAsync(string transferId, string? affinity, CancellationToken cancellationToken) => Task.FromResult(false);
+
+        public bool TryClaimUnboundedSendWarning() => true;
+
+        public bool TryClaimUnboundedReceiveWarning() => true;
     }
 
     private class StubLogger : ILogger, IDisposable

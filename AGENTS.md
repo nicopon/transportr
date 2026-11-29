@@ -109,7 +109,7 @@ Each is described where its pointer leads. A change that undoes one is the owner
 ### Client and access
 
 - **Backpressure is opt-in at both ends, `null` by default**: the right figure depends on item size, which only the
-  caller knows, and `Build()` warns when neither is set. The sender's window counts batches, taken before serialization;
+  caller knows, and the client warns when a bound is missing. The sender's window counts batches, taken before serialization;
   the receiver's bound counts items and wire bytes and throttles, never stalls; a `BufferCapacity` that bounds nothing is
   refused (§5 in `ResilienceArchitecture.md`; the refusal in the XML docs of `BufferCapacity`).
 - **The item type sits on `IBatchSerializer<T>`**, so a serializer that cannot carry it is a compile error, not a throw

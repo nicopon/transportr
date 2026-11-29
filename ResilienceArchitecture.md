@@ -324,7 +324,8 @@ reached 1 038 MB on the receiver.
 
 Both are `null` by default because the right figure depends on item size, which only the caller knows: for
 record-sized payloads an unbounded buffer is a memory spike, for multi-megabyte ones it is the process. A guessed
-default would look handled and go unchecked. `Build()` warns when neither end is set.
+default would look handled and go unchecked. `Build()` warns when neither end is set, and a client that sets only one
+warns once when it first starts the role the other one bounds: a send without a window, a receive without a bound.
 
 **WAN and high-throughput sizing.** On a long round trip the sender's window, in bytes, must cover the bandwidth-delay
 product; the formula and worked figures are under "Sizing for WAN and high-throughput streaming" in

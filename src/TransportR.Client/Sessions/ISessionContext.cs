@@ -6,4 +6,9 @@ namespace TransportR.Client.Sessions;
 /// </summary>
 internal interface ISessionContext : ISessionConfig, IStreamTransport, IControlPlane
 {
+    /// <summary>True the first time it is asked on this client, so that its warning is logged once per client.</summary>
+    bool TryClaimUnboundedSendWarning();
+
+    /// <inheritdoc cref="TryClaimUnboundedSendWarning"/>
+    bool TryClaimUnboundedReceiveWarning();
 }
