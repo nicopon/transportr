@@ -65,8 +65,9 @@ public static class TransportRClientServiceCollectionExtensions
     }
 
     /// <summary>
-    /// Registers a singleton <see cref="ByteStreamClient"/>, giving <paramref name="configure"/> access
-    /// to the <see cref="IServiceProvider"/>.
+    /// Registers a singleton <see cref="ByteStreamClient"/> along with <see cref="IByteSender"/>
+    /// and <see cref="IByteReceiver"/>, giving <paramref name="configure"/> access to the
+    /// <see cref="IServiceProvider"/>.
     /// </summary>
     /// <remarks>
     /// Automatically wires <see cref="ILoggerFactory"/> and <see cref="TimeProvider"/> from the container
@@ -90,6 +91,8 @@ public static class TransportRClientServiceCollectionExtensions
             return builder.Build();
         });
 
+        services.TryAddSingleton<IByteSender>(sp => sp.GetRequiredService<ByteStreamClient>());
+        services.TryAddSingleton<IByteReceiver>(sp => sp.GetRequiredService<ByteStreamClient>());
         return services;
     }
 

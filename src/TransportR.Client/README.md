@@ -283,14 +283,17 @@ public interface IDataReceiver<T> : IDataClient
 The handles of a byte-stream transfer, which `ByteStreamClient` opens: raw bytes, no item type and no
 serializer. `ByteSend` has `WriteAsync(ReadOnlyMemory<byte>)`, `CopyFromAsync(Stream)` and `CompleteAsync`;
 `ByteReceive` has `ReadAsync(Memory<byte>)`, `CopyToAsync(Stream)` and `WaitForCompletionAsync`. Both are
-abstract, like `Send<T>` and `Receive<T>`, and are disposed once the transfer has ended.
+abstract, like `Send<T>` and `Receive<T>`, and are disposed once the transfer has ended. `ByteStreamClient`
+implements `IByteSender` and `IByteReceiver`: the members of `IDataSender<T>` and `IDataReceiver<T>` over these
+handles, without a batch size.
 
 ### Dependency injection and `TimeProvider`
 
 Register a singleton client in ASP.NET Core or Generic Host applications with `AddTransportRClient<T>` or
 `AddByteStreamClient`. Both extensions pre-wire `ILoggerFactory` and `TimeProvider` from the container (which
-`configure` may override) and register `IDataSender<T>` / `IDataReceiver<T>` for typed clients; the host calls
-`ConnectAsync` (for example from a `BackgroundService`).
+`configure` may override) and register `IDataSender<T>` / `IDataReceiver<T>` for typed clients and
+`IByteSender` / `IByteReceiver` for byte-stream clients; the host calls `ConnectAsync` (for example from a
+`BackgroundService`).
 
 ```csharp
 builder.Services.AddTransportRClient<Order>((sp, client) => client

@@ -112,8 +112,12 @@ public class ClientServiceCollectionTests
         await using var senderSp = senderServices.BuildServiceProvider();
         await using var receiverSp = receiverServices.BuildServiceProvider();
 
-        var sender = senderSp.GetRequiredService<ByteStreamClient>();
-        var receiver = receiverSp.GetRequiredService<ByteStreamClient>();
+        var sender = senderSp.GetRequiredService<IByteSender>();
+        var receiver = receiverSp.GetRequiredService<IByteReceiver>();
+        Assert.Same(senderSp.GetRequiredService<ByteStreamClient>(), sender);
+        Assert.Same(senderSp.GetRequiredService<IByteReceiver>(), sender);
+        Assert.Same(receiverSp.GetRequiredService<ByteStreamClient>(), receiver);
+        Assert.Same(receiverSp.GetRequiredService<IByteSender>(), receiver);
 
         using var received = new MemoryStream();
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

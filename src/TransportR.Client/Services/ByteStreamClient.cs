@@ -23,7 +23,7 @@ namespace TransportR.Client;
 /// <see cref="TransportRClient{T}"/> does for items.
 /// </para>
 /// </remarks>
-public sealed class ByteStreamClient : IDataClient, IAsyncDisposable
+public sealed class ByteStreamClient : IByteSender, IByteReceiver, IAsyncDisposable
 {
     // The batch size its sessions carry: a byte client cuts its batches by size, and has no count.
     private const int RequestedBatchSize = 1000;

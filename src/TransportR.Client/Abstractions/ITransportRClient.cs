@@ -1,5 +1,3 @@
-// Re-export abstract classes from Abstractions namespace for backward compatibility
-
 namespace TransportR.Client;
 
 /// <summary>
@@ -138,6 +136,72 @@ public interface IDataSender<T> : IDataClient
     /// <paramref name="group"/> is null, empty or whitespace. Raised by the call, before any request.
     /// </exception>
     /// <exception cref="HubRequestFailedException">The hub refused the request.</exception>
+    Task<List<ClientInfo>> GetReceiversAsync(string group, CancellationToken cancellationToken = default);
+}
+
+/// <summary>
+/// Interface for a client that can receive byte-stream transfers.
+/// </summary>
+public interface IByteReceiver : IDataClient
+{
+    /// <summary>
+    /// Registers the handler called when a new transfer is initiated targeting this receiver.
+    /// </summary>
+    /// <param name="handler">The handler reading from each transfer handle.</param>
+    /// <remarks>
+    /// Only one handler may be registered per client. Calling this method more than once throws
+    /// <see cref="InvalidOperationException"/>. The handler owns the handle and must dispose it;
+    /// what a failure of the handler does, before it returns or after, is as for
+    /// <see cref="IDataReceiver{T}.OnTransferStarted"/>.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="handler"/> is <c>null</c>.</exception>
+    /// <exception cref="InvalidOperationException">A handler is already registered.</exception>
+    void OnTransferStarted(Func<ByteReceive, Task> handler);
+}
+
+/// <summary>
+/// Interface for a client that can send byte-stream transfers.
+/// </summary>
+public interface IByteSender : IDataClient
+{
+    /// <summary>
+    /// Initiates a new transfer to the specified target client.
+    /// </summary>
+    /// <param name="targetClientId">The ID of the receiver client.</param>
+    /// <param name="cancellationToken">Token to cancel the transfer initiation.</param>
+    /// <returns>A handle to write the bytes through.</returns>
+    /// <exception cref="HubRequestFailedException">
+    /// The hub refused the transfer, or the handshake failed: the receiver is unknown, unreachable or
+    /// refused it, or it timed out.
+    /// </exception>
+    Task<ByteSend> InitTransferAsync(Guid targetClientId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Registers the handler called when the application hosting the hub opens a transfer from this
+    /// client, rather than this client calling <see cref="InitTransferAsync"/>.
+    /// </summary>
+    /// <param name="handler">The handler sending through each transfer handle.</param>
+    /// <remarks>
+    /// Only one handler may be registered per client. Calling this method more than once throws
+    /// <see cref="InvalidOperationException"/>. The handler owns the handle, as with
+    /// <see cref="IByteReceiver.OnTransferStarted"/>: it sends through it, completes it and disposes it;
+    /// what a failure of the handler does, before it returns or after, is as for
+    /// <see cref="IDataSender{T}.OnSendRequested"/>. With no handler attached the client refuses such
+    /// transfers, and the host's request fails.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="handler"/> is <c>null</c>.</exception>
+    /// <exception cref="InvalidOperationException">A handler is already registered.</exception>
+    void OnSendRequested(Func<ByteSend, Task> handler);
+
+    /// <summary>
+    /// Gets a list of receivers that this client is authorized to send data to.
+    /// </summary>
+    /// <param name="cancellationToken">Token to cancel the request.</param>
+    /// <returns>List of authorized receiver clients.</returns>
+    /// <exception cref="HubRequestFailedException">The hub refused the request.</exception>
+    Task<List<ClientInfo>> GetReceiversAsync(CancellationToken cancellationToken = default);
+
+    /// <inheritdoc cref="IDataSender{T}.GetReceiversAsync(string, CancellationToken)"/>
     Task<List<ClientInfo>> GetReceiversAsync(string group, CancellationToken cancellationToken = default);
 }
 
