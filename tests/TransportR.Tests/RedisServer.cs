@@ -164,8 +164,17 @@ internal sealed class RedisServer : IAsyncDisposable
                 CreateNoWindow = true
             };
             using var process = Process.Start(psi);
-            process?.WaitForExit(2000);
-            return process?.ExitCode == 0;
+            if (process == null) return false;
+
+            // A loaded machine can take seconds to answer, and an exit code read before the process has
+            // ended throws, which read as no Docker and skipped every Redis test.
+            if (!process.WaitForExit(TimeSpan.FromSeconds(15)))
+            {
+                process.Kill();
+                return false;
+            }
+
+            return process.ExitCode == 0;
         }
         catch
         {
