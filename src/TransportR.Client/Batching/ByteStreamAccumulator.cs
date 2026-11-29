@@ -106,6 +106,7 @@ internal sealed class ByteStreamAccumulator : Accumulator<RecyclableMemoryStream
         if (IsReleased)
             throw new OperationCanceledException("The accumulator no longer accepts bytes.");
 
+        EnsureBatchIdAvailable();
         await TakeSlotAsync(ct);
 
         RecyclableMemoryStream? batch = null;
@@ -132,14 +133,13 @@ internal sealed class ByteStreamAccumulator : Accumulator<RecyclableMemoryStream
 
         try
         {
-            // Not ct: only a closed channel may refuse the batch, the one refusal caught below. A
-            // batch refused for a cancellation would be held by nobody.
+            // Not ct: the channel is unbounded, so HandOffAsync fails only when the channel is
+            // closed or the batch-id ceiling is reached, never from caller cancellation.
             await HandOffAsync(batch, CancellationToken.None);
         }
-        catch (ChannelClosedException)
+        catch
         {
-            // Unbounded, so this fails only once the channel is complete: abandoned, disposed, or
-            // completed before this batch was opened. Nobody would read the batch.
+            // The channel did not take ownership, so nobody else will dispose the batch or return its slot.
             batch.Dispose();
             ReleaseSlot();
             throw;

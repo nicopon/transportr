@@ -36,7 +36,7 @@ internal sealed class ItemBatchSource<T>(
     {
         _streams ??= new RecyclableMemoryStreamManager();
         _releaseSlot = releaseSlot;
-        _accumulator = new BatchAccumulator<T>(batchSize, flushIntervalMs, inFlightSlots, timeProvider);
+        _accumulator = new BatchAccumulator<T>(batchSize, flushIntervalMs, inFlightSlots, timeProvider, releaseSlot);
     }
 
     public void StartFlushInterval() => Accumulator.StartFlushInterval();

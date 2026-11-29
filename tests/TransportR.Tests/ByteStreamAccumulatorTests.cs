@@ -357,6 +357,22 @@ public class ByteStreamAccumulatorTests
     }
 
     [Fact]
+    public async Task AddAsync_AtMaxBatchId_ThrowsBeforeTakingSlotOrRentingStream()
+    {
+        var slots = Window(1);
+        using var accumulator = Create(slots);
+        accumulator.NextBatchId = int.MaxValue;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => accumulator.AddAsync(Sequence(Budget)).AsTask());
+
+        Assert.Equal(1, slots.CurrentCount);
+        Assert.Equal(0, _releases);
+        Assert.Equal(0, _streams.Created);
+        Assert.Equal(0, _streams.Disposed);
+        Assert.False(accumulator.BatchReader.TryRead(out _));
+    }
+
+    [Fact]
     public async Task Abandon_RacingAProducer_DisposesEveryStreamOnce_AndNeverUnderTheProducer()
     {
         for (var round = 0; round < 25; round++)

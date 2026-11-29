@@ -135,14 +135,32 @@ internal abstract class Accumulator<TBatch> : IDisposable
     }
 
     /// <summary>
+    /// Refuses a batch that would overflow the signed 32-bit wire identifier into negative values.
+    /// Called under the lock.
+    /// </summary>
+    protected void EnsureBatchIdAvailable()
+    {
+        if (_batchId == int.MaxValue)
+            throw new InvalidOperationException("The transfer has reached the maximum number of batches (2^31 - 1).");
+    }
+
+    /// <summary>
     /// Publishes <paramref name="batch"/> under the next number. Called under the lock. The number is
     /// spent even when the channel refuses the batch, which it does once complete, or with
     /// <paramref name="ct"/> already cancelled.
     /// </summary>
     protected ValueTask HandOffAsync(TBatch batch, CancellationToken ct)
     {
+        EnsureBatchIdAvailable();
+
         _lastFlushTime = _time.GetUtcNow().UtcDateTime;
         return _batchChannel.Writer.WriteAsync((batch, _batchId++), ct);
+    }
+
+    internal int NextBatchId
+    {
+        get => _batchId;
+        set => _batchId = value;
     }
 
     private async Task FlushIntervalLoop(CancellationToken token)

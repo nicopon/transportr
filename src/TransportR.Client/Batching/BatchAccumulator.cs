@@ -12,14 +12,21 @@ namespace TransportR.Client.Batching;
 internal class BatchAccumulator<T> : Accumulator<List<T>>
 {
     private readonly int _batchSize;
+    private readonly Action? _releaseSlot;
     private List<T> _items;
 
-    public BatchAccumulator(int batchSize, int flushIntervalMs, SemaphoreSlim? inFlightSlots = null, TimeProvider? timeProvider = null)
+    public BatchAccumulator(
+        int batchSize,
+        int flushIntervalMs,
+        SemaphoreSlim? inFlightSlots = null,
+        TimeProvider? timeProvider = null,
+        Action? releaseSlot = null)
         : base(flushIntervalMs, inFlightSlots, timeProvider)
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(batchSize, 0, nameof(batchSize));
 
         _batchSize = batchSize;
+        _releaseSlot = releaseSlot;
         _items = new List<T>(batchSize);
     }
 
@@ -33,6 +40,7 @@ internal class BatchAccumulator<T> : Accumulator<List<T>>
         await Lock.WaitAsync(ct);
         try
         {
+            if (_items.Count == 0) EnsureBatchIdAvailable();
             _items.Add(item);
             if (_items.Count >= _batchSize)
             {
@@ -55,6 +63,7 @@ internal class BatchAccumulator<T> : Accumulator<List<T>>
         {
             foreach (var item in items)
             {
+                if (_items.Count == 0) EnsureBatchIdAvailable();
                 _items.Add(item);
                 if (_items.Count >= _batchSize)
                 {
@@ -78,6 +87,8 @@ internal class BatchAccumulator<T> : Accumulator<List<T>>
     {
         if (_items.Count == 0) return;
 
+        EnsureBatchIdAvailable();
+
         // Take an in-flight slot BEFORE handing the batch off. This is the only point at which the
         // producer can be made to wait for the receiver.
         await TakeSlotAsync(ct);
@@ -85,7 +96,16 @@ internal class BatchAccumulator<T> : Accumulator<List<T>>
         var batchToSend = _items;
         _items = new List<T>(_batchSize);
 
-        // The channel is unbounded, so this never blocks - the slot taken above is the bound.
-        await HandOffAsync(batchToSend, ct);
+        try
+        {
+            // Not ct: the channel is unbounded, so HandOffAsync fails only when the channel was
+            // completed under us; nobody else will return the slot taken above.
+            await HandOffAsync(batchToSend, CancellationToken.None);
+        }
+        catch
+        {
+            if (HasWindow) _releaseSlot?.Invoke();
+            throw;
+        }
     }
 }

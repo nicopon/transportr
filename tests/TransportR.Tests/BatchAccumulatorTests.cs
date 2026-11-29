@@ -293,4 +293,46 @@ public class BatchAccumulatorTests
         // Assert
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => blocked.WaitAsync(TimeSpan.FromSeconds(5)));
     }
+
+    [Fact]
+    public async Task AddAsync_AtMaxBatchId_ThrowsInsteadOfWrappingNegative()
+    {
+        using var slots = new SemaphoreSlim(1, 1);
+        using var accumulator = new BatchAccumulator<int>(batchSize: 2, flushIntervalMs: 60000, inFlightSlots: slots, releaseSlot: () => slots.Release());
+        accumulator.NextBatchId = int.MaxValue - 1;
+
+        // The last valid batch id succeeds.
+        await accumulator.AddAsync(1);
+        await accumulator.AddAsync(2);
+        Assert.True(accumulator.BatchReader.TryRead(out var last));
+        Assert.Equal(int.MaxValue - 1, last.BatchId);
+        slots.Release();
+
+        // A partial batch at int.MaxValue fails on the first item, before buffering or taking a slot.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => accumulator.AddAsync(3).AsTask());
+        Assert.Equal(1, slots.CurrentCount);
+        Assert.False(accumulator.BatchReader.TryRead(out _));
+    }
+
+    [Fact]
+    public async Task AddAsync_AfterCompleteAsync_ReleasesClaimedSlotWhenHandOffFails()
+    {
+        using var slots = new SemaphoreSlim(1, 1);
+        var releases = 0;
+        using var accumulator = new BatchAccumulator<int>(
+            batchSize: 1,
+            flushIntervalMs: 60000,
+            inFlightSlots: slots,
+            releaseSlot: () =>
+            {
+                Interlocked.Increment(ref releases);
+                slots.Release();
+            });
+        await accumulator.CompleteAsync();
+
+        await Assert.ThrowsAsync<System.Threading.Channels.ChannelClosedException>(() => accumulator.AddAsync(1).AsTask());
+
+        Assert.Equal(1, slots.CurrentCount);
+        Assert.Equal(1, releases);
+    }
 }
