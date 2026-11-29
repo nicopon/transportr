@@ -176,17 +176,18 @@ A client keeps the hub holding a token that has not run out, and the hub closes 
 - **A token without a group scope is not a refusal.** A valid token of the registered subject that carries no
   `transportr:group:*` scope withdraws every right, and is applied.
 - **Fail closed.** `AccessSweepService` judges again, every `AccessSweepIntervalSeconds` (5 s), each client whose events
-  stream the instance holds or that takes part in a transfer it runs (the only ones it can close or end), and after
-  each renewal, so groups follow the token. The same pass runs when the host calls `IAccessReconciler`: a host that
-  changes its own policy thus applies a withdrawal to what is already running, without waiting for anyone.
+  stream the instance holds or that takes part in a transfer it runs (the only ones it can close or end); each client
+  token renewal runs the same pass immediately so groups follow the token. A withdrawal written by the host takes effect
+  on the next sweep of each instance holding the client's stream or transfers, within `AccessSweepIntervalSeconds`.
   - **Token run out** (plus `TokenExpiryMarginSeconds`, 0 by default): the client's transfers end, so that it and its
     peer are told, then its events stream closes, with a warning that no renewal was received.
   - **A transfer whose groups the flow control no longer lets reach each other**: it ends; the stream stays.
   - **No group left**: every transfer ends, the stream closes, and the client that comes back is refused while its
     identity holds none.
 
-  A host that owns its clients' groups and runs the hub writes them first (`IStateStore.RenewClientAsync`, for each
-  registration of the subject), then reconciles the client.
+  A host that owns its clients' groups writes them through `IStateStore.RenewClientAsync` (for each registration of the
+  subject); new handshakes see the change immediately, and the next sweep on the instance holding the client's stream or
+  transfers applies it to what is already running (within `AccessSweepIntervalSeconds`).
 - **The client comes back.** A stream the hub closes is opened again by the client, with jittered, capped
   delays and no limit, and each opening registers it. Opening it takes a token from the provider when the one held
   is near its expiry, as it is after one ran out, so while the identity provider is down the client stays out.
@@ -200,8 +201,9 @@ For a deployment ("Deploying the hub" in `src/TransportR.Hub/README.md` has the 
 - The margin governs the hub's own decisions. Opening a stream or sending a request is judged by the host's JwtBearer
   middleware against its own `ClockSkew`, so a margin beyond that keeps open what is open and admits nothing new.
 - A token is a bearer token: an older one that has not expired can be presented again, and a right withdrawn at the
-  identity provider reaches the hub as fast as tokens are renewed. A withdrawal decided by the host does not wait:
-  see `IAccessReconciler`.
+  identity provider reaches the hub as fast as tokens are renewed. A withdrawal written by the host through
+  `IStateStore.RenewClientAsync` does not wait for token renewal: it applies within `AccessSweepIntervalSeconds` (5 s
+  by default).
 
 ---
 
