@@ -1,5 +1,4 @@
 using System.Buffers;
-using System.Buffers.Binary;
 using System.Security.Cryptography;
 using Microsoft.Extensions.Logging;
 using TransportR.Client.Configuration;
@@ -192,29 +191,26 @@ internal sealed class SessionEncryption : IDisposable
     }
 
     /// <summary>
-    /// Seals a batch body, its 4-byte count then its payload, into a body of the same layout whose
-    /// payload is the ciphertext and the tag, sealed under the header it is written with. Once: a resend
-    /// writes the sealed body again, so no nonce covers two plaintexts.
+    /// Seals a batch plaintext into ciphertext and tag, sealed under the header it is written with.
+    /// Once: a resend writes the sealed body again, so no nonce covers two plaintexts.
     /// </summary>
-    /// <returns>The sealed body, the caller's to dispose.</returns>
-    public PooledPayload Seal(ChunkType sealedType, int batchId, ReadOnlySequence<byte> body)
+    /// <returns>The sealed payload, the caller's to dispose.</returns>
+    public PooledPayload Seal(ChunkType sealedType, int batchId, int count, ReadOnlySequence<byte> plaintext)
     {
         var cipher = Keyed();
-        var plaintext = body.Slice(sizeof(int));
         var plaintextLength = checked((int)plaintext.Length);
         var sealedLength = checked(plaintextLength + EndToEndCipher.TagSize);
 
-        var sealedBody = new PooledPayload(sizeof(int) + sealedLength);
+        var sealedBody = new PooledPayload(sealedLength);
         try
         {
             var span = sealedBody.Memory.Span;
-            body.Slice(0, sizeof(int)).CopyTo(span);
-            plaintext.CopyTo(span[sizeof(int)..]);
+            plaintext.CopyTo(span);
 
             // The header ChunkIO writes for this body, byte for byte: the tag covers it.
-            var header = ChunkHeader.CreateBatch(_transferId, batchId, BinaryPrimitives.ReadInt32LittleEndian(span), sealedLength)
+            var header = ChunkHeader.CreateBatch(_transferId, batchId, count, sealedLength)
                 with { Type = sealedType };
-            cipher.Seal(header, span.Slice(sizeof(int), plaintextLength), span.Slice(sizeof(int), sealedLength));
+            cipher.Seal(header, span[..plaintextLength], span);
             return sealedBody;
         }
         catch

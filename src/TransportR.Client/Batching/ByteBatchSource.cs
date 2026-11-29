@@ -5,7 +5,7 @@ namespace TransportR.Client.Batching;
 
 /// <summary>
 /// The bytes of a transfer, cut into batches by a <see cref="ByteStreamAccumulator"/> and handed to
-/// the send worker as they were cut: each is a body already, its length in front.
+/// the send worker as they were cut.
 /// </summary>
 internal sealed class ByteBatchSource(
     int batchBytes,
@@ -37,7 +37,7 @@ internal sealed class ByteBatchSource(
 
     public ValueTask<OutgoingBatch?> TryReadAsync(CancellationToken ct) =>
         ValueTask.FromResult<OutgoingBatch?>(Accumulator.BatchReader.TryRead(out var next)
-            ? new OutgoingBatch(next.Batch, next.BatchId, Count: 0)
+            ? new OutgoingBatch(next.Batch, next.BatchId, Count: checked((int)next.Batch.Length))
             : null);
 
     public ValueTask CompleteAsync(CancellationToken ct) => Accumulator.CompleteAsync(ct);

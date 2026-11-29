@@ -45,8 +45,7 @@ internal sealed class ItemBatchSource<T>(
         Accumulator.BatchReader.WaitToReadAsync(ct);
 
     /// <summary>
-    /// Reads the next batch and serializes it behind its item count. A batch that cannot be
-    /// serialized gives its slot back.
+    /// Reads the next batch and serializes it. A batch that cannot be serialized gives its slot back.
     /// </summary>
     public async ValueTask<OutgoingBatch?> TryReadAsync(CancellationToken ct)
     {
@@ -57,8 +56,6 @@ internal sealed class ItemBatchSource<T>(
         try
         {
             body = _streams!.GetStream();
-            var countBytes = BitConverter.GetBytes(items.Count);
-            await body.WriteAsync(countBytes.AsMemory(), ct);
             await serializer.SerializeBatchAsync(body, items);
         }
         catch

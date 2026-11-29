@@ -14,11 +14,17 @@ internal class BatchEntry
     private int _refCount = 1; // 1 reference from the Dictionary / Creator
     private readonly object _lock = new();
 
+    /// <summary>
+    /// The chunk header count: item count for item batches, plaintext byte length for byte-stream batches.
+    /// </summary>
+    public int Count { get; }
+
     /// <param name="owner">What <paramref name="body"/> lives in. The entry owns it from here on.</param>
-    public BatchEntry(IDisposable owner, ReadOnlySequence<byte> body)
+    public BatchEntry(IDisposable owner, ReadOnlySequence<byte> body, int count)
     {
         _owner = owner;
         _body = body;
+        Count = count;
     }
 
     /// <summary>

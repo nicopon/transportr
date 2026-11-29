@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Threading.Channels;
 using Microsoft.IO;
 using TransportR.Client.Batching;
@@ -36,9 +35,8 @@ public class ByteStreamAccumulatorTests
     {
         Assert.True(accumulator.BatchReader.TryRead(out var handed), "No batch was handed off.");
         using var batch = handed.Batch;
-        var buffer = batch.GetBuffer();
-        return (handed.BatchId, BinaryPrimitives.ReadInt32LittleEndian(buffer),
-            buffer.AsSpan(sizeof(int), (int)batch.Length - sizeof(int)).ToArray());
+        var length = (int)batch.Length;
+        return (handed.BatchId, length, batch.GetBuffer().AsSpan(0, length).ToArray());
     }
 
     private static List<(int BatchId, int Length, byte[] Body)> TakeAll(ByteStreamAccumulator accumulator)
@@ -84,8 +82,7 @@ public class ByteStreamAccumulatorTests
 
         var handed = await accumulator.BatchReader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
         using var batch = handed.Batch;
-        Assert.Equal(Budget - 1 + sizeof(int), batch.Length);
-        Assert.Equal(Budget - 1, BinaryPrimitives.ReadInt32LittleEndian(batch.GetBuffer()));
+        Assert.Equal(Budget - 1, batch.Length);
     }
 
     [Fact]
@@ -201,13 +198,13 @@ public class ByteStreamAccumulatorTests
     [Fact]
     public async Task Exit2_CompleteAsync_WithAnOpenBatchStillEmpty_SendsNothing_AndGivesBothBack()
     {
-        // A stream that refuses to grow past the length prefix: the append that follows the opening
-        // of the batch throws, which leaves it open and empty.
+        // A stream whose capacity is smaller than the first write: opening the batch succeeds, then
+        // the write throws before appending anything, leaving the batch open and empty.
         var streams = new CountedStreams(new RecyclableMemoryStreamManager(
-            new RecyclableMemoryStreamManager.Options { BlockSize = sizeof(int), MaximumStreamCapacity = sizeof(int) }));
+            new RecyclableMemoryStreamManager.Options { BlockSize = 1, MaximumStreamCapacity = 1 }));
         var slots = Window(1);
         using var accumulator = Create(slots, streams: streams);
-        await Assert.ThrowsAnyAsync<Exception>(() => accumulator.AddAsync(Sequence(1)).AsTask());
+        await Assert.ThrowsAnyAsync<Exception>(() => accumulator.AddAsync(Sequence(2)).AsTask());
         Assert.Equal(0, slots.CurrentCount);
         Assert.Equal(1, streams.Created);
 

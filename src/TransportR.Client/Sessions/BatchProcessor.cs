@@ -1,5 +1,4 @@
 using System.Buffers;
-using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
@@ -287,8 +286,7 @@ internal class BatchProcessor : IAsyncDisposable
         try
         {
             // Refused here rather than by a receiver at the same bound, after the whole batch has crossed.
-            // The payload on the wire is the body less its 4-byte count.
-            var payloadLength = batch.Body.Length - sizeof(int);
+            var payloadLength = batch.Body.Length;
             if (payloadLength > _context.Options.MaxBatchBytes)
                 throw new InvalidOperationException(
                     $"A batch of {payloadLength} bytes is over WithMaxBatchBytes ({_context.Options.MaxBatchBytes} bytes).");
@@ -299,13 +297,13 @@ internal class BatchProcessor : IAsyncDisposable
                 // be the receiver's too. Sealed once, here: every write of the batch, a resend included,
                 // writes these bytes.
                 await encryption.WaitForKeysAsync(ct);
-                var sealedBody = encryption.Seal(_batchType, batch.BatchId, batch.Body.GetReadOnlySequence());
-                entry = new BatchEntry(sealedBody, new ReadOnlySequence<byte>(sealedBody.Memory));
+                var sealedBody = encryption.Seal(_batchType, batch.BatchId, batch.Count, batch.Body.GetReadOnlySequence());
+                entry = new BatchEntry(sealedBody, new ReadOnlySequence<byte>(sealedBody.Memory), batch.Count);
                 batch.Body.Dispose();
             }
             else
             {
-                entry = new BatchEntry(batch.Body, batch.Body.GetReadOnlySequence());
+                entry = new BatchEntry(batch.Body, batch.Body.GetReadOnlySequence(), batch.Count);
             }
             await RegisterBatchAsync(entry, batch.BatchId, batch.Count, () => registered = true, ct);
         }
@@ -341,10 +339,10 @@ internal class BatchProcessor : IAsyncDisposable
     }
 
     /// <summary>
-    /// Registers a batch - its 4-byte count, then its body, held by <paramref name="entry"/> - as
-    /// unacknowledged and queues it for the write loop. <paramref name="onRegistered"/> runs once the
-    /// entry is in <see cref="_unackedBatches"/>: from then on, the ack path owns the batch's slot and
-    /// the entry's first reference.
+    /// Registers a batch held by <paramref name="entry"/> as unacknowledged and queues it for the
+    /// write loop. <paramref name="onRegistered"/> runs once the entry is in
+    /// <see cref="_unackedBatches"/>: from then on, the ack path owns the batch's slot and the
+    /// entry's first reference.
     /// </summary>
     private async Task RegisterBatchAsync(
         BatchEntry entry, int batchId, int count, Action onRegistered, CancellationToken ct)
@@ -358,7 +356,8 @@ internal class BatchProcessor : IAsyncDisposable
         entry.TryRetain();
 
         Interlocked.Increment(ref _pendingBatches);
-        Interlocked.Add(ref _itemsSent, count);
+        // The count of a batch of bytes is its length, not items.
+        if (_batchType is ChunkType.Batch or ChunkType.SealedBatch) Interlocked.Add(ref _itemsSent, count);
 
         UpdateMaxBatchIdSent(batchId);
 
@@ -669,7 +668,7 @@ internal class BatchProcessor : IAsyncDisposable
 
         try
         {
-            await ChunkIO.WriteBatchAsync(outputStream, transferGuid, _batchType, batchId, ReadCount(body), body.Slice(sizeof(int)), token);
+            await ChunkIO.WriteBatchAsync(outputStream, transferGuid, _batchType, batchId, entry.Count, body, token);
             Interlocked.Add(ref _payloadBytes, body.Length);
             return true;
         }
@@ -677,13 +676,6 @@ internal class BatchProcessor : IAsyncDisposable
         {
             entry.Release();
         }
-    }
-
-    private static int ReadCount(ReadOnlySequence<byte> body)
-    {
-        Span<byte> count = stackalloc byte[sizeof(int)];
-        body.Slice(0, sizeof(int)).CopyTo(count);
-        return BinaryPrimitives.ReadInt32LittleEndian(count);
     }
 
 

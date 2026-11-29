@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Threading.Channels;
 using Microsoft.IO;
 
@@ -11,7 +10,7 @@ namespace TransportR.Client.Batching;
 /// </summary>
 /// <remarks>
 /// <para>
-/// A batch is a <see cref="RecyclableMemoryStream"/> holding a 4-byte length, then the body. Its
+/// A batch is a <see cref="RecyclableMemoryStream"/> holding the raw payload bytes. Its
 /// in-flight slot is taken when an empty batch receives its first byte, <b>before</b> the stream is
 /// rented: a full window parks the producer before it holds any batch memory, which is what bounds
 /// that memory by budget × window. The slot leaves with the batch on the channel; the reader of the
@@ -26,8 +25,6 @@ namespace TransportR.Client.Batching;
 /// </remarks>
 internal sealed class ByteStreamAccumulator : Accumulator<RecyclableMemoryStream>
 {
-    private const int LengthPrefixBytes = sizeof(int);
-
     private readonly int _batchBytes;
     private readonly RecyclableMemoryStreamManager _streams;
     private readonly Action _releaseSlot;
@@ -97,7 +94,7 @@ internal sealed class ByteStreamAccumulator : Accumulator<RecyclableMemoryStream
         else DiscardCurrent();
     }
 
-    private int BodyLength => (int)_current!.Length - LengthPrefixBytes;
+    private int BodyLength => (int)_current!.Length;
 
     /// <summary>
     /// Takes a slot, then rents the batch. Must be called under lock, with no batch open.
@@ -115,9 +112,6 @@ internal sealed class ByteStreamAccumulator : Accumulator<RecyclableMemoryStream
         try
         {
             batch = _streams.GetStream();
-            // Room for the length, written when the batch is cut.
-            batch.SetLength(LengthPrefixBytes);
-            batch.Position = LengthPrefixBytes;
         }
         catch
         {
@@ -134,9 +128,7 @@ internal sealed class ByteStreamAccumulator : Accumulator<RecyclableMemoryStream
     protected override async ValueTask FlushAsync(CancellationToken ct)
     {
         var batch = _current!;
-        var bodyLength = BodyLength;
         _current = null;
-        WriteLength(batch, bodyLength);
 
         try
         {
@@ -152,14 +144,6 @@ internal sealed class ByteStreamAccumulator : Accumulator<RecyclableMemoryStream
             ReleaseSlot();
             throw;
         }
-    }
-
-    private static void WriteLength(RecyclableMemoryStream batch, int bodyLength)
-    {
-        Span<byte> length = stackalloc byte[LengthPrefixBytes];
-        BinaryPrimitives.WriteInt32LittleEndian(length, bodyLength);
-        batch.Position = 0;
-        batch.Write(length);
     }
 
     protected override void OnReleased() => _ = DiscardHeldAsync();
