@@ -235,34 +235,3 @@ internal static class ChunkIO
         }
     }
 }
-
-/// <summary>
-/// Represents a chunk read from the stream.
-/// </summary>
-internal readonly struct ChunkData : IDisposable
-{
-    /// <summary>Chunk header.</summary>
-    public ChunkHeader Header { get; }
-
-    /// <summary>Payload memory owner (null for control messages).</summary>
-    private readonly IMemoryOwner<byte>? _payloadOwner;
-
-    /// <summary>Actual payload length.</summary>
-    private readonly int _payloadLength;
-
-    public ChunkData(ChunkHeader header, IMemoryOwner<byte>? payloadOwner, int payloadLength)
-    {
-        Header = header;
-        _payloadOwner = payloadOwner;
-        _payloadLength = payloadLength;
-    }
-
-    /// <summary>Payload data (empty for control messages).</summary>
-    public ReadOnlyMemory<byte> Payload => _payloadOwner?.Memory[.._payloadLength] ?? ReadOnlyMemory<byte>.Empty;
-
-    /// <summary>Returns the payload memory to the pool.</summary>
-    public void Dispose()
-    {
-        _payloadOwner?.Dispose();
-    }
-}

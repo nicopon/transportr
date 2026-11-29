@@ -119,3 +119,27 @@ internal sealed class TestByteBatchProcessor(
         }
     }
 }
+
+/// <summary>
+/// Test chunk pairing a header with an owned payload slice.
+/// </summary>
+internal readonly struct ChunkData : IDisposable
+{
+    public ChunkHeader Header { get; }
+    private readonly IMemoryOwner<byte>? _payloadOwner;
+    private readonly int _payloadLength;
+
+    public ChunkData(ChunkHeader header, IMemoryOwner<byte>? payloadOwner, int payloadLength)
+    {
+        Header = header;
+        _payloadOwner = payloadOwner;
+        _payloadLength = payloadLength;
+    }
+
+    public ReadOnlyMemory<byte> Payload => _payloadOwner?.Memory[.._payloadLength] ?? ReadOnlyMemory<byte>.Empty;
+
+    public void Dispose()
+    {
+        _payloadOwner?.Dispose();
+    }
+}
