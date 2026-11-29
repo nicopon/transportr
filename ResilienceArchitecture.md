@@ -60,6 +60,7 @@ class on the hub. *Jittered*: each delay is drawn between half and all of its va
 | hub | `TransferCleanupService.SweepInterval` | 10 s | **fixed** | Interval between two inactivity and stalled-progress checks |
 | hub | `TransferManager.SessionTtl` | 5 min | **fixed** | Expiry of a transfer's session in the `IStateStore`, pushed back by its heartbeats and by the bytes of its streams |
 | hub | `TransferManager.SessionExtensionInterval` | 10 s | **fixed** | At most one extension of that expiry per transfer and interval |
+| hub | `TransportRServer.KeepAliveThrottleInterval` | 1 s | **fixed** | At most one renewal of a transfer's activity per stream and interval from the bytes it relays; metrics and progress count every read |
 | hub | `ClientRegistryConfiguration.DisconnectedGraceSeconds` | 300 s | `ClientRegistryConfiguration` | How long a registration whose events stream ended is kept |
 | hub | `ClientRegistryConfiguration.ConnectedTtlSeconds` | 3600 s | `ClientRegistryConfiguration` | A connected registration the hub has not heard from at all (stores with server-side expiry) |
 | hub | `AccessOptions.AccessSweepIntervalSeconds` | 5 s | `AccessOptions` | Interval between two passes that judge every registered client again |

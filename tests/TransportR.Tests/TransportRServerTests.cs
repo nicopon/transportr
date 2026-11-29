@@ -6,6 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using TransportR.Hub;
 using TransportR.Hub.Endpoints;
 using TransportR.Hub.Interfaces;
@@ -83,6 +84,51 @@ public class TransportRServerTests
 
         input.Push(new byte[64]);
         await UntilAsync(() => hub.Transfers.KeepAlives > 0);
+
+        input.End();
+        await EndsAsync(send);
+    }
+
+    [Fact]
+    public async Task BytesOnDataStream_ThrottleKeepAliveToOncePerSecond_WhileReportingEveryRead()
+    {
+        var clock = new FakeTimeProvider();
+        var progress = new CountingProgress();
+        var bridges = new BridgeManager(NullLoggerFactory.Instance);
+        var transfers = new KnownTransfer();
+        var server = new TransportRServer(
+            NullLogger<TransportRServer>.Instance,
+            progress,
+            transfers,
+            bridges,
+            new RecordingRetirer(),
+            metrics: null,
+            timeProvider: clock);
+
+        var bridge = bridges.GetOrCreate(TransferId, ConnectionType.Data);
+        var sink = new MemoryStream();
+        _ = bridge.RegisterReceiverAsync(sink, Guid.NewGuid());
+
+        using var input = new PushedStream();
+        var send = server.HandleSendAsync(TransferId, ConnectionType.Data, input, CancellationToken.None);
+        await UntilAsync(() => bridge.State == BridgeState.Active);
+
+        input.Push(new byte[10]);
+        await UntilAsync(() => progress.Bytes == 10);
+        await UntilAsync(() => transfers.KeepAlives == 1);
+
+        // Two more reads within the same second report bytes without calling KeepAlive again.
+        clock.Advance(TimeSpan.FromMilliseconds(500));
+        input.Push(new byte[20]);
+        input.Push(new byte[30]);
+        await UntilAsync(() => progress.Bytes == 60);
+        Assert.Equal(1, transfers.KeepAlives);
+
+        // Once a full second has elapsed, the next read triggers KeepAlive again.
+        clock.Advance(TimeSpan.FromMilliseconds(500));
+        input.Push(new byte[40]);
+        await UntilAsync(() => progress.Bytes == 100);
+        await UntilAsync(() => transfers.KeepAlives == 2);
 
         input.End();
         await EndsAsync(send);
@@ -666,6 +712,13 @@ public class TransportRServerTests
     private sealed class IgnoredProgress : IHubProgressMonitor
     {
         public void OnBytesTransferred(long bytes) { }
+    }
+
+    private sealed class CountingProgress : IHubProgressMonitor
+    {
+        private long _bytes;
+        public long Bytes => Interlocked.Read(ref _bytes);
+        public void OnBytesTransferred(long bytes) => Interlocked.Add(ref _bytes, bytes);
     }
 
     private sealed class RecordingRetirer : ITransferRetirer

@@ -10,6 +10,7 @@ namespace TransportR.Hub.Services;
 internal class TransportRServer : ITransportRServer
 {
     private const string DestinationLostMessage = "The destination of the stream is no longer connected.";
+    private static readonly TimeSpan KeepAliveThrottleInterval = TimeSpan.FromSeconds(1);
 
     private readonly ILogger<TransportRServer> _logger;
     private readonly ITransferManager _transferManager;
@@ -17,6 +18,7 @@ internal class TransportRServer : ITransportRServer
     private readonly BridgeManager _bridgeManager;
     private readonly ITransferRetirer _retirer;
     private readonly HubMetrics? _metrics;
+    private readonly TimeProvider _time;
 
     public TransportRServer(
         ILogger<TransportRServer> logger,
@@ -24,7 +26,8 @@ internal class TransportRServer : ITransportRServer
         ITransferManager transferManager,
         BridgeManager bridgeManager,
         ITransferRetirer retirer,
-        HubMetrics? metrics = null)
+        HubMetrics? metrics = null,
+        TimeProvider? timeProvider = null)
     {
         _logger = logger;
         _progressMonitor = progressMonitor;
@@ -32,6 +35,7 @@ internal class TransportRServer : ITransportRServer
         _bridgeManager = bridgeManager;
         _retirer = retirer;
         _metrics = metrics;
+        _time = timeProvider ?? TimeProvider.System;
     }
 
     public async Task HandleSendAsync(string transferId, ConnectionType type, Stream input, CancellationToken cancellationToken = default)
@@ -80,14 +84,27 @@ internal class TransportRServer : ITransportRServer
             _logger.LogInformation("BRIDGE: Piping {BridgeKey}", bridgeKey);
 
             // Bytes on either stream show the transfer alive, whatever its control requests say.
+            // Each renewal starts a task, for an inactivity bound counted in tens of seconds: once a second
+            // is enough. Metrics and progress still count every read.
+            long? lastKeepAlive = null;
+            void NotifyKeepAlive()
+            {
+                var now = _time.GetTimestamp();
+                if (lastKeepAlive is null || _time.GetElapsedTime(lastKeepAlive.Value, now) >= KeepAliveThrottleInterval)
+                {
+                    lastKeepAlive = now;
+                    KeepAlive(transferId);
+                }
+            }
+
             var inputToCopy = type == ConnectionType.Data
                 ? new CountingStream(input, bytes =>
                 {
-                    KeepAlive(transferId);
+                    NotifyKeepAlive();
                     _metrics?.RecordBytesRelayed(bytes);
                     _progressMonitor.OnBytesTransferred(bytes);
                 })
-                : new CountingStream(input, _ => KeepAlive(transferId));
+                : new CountingStream(input, _ => NotifyKeepAlive());
 
             // The bridge does not reach across to the source when its destination leaves; a source
             // parked on an input that stays silent learns of it only through this token.
