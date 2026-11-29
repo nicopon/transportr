@@ -25,7 +25,7 @@ public class BatchProcessorTests
 
     private TestBatchProcessor<string> CreateProcessor(int batchSize = 100)
     {
-        var (send, receive) = SessionPorts.Create(_stubContext.Options, _stubContext.Serializer, _stubContext.StreamManager, batchSize);
+        var (send, receive) = SessionPorts.Create(_stubContext.Options, _stubContext.Serializer, batchSize, _stubContext.StreamManager);
         return new TestBatchProcessor<string>(_stubContext, _transferId.ToString(), send, receive);
     }
 

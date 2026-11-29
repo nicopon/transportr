@@ -551,14 +551,16 @@ public class ByteStreamTransferTests
         using var host = TestHubServerFactory.CreateHost();
         var handler = host.GetTestServer().CreateHandler();
         var byteSessions = new SessionRegistry<ByteClientSession>(NullLogger.Instance);
+        var byteReceiverSessions = new SessionRegistry<ByteClientSession>(NullLogger.Instance);
         var itemSessions = new SessionRegistry<ClientSession<byte[]>>(NullLogger.Instance);
+        var itemReceiverSessions = new SessionRegistry<ClientSession<byte[]>>(NullLogger.Instance);
         await using var byteSender = CreateByteClient(handler, batchBytes: 1000, sessions: byteSessions);
-        await using var byteReceiver = CreateByteClient(handler, batchBytes: 1000);
+        await using var byteReceiver = CreateByteClient(handler, batchBytes: 1000, sessions: byteReceiverSessions);
         await using var itemSender = CreateItemClient(handler, itemSessions);
-        await using var itemReceiver = CreateItemClient(handler);
+        await using var itemReceiver = CreateItemClient(handler, itemReceiverSessions);
 
-        var ofBytes = await CarryBytesAsync(byteSender, byteSessions, byteReceiver);
-        var ofItems = await CarryItemsAsync(itemSender, itemSessions, itemReceiver);
+        var ofBytes = await CarryBytesAsync(byteSender, byteSessions, byteReceiver, byteReceiverSessions);
+        var ofItems = await CarryItemsAsync(itemSender, itemSessions, itemReceiver, itemReceiverSessions);
 
         // The senders are still alive here: it is the finished transfer that has to hold nothing, not the client.
         var bytesCollected = await IsCollectedAsync(ofBytes);
@@ -573,7 +575,10 @@ public class ByteStreamTransferTests
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static async Task<WeakReference> CarryBytesAsync(
-        ByteStreamClient sender, SessionRegistry<ByteClientSession> sessions, ByteStreamClient receiver)
+        ByteStreamClient sender,
+        SessionRegistry<ByteClientSession> sessions,
+        ByteStreamClient receiver,
+        SessionRegistry<ByteClientSession> receiverSessions)
     {
         var (send, receive) = await OpenAsync(sender, receiver);
         var consumer = Task.Run(() => receive.CopyToAsync(Stream.Null));
@@ -583,7 +588,11 @@ public class ByteStreamTransferTests
 
         Assert.True(sessions.TryGetSession(sessions.Sessions.Single().TransferId, out var session));
         var manager = session!.Send.Streams;
+        Assert.NotNull(manager);
         AssertServed(manager);
+
+        Assert.True(receiverSessions.TryGetSession(receiverSessions.Sessions.Single().TransferId, out var receiverSession));
+        Assert.Null(receiverSession!.Send.Streams);
 
         await send.DisposeAsync();
         await receive.DisposeAsync();
@@ -594,7 +603,10 @@ public class ByteStreamTransferTests
     /// <summary>As <see cref="CarryBytesAsync"/>, for a sender of items.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static async Task<WeakReference> CarryItemsAsync(
-        TransportRClient<byte[]> sender, SessionRegistry<ClientSession<byte[]>> sessions, TransportRClient<byte[]> receiver)
+        TransportRClient<byte[]> sender,
+        SessionRegistry<ClientSession<byte[]>> sessions,
+        TransportRClient<byte[]> receiver,
+        SessionRegistry<ClientSession<byte[]>> receiverSessions)
     {
         var (send, receive) = await OpenAsync(sender, receiver, senderBatchSize: 5);
         var consumer = Task.Run(async () =>
@@ -607,7 +619,11 @@ public class ByteStreamTransferTests
 
         Assert.True(sessions.TryGetSession(sessions.Sessions.Single().TransferId, out var session));
         var manager = ((ItemBatchSource<byte[]>)session!.Send).Streams;
+        Assert.NotNull(manager);
         AssertServed(manager);
+
+        Assert.True(receiverSessions.TryGetSession(receiverSessions.Sessions.Single().TransferId, out var receiverSession));
+        Assert.Null(((ItemBatchSource<byte[]>)receiverSession!.Send).Streams);
 
         await send.DisposeAsync();
         await receive.DisposeAsync();

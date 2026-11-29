@@ -1,5 +1,4 @@
 using Microsoft.Extensions.Logging;
-using Microsoft.IO;
 using TransportR.Client.Batching;
 using TransportR.Client.Configuration;
 using TransportR.Client.Internal;
@@ -164,12 +163,13 @@ public sealed class ByteStreamClient : IDataClient, IAsyncDisposable
     // --- Internal Logic ---
 
     /// <summary>
-    /// A session with the ends the client builds for it, and the stream manager that serves its batches:
-    /// the session holds the only reference, so the memory it pooled goes with it.
+    /// A session with the ends the client builds for it. A sending session allocates its own stream
+    /// manager on open, so the session holds the only reference and pooled memory leaves with it; a
+    /// receiving session allocates none.
     /// </summary>
     private ByteClientSession NewSession(string transferId, int batchSize, string? affinity, TransferParties parties)
     {
-        var send = new ByteBatchSource(_batchBytes, _options.BatchFlushIntervalMs, new RecyclableMemoryStreamManager(), _options.TimeProvider);
+        var send = new ByteBatchSource(_batchBytes, _options.BatchFlushIntervalMs, timeProvider: _options.TimeProvider);
         var receive = new ByteReceivePort(_options.ReceiveBufferCapacity);
         var session = new DataSession(_connection, transferId, batchSize, _dataUrl, affinity, parties, send, receive.OpenSink);
         return new ByteClientSession(session, send, receive);

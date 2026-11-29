@@ -15,7 +15,7 @@ internal class StubSessionContext : ISessionContext
     public ILogger Logger { get; }
     public IBatchSerializer<string> Serializer { get; } = new StubBatchSerializer();
     public (ISendPort<string> Send, IReceivePort<string> Receive) CreatePorts(int batchSize) =>
-        SessionPorts.Create(Options, Serializer, StreamManager, batchSize);
+        SessionPorts.Create(Options, Serializer, batchSize, StreamManager);
     public ClientSession<string> NewClientSession(string transferId, int batchSize, string dataUrl, string? affinity)
     {
         var (send, receive) = CreatePorts(batchSize);

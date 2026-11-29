@@ -11,10 +11,10 @@ internal static class SessionPorts
     public static (ISendPort<T> Send, IReceivePort<T> Receive) Create<T>(
         ClientOptions options,
         IBatchSerializer<T> serializer,
-        RecyclableMemoryStreamManager streams,
-        int batchSize) =>
+        int batchSize,
+        RecyclableMemoryStreamManager? streams = null) =>
         (
-            new ItemBatchSource<T>(serializer, streams, batchSize, options.BatchFlushIntervalMs, options.TimeProvider),
+            new ItemBatchSource<T>(serializer, batchSize, options.BatchFlushIntervalMs, streams, options.TimeProvider),
             new ReceivePort<T>(() => new ItemChunkSink<T>(new ReceiveBuffer<T>(options.ReceiveBufferCapacity), serializer))
         );
 }

@@ -10,21 +10,25 @@ namespace TransportR.Client.Batching;
 internal sealed class ByteBatchSource(
     int batchBytes,
     int flushIntervalMs,
-    RecyclableMemoryStreamManager streams,
+    RecyclableMemoryStreamManager? streams = null,
     TimeProvider? timeProvider = null) : IBatchSource
 {
+    private RecyclableMemoryStreamManager? _streams = streams;
     private ByteStreamAccumulator? _accumulator;
 
-    /// <summary>The manager that serves this session's batch bodies. Internal so that the tests can see whose it is.</summary>
-    internal RecyclableMemoryStreamManager Streams => streams;
+    /// <summary>The manager that serves this session's batch bodies, null until opened for sending.</summary>
+    internal RecyclableMemoryStreamManager? Streams => _streams;
 
     public ChunkType BatchType => ChunkType.StreamBatch;
 
     private ByteStreamAccumulator Accumulator =>
         _accumulator ?? throw new InvalidOperationException("The source is not open.");
 
-    public void Open(SemaphoreSlim? inFlightSlots, Action releaseSlot) =>
-        _accumulator = new ByteStreamAccumulator(batchBytes, flushIntervalMs, streams, inFlightSlots, releaseSlot, timeProvider);
+    public void Open(SemaphoreSlim? inFlightSlots, Action releaseSlot)
+    {
+        _streams ??= new RecyclableMemoryStreamManager();
+        _accumulator = new ByteStreamAccumulator(batchBytes, flushIntervalMs, _streams, inFlightSlots, releaseSlot, timeProvider);
+    }
 
     public void StartFlushInterval() => Accumulator.StartFlushInterval();
 

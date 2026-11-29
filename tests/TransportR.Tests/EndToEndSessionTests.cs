@@ -458,7 +458,7 @@ public class EndToEndSessionTests
         }
 
         var senderContext = Context();
-        var (send, receive) = SessionPorts.Create(senderContext.Options, new CancellingSerializer(failingCall: 2), senderContext.StreamManager, 1);
+        var (send, receive) = SessionPorts.Create(senderContext.Options, new CancellingSerializer(failingCall: 2), 1, senderContext.StreamManager);
         var senderSession = new DataSession(senderContext, transferId, 1, "http://test/data", null, parties, send.Source, receive.OpenSink);
         await using var sender = new HttpSend<string>(senderSession, send);
         await using var receiver = new TestSession(Context(), transferId, batchSize: 1, "http://test/data", affinity: null, parties);

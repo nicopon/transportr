@@ -13,18 +13,19 @@ namespace TransportR.Client.Batching;
 /// </remarks>
 internal sealed class ItemBatchSource<T>(
     IBatchSerializer<T> serializer,
-    RecyclableMemoryStreamManager streams,
     int batchSize,
     int flushIntervalMs,
+    RecyclableMemoryStreamManager? streams = null,
     TimeProvider? timeProvider = null) : IBatchSource, ISendPort<T>
 {
+    private RecyclableMemoryStreamManager? _streams = streams;
     private BatchAccumulator<T>? _accumulator;
     private Action _releaseSlot = static () => { };
 
     public IBatchSource Source => this;
 
-    /// <summary>The manager that serves this session's batch bodies. Internal so that the tests can see whose it is.</summary>
-    internal RecyclableMemoryStreamManager Streams => streams;
+    /// <summary>The manager that serves this session's batch bodies, null until opened for sending.</summary>
+    internal RecyclableMemoryStreamManager? Streams => _streams;
 
     public ChunkType BatchType => ChunkType.Batch;
 
@@ -33,6 +34,7 @@ internal sealed class ItemBatchSource<T>(
 
     public void Open(SemaphoreSlim? inFlightSlots, Action releaseSlot)
     {
+        _streams ??= new RecyclableMemoryStreamManager();
         _releaseSlot = releaseSlot;
         _accumulator = new BatchAccumulator<T>(batchSize, flushIntervalMs, inFlightSlots, timeProvider);
     }
@@ -54,7 +56,7 @@ internal sealed class ItemBatchSource<T>(
         RecyclableMemoryStream? body = null;
         try
         {
-            body = streams.GetStream();
+            body = _streams!.GetStream();
             var countBytes = BitConverter.GetBytes(items.Count);
             await body.WriteAsync(countBytes.AsMemory(), ct);
             await serializer.SerializeBatchAsync(body, items);
