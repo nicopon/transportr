@@ -10,12 +10,11 @@ using TransportR.Tests.Infrastructure;
 namespace TransportR.Tests;
 
 /// <summary>
-/// A host that owns the rights of its clients and runs the hub in its own process can withdraw a
-/// right from the clients' registrations without any client taking part, through two interfaces
-/// the hub already exposes: the state store, to write what a subject now holds, and the access
-/// reconciler, to apply it to what is running. This is the recipe, played end to end on a socket
-/// with nothing else acting (no sweep, no renewal), so that what it does is what the documentation
-/// can say it does.
+/// A host that owns the rights of its clients withdraws them by writing the subject's new groups
+/// into <see cref="IStateStore.RenewClientAsync"/>, which <see cref="AccessSweepService"/> applies
+/// to running transfers and open streams on its next pass. Two tests drive the internal
+/// <see cref="IAccessReconciler"/> directly with the sweep disabled to isolate the reconciliation
+/// pass; the store-only test exercises the public path end to end through the sweep.
 /// </summary>
 public class HostRevocationTests
 {
@@ -59,6 +58,19 @@ public class HostRevocationTests
         Assert.Equal(node.ConnectionId, (await node.RegistrationAsync()).ConnectionId);
     }
 
+    [Fact]
+    public async Task WithdrawingEveryGroup_ViaStateStoreAlone_EndsTheTransferAndClosesTheConnectionOnNextSweep()
+    {
+        await using var node = await Node.StartAsync(canSendTo: (_, _) => true, sweepSeconds: 1);
+
+        node.Rights.Set(Node.SenderSubject);
+        await node.WithdrawInStoreOnlyAsync(Node.SenderSubject);
+
+        await Assert.ThrowsAsync<TransferFailedException>(() => node.Receive.WaitForCompletionAsync().WaitAsync(Patience));
+        await EventuallyAsync(() => !node.Sender.Channel.IsOpen, Patience);
+        Assert.Empty((await node.RegistrationAsync()).Groups);
+    }
+
     private static async Task EventuallyAsync(Func<bool> done, TimeSpan timeout)
     {
         var deadline = DateTime.UtcNow + timeout;
@@ -89,7 +101,7 @@ public class HostRevocationTests
         public bool CanSendTo(IReadOnlySet<string> sourceGroups, IReadOnlySet<string> targetGroups) => canSendTo(sourceGroups, targetGroups);
     }
 
-    /// <summary>A sender with a transfer open to a receiver, on a hub where only the host's own calls judge anything.</summary>
+    /// <summary>A sender with a transfer open to a receiver, with static tokens nobody renews.</summary>
     private sealed class Node : IAsyncDisposable
     {
         public const string SenderSubject = "revoked-sender";
@@ -103,17 +115,17 @@ public class HostRevocationTests
         public required Receive<string> Receive { get; init; }
         public required string ConnectionId { get; init; }
 
-        public static async Task<Node> StartAsync(Func<IReadOnlySet<string>, IReadOnlySet<string>, bool> canSendTo)
+        public static async Task<Node> StartAsync(Func<IReadOnlySet<string>, IReadOnlySet<string>, bool> canSendTo, int sweepSeconds = 3600)
         {
             var rights = new Rights();
             rights.Set(SenderSubject, "senders");
             rights.Set(ReceiverSubject, "receivers");
 
-            // An hour between sweeps, and tokens nobody renews: the host's calls are the only judge.
+            // Static tokens nobody renews: only the configured sweep or an explicit test call reconciles.
             var host = await AuthenticatedHubServerFactory.StartLoopbackAsync(
                 hub =>
                 {
-                    hub.Services.Configure<AccessOptions>(o => o.AccessSweepIntervalSeconds = 3600);
+                    hub.Services.Configure<AccessOptions>(o => o.AccessSweepIntervalSeconds = sweepSeconds);
                     hub.Services.AddSingleton<IFlowControlService>(new Rules(canSendTo));
                 },
                 services => services.Replace(ServiceDescriptor.Singleton<IClientIdentityProvider>(rights)));
@@ -144,8 +156,8 @@ public class HostRevocationTests
         }
 
         /// <summary>
-        /// What a host does, with nothing but what the hub exposes: write the groups the subject now
-        /// holds into each of its registrations, then have the hub judge what they are running.
+        /// Writes the subject's new groups and drives the internal reconciler directly, with the sweep
+        /// disabled, to isolate the reconciliation pass.
         /// </summary>
         public async Task WithdrawAsync(string subject, params string[] groups)
         {
@@ -156,6 +168,20 @@ public class HostRevocationTests
             {
                 await store.RenewClientAsync(registration.ClientId, subject, groups.ToHashSet(), registration.TokenExpiry);
                 await reconciler.ReconcileAsync(registration.ClientId);
+            }
+        }
+
+        /// <summary>
+        /// Public host path: writes the subject's new groups into each registration and leaves
+        /// <see cref="AccessSweepService"/> to reconcile running transfers and open streams.
+        /// </summary>
+        public async Task WithdrawInStoreOnlyAsync(string subject, params string[] groups)
+        {
+            var store = Host.Services.GetRequiredService<IStateStore>();
+
+            foreach (var registration in (await store.GetAllClientsAsync()).Where(c => c.Subject == subject))
+            {
+                await store.RenewClientAsync(registration.ClientId, subject, groups.ToHashSet(), registration.TokenExpiry);
             }
         }
 
