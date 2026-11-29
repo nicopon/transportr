@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Net.WebSockets;
 using Microsoft.Extensions.Logging;
 using TransportR.Protocol;
@@ -17,7 +18,10 @@ namespace TransportR.Hub.Streams;
 internal sealed class WebSocketInput : Stream
 {
     // The size of the bridge's copy buffer: a read here hands it one frame's worth at a time.
-    private const int BufferSize = 256 * 1024;
+    internal const int BufferSize = 256 * 1024;
+
+    // Control streams and write-transport probes carry only small chunks.
+    internal const int ControlBufferSize = 16 * 1024;
 
     // Longer than the client gives the probe, so that the client is the one to decide about the path.
     private static readonly TimeSpan ProbeBound = TimeSpan.FromSeconds(10);
@@ -33,12 +37,14 @@ internal sealed class WebSocketInput : Stream
     private readonly TimeSpan? _silenceLimit;
     private readonly TimeProvider _time;
     private readonly ILogger _logger;
-    private readonly byte[] _buffer = new byte[BufferSize];
+    private readonly int _bufferSize;
+    private byte[]? _buffer;
     private readonly CancellationTokenSource _stopWatching = new();
 
     private ReadOnlyMemory<byte> _unread;
     private Task<ValueWebSocketReceiveResult>? _pending;
     private long _readingSince = NotReading;
+    private int _disposed;
 
     // The client's Close has been read, which the bridge may not have reached yet.
     private bool _endRead;
@@ -47,17 +53,28 @@ internal sealed class WebSocketInput : Stream
     /// How often the client writes when it has nothing to say, for a stream whose silence is judged; null
     /// for one whose silence says nothing, which is never ended for it.
     /// </param>
-    public WebSocketInput(WebSocket socket, string bridgeKey, TimeSpan? heartbeatInterval, TimeProvider time, ILogger logger)
+    public WebSocketInput(
+        WebSocket socket,
+        string bridgeKey,
+        TimeSpan? heartbeatInterval,
+        TimeProvider time,
+        ILogger logger,
+        int bufferSize = BufferSize)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(bufferSize, 0, nameof(bufferSize));
         _socket = socket;
         _bridgeKey = bridgeKey;
         _silenceLimit = heartbeatInterval * 2;
         _time = time;
         _logger = logger;
+        _bufferSize = bufferSize;
+        _buffer = ArrayPool<byte>.Shared.Rent(bufferSize);
     }
 
     /// <summary>The bridge has read the stream to the end the client gave it.</summary>
     public bool EndTaken { get; private set; }
+
+    internal bool HasBuffer => Volatile.Read(ref _buffer) is not null;
 
     /// <summary>
     /// Answers the client's probe, a text message, with one. The answer waits on nothing but this hop, so
@@ -65,11 +82,13 @@ internal sealed class WebSocketInput : Stream
     /// </summary>
     public async Task<bool> AnswerProbeAsync(CancellationToken requestAborted)
     {
+        ThrowIfDisposed();
         using var bound = CancellationTokenSource.CreateLinkedTokenSource(requestAborted);
         bound.CancelAfter(ProbeBound);
         try
         {
-            var probe = await _socket.ReceiveAsync(_buffer.AsMemory(), bound.Token).ConfigureAwait(false);
+            var buffer = Volatile.Read(ref _buffer) ?? throw new ObjectDisposedException(nameof(WebSocketInput));
+            var probe = await _socket.ReceiveAsync(buffer.AsMemory(0, _bufferSize), bound.Token).ConfigureAwait(false);
             if (probe.MessageType != WebSocketMessageType.Text || !probe.EndOfMessage)
             {
                 _logger.LogWarning("BRIDGE: The WebSocket of {BridgeKey} did not open with a probe", _bridgeKey);
@@ -107,6 +126,7 @@ internal sealed class WebSocketInput : Stream
     /// </summary>
     public async Task<bool> WaitForFirstByteAsync(CancellationToken requestAborted)
     {
+        ThrowIfDisposed();
         try
         {
             await FillAsync(requestAborted).ConfigureAwait(false);
@@ -121,7 +141,9 @@ internal sealed class WebSocketInput : Stream
 
     public override async ValueTask<int> ReadAsync(Memory<byte> destination, CancellationToken cancellationToken = default)
     {
+        ThrowIfDisposed();
         await FillAsync(cancellationToken).ConfigureAwait(false);
+        ThrowIfDisposed();
         if (_unread.IsEmpty)
         {
             EndTaken = true;
@@ -146,7 +168,8 @@ internal sealed class WebSocketInput : Stream
             switch (received.MessageType)
             {
                 case WebSocketMessageType.Binary:
-                    _unread = _buffer.AsMemory(0, received.Count);
+                    var buffer = _buffer ?? throw new ObjectDisposedException(nameof(WebSocketInput));
+                    _unread = buffer.AsMemory(0, received.Count);
                     break;
 
                 case WebSocketMessageType.Close when _socket.CloseStatus == (WebSocketCloseStatus)DataPlane.EndOfStreamCloseStatus:
@@ -218,8 +241,9 @@ internal sealed class WebSocketInput : Stream
     {
         if (_pending == null)
         {
+            var buffer = _buffer ?? throw new ObjectDisposedException(nameof(WebSocketInput));
             Volatile.Write(ref _readingSince, _time.GetTimestamp());
-            _pending = _socket.ReceiveAsync(_buffer.AsMemory(), CancellationToken.None).AsTask();
+            _pending = _socket.ReceiveAsync(buffer.AsMemory(0, _bufferSize), CancellationToken.None).AsTask();
         }
 
         try
@@ -261,16 +285,50 @@ internal sealed class WebSocketInput : Stream
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing)
+        if (disposing && Interlocked.Exchange(ref _disposed, 1) == 0)
         {
+            _unread = default;
             _stopWatching.Cancel();
             _stopWatching.Dispose();
 
-            // The socket goes right after this and takes a pending read down with it, with nobody left to look.
-            _pending?.ContinueWith(static read => _ = read.Exception, TaskContinuationOptions.OnlyOnFaulted);
+            var pending = _pending;
+            if (pending is { IsCompleted: false })
+            {
+                // The socket goes right after this and takes a pending read down with it; observe its
+                // exception and return the buffer only once the socket can no longer write into it.
+                _ = pending.ContinueWith(
+                    static (read, state) =>
+                    {
+                        _ = read.Exception;
+                        ((WebSocketInput)state!).ReturnBuffer();
+                    },
+                    this,
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+            }
+            else
+            {
+                if (pending is { IsFaulted: true })
+                {
+                    _ = pending.Exception;
+                }
+
+                ReturnBuffer();
+            }
         }
 
         base.Dispose(disposing);
+    }
+
+    private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+
+    private void ReturnBuffer()
+    {
+        if (Interlocked.Exchange(ref _buffer, null) is { } buffer)
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     // Messages arrive whenever the client sends them: a blocking read would hold a thread that long.

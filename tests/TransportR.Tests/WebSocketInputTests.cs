@@ -277,6 +277,49 @@ public class WebSocketInputTests
 
         Assert.Equal(1, await read.WaitAsync(TestBound));
     }
+
+    [Fact]
+    public async Task DisposingWithAPendingRead_BeforeClosingTheSocket_ReturnsBufferSafely()
+    {
+        await using var pair = await WebSocketPair.OpenAsync();
+        var input = new WebSocketInput(pair.Server, "transfer:Control", null, TimeProvider.System, NullLogger.Instance, WebSocketInput.ControlBufferSize);
+
+        using var cancel = new CancellationTokenSource();
+        var read = input.ReadAsync(new byte[4], cancel.Token).AsTask();
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read.WaitAsync(TestBound));
+
+        // Matches StreamEndpoints.SendOverWebSocketAsync: input disposes before socket does,
+        // while the inner socket ReceiveAsync is still pending.
+        input.Dispose();
+        input.Dispose();
+        Assert.True(input.HasBuffer);
+
+        pair.Server.Abort();
+        var deadline = DateTime.UtcNow + TestBound;
+        while (input.HasBuffer && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+        }
+
+        Assert.False(input.HasBuffer);
+    }
+
+    [Fact]
+    public async Task DisposingWithBufferedUnreadBytes_ClearsUnreadAndThrowsObjectDisposedOnRead()
+    {
+        await using var pair = await WebSocketPair.OpenAsync();
+        var input = InputOn(pair);
+
+        await SendAsync(pair.Client, 1, 2, 3, 4);
+        await input.WaitForFirstByteAsync(CancellationToken.None).WaitAsync(TestBound);
+
+        input.Dispose();
+
+        Assert.False(input.HasBuffer);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => input.ReadAsync(new byte[4]).AsTask());
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => input.WaitForFirstByteAsync(CancellationToken.None));
+    }
 }
 
 public class WebSocketRouteTests

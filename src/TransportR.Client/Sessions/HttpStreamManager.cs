@@ -68,6 +68,8 @@ internal class HttpStreamManager : IAsyncDisposable
     private const int ShortLivedRupturesUntilFallback = 3;
     private static readonly TimeSpan ShortLived = TimeSpan.FromSeconds(30);
 
+    private const int ControlStreamBufferSize = 16 * 1024;
+
     private CancellationTokenSource _streamCts;
     private int _shortLivedRuptures;
     private volatile string? _webSocketUnavailable;
@@ -324,12 +326,13 @@ internal class HttpStreamManager : IAsyncDisposable
     /// <exception cref="StreamRefusedException">The hub refused the stream, or a WebSocket is required and the path carries none.</exception>
     private async Task<WriteStream> OpenWriteStreamAsync(ConnectionType type, CancellationToken token)
     {
+        var bufferSize = type == ConnectionType.Control ? ControlStreamBufferSize : _config.Options.StreamBufferSize;
         var policy = _config.Options.WriteTransportPolicy;
         if (policy != WriteTransportPolicy.SegmentsOnly && _webSocketUnavailable == null
             && await TryOpenWebSocketAsync(type, token) is { } socket)
         {
             LogOpened(type, TransportR.WriteTransport.WebSocket);
-            return new WebSocketWriteStream(socket, _config.Options.StreamBufferSize);
+            return new WebSocketWriteStream(socket, bufferSize);
         }
 
         if (policy == WriteTransportPolicy.RequireWebSocket)
@@ -345,7 +348,7 @@ internal class HttpStreamManager : IAsyncDisposable
             _transport,
             _config.Logger,
             query => NewRequest(HttpMethod.Post, $"{_dataUrl}/{_transferId}/{WireRoutes.SendSegment}?{query}", type),
-            _config.Options.StreamBufferSize,
+            bufferSize,
             type == ConnectionType.Data ? _config.Options.PresenceHeartbeatInterval : null);
     }
 

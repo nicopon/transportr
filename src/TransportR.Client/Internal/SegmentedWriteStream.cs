@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
@@ -27,7 +28,8 @@ internal sealed class SegmentedWriteStream : WriteStream
     private readonly Func<string, HttpRequestMessage> _newRequest;
     private readonly long? _heartbeatMs;
     private readonly Guid _epoch = Guid.NewGuid();
-    private readonly byte[] _buffer;
+    private readonly int _bufferSize;
+    private byte[]? _buffer;
     private int _count;
 
     // Where the buffer starts in the epoch's stream: everything before has reached the peer.
@@ -42,24 +44,28 @@ internal sealed class SegmentedWriteStream : WriteStream
     /// </param>
     public SegmentedWriteStream(IStreamTransport transport, ILogger logger, Func<string, HttpRequestMessage> newRequest, int bufferSize, TimeSpan? heartbeatInterval)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(bufferSize, 0, nameof(bufferSize));
         _transport = transport;
         _logger = logger;
         _newRequest = newRequest;
-        _buffer = new byte[bufferSize];
+        _bufferSize = bufferSize;
+        _buffer = ArrayPool<byte>.Shared.Rent(bufferSize);
         _heartbeatMs = heartbeatInterval is { } interval ? (long)interval.TotalMilliseconds : null;
     }
 
     public override async ValueTask WriteAsync(ReadOnlyMemory<byte> source, CancellationToken cancellationToken = default)
     {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _buffer) is null, this);
         while (!source.IsEmpty)
         {
-            if (_count == _buffer.Length)
+            if (_count == _bufferSize)
             {
                 await SendAsync(final: false, cancellationToken).ConfigureAwait(false);
             }
 
-            var count = Math.Min(source.Length, _buffer.Length - _count);
-            source[..count].CopyTo(_buffer.AsMemory(_count));
+            var buffer = Volatile.Read(ref _buffer) ?? throw new ObjectDisposedException(nameof(SegmentedWriteStream));
+            var count = Math.Min(source.Length, _bufferSize - _count);
+            source[..count].CopyTo(buffer.AsMemory(_count));
             _count += count;
             source = source[count..];
         }
@@ -75,13 +81,14 @@ internal sealed class SegmentedWriteStream : WriteStream
 
     private async Task SendAsync(bool final, CancellationToken cancellationToken)
     {
+        var buffer = _buffer ?? throw new ObjectDisposedException(nameof(SegmentedWriteStream));
         var relayed = 0;
         var refreshed = false;
         while (true)
         {
             var offset = _offset + relayed;
             using var request = _newRequest(Query(offset, final));
-            request.Content = new ReadOnlyMemoryContent(_buffer.AsMemory(relayed, _count - relayed));
+            request.Content = new ReadOnlyMemoryContent(buffer.AsMemory(relayed, _count - relayed));
 
             var token = await _transport.GetAccessTokenAsync(refreshed).ConfigureAwait(false);
             if (!string.IsNullOrEmpty(token))
@@ -152,6 +159,30 @@ internal sealed class SegmentedWriteStream : WriteStream
         }
 
         return (int)covered;
+    }
+
+    public override ValueTask DisposeAsync()
+    {
+        ReturnBuffer();
+        return base.DisposeAsync();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            ReturnBuffer();
+        }
+
+        base.Dispose(disposing);
+    }
+
+    private void ReturnBuffer()
+    {
+        if (Interlocked.Exchange(ref _buffer, null) is { } buffer)
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
 }

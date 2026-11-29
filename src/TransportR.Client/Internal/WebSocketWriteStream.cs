@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Net.WebSockets;
 using TransportR.Client.Protocol;
 using TransportR.Client.Sessions;
@@ -18,17 +19,21 @@ namespace TransportR.Client.Internal;
 internal sealed class WebSocketWriteStream : WriteStream
 {
     private readonly WebSocket _socket;
-    private readonly byte[] _buffer;
+    private readonly int _bufferSize;
+    private byte[]? _buffer;
     private readonly CancellationTokenSource _lost = new();
     private readonly Task _hubEnd;
     private int _count;
+    private int _disposed;
     private volatile bool _endSent;
     private volatile Exception? _failure;
 
     public WebSocketWriteStream(WebSocket socket, int bufferSize)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(bufferSize, 0, nameof(bufferSize));
         _socket = socket;
-        _buffer = new byte[bufferSize];
+        _bufferSize = bufferSize;
+        _buffer = ArrayPool<byte>.Shared.Rent(bufferSize);
         _hubEnd = WatchForTheHubsEndAsync();
     }
 
@@ -36,17 +41,21 @@ internal sealed class WebSocketWriteStream : WriteStream
 
     public override Exception? Failure => _failure;
 
+    internal bool HasBuffer => Volatile.Read(ref _buffer) is not null;
+
     public override async ValueTask WriteAsync(ReadOnlyMemory<byte> source, CancellationToken cancellationToken = default)
     {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _buffer) is null, this);
         while (!source.IsEmpty)
         {
-            if (_count == _buffer.Length)
+            if (_count == _bufferSize)
             {
                 await SendBufferAsync(cancellationToken).ConfigureAwait(false);
             }
 
-            var count = Math.Min(source.Length, _buffer.Length - _count);
-            source[..count].CopyTo(_buffer.AsMemory(_count));
+            var buffer = Volatile.Read(ref _buffer) ?? throw new ObjectDisposedException(nameof(WebSocketWriteStream));
+            var count = Math.Min(source.Length, _bufferSize - _count);
+            source[..count].CopyTo(buffer.AsMemory(_count));
             _count += count;
             source = source[count..];
         }
@@ -77,7 +86,8 @@ internal sealed class WebSocketWriteStream : WriteStream
 
     private async Task SendBufferAsync(CancellationToken cancellationToken)
     {
-        await _socket.SendAsync(_buffer.AsMemory(0, _count), WebSocketMessageType.Binary, endOfMessage: true, cancellationToken).ConfigureAwait(false);
+        var buffer = _buffer ?? throw new ObjectDisposedException(nameof(WebSocketWriteStream));
+        await _socket.SendAsync(buffer.AsMemory(0, _count), WebSocketMessageType.Binary, endOfMessage: true, cancellationToken).ConfigureAwait(false);
         _count = 0;
     }
 
@@ -116,10 +126,45 @@ internal sealed class WebSocketWriteStream : WriteStream
 
     public override async ValueTask DisposeAsync()
     {
-        _socket.Abort();
-        await _hubEnd.ConfigureAwait(false);
-        _socket.Dispose();
-        _lost.Dispose();
+        if (Interlocked.Exchange(ref _disposed, 1) == 0)
+        {
+            _socket.Abort();
+            await _hubEnd.ConfigureAwait(false);
+            _socket.Dispose();
+            _lost.Dispose();
+            ReturnBuffer();
+        }
+
         await base.DisposeAsync().ConfigureAwait(false);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing && Interlocked.Exchange(ref _disposed, 1) == 0)
+        {
+            _socket.Abort();
+            ReturnBuffer();
+            _ = _hubEnd.ContinueWith(
+                static (_, state) =>
+                {
+                    var self = (WebSocketWriteStream)state!;
+                    self._socket.Dispose();
+                    self._lost.Dispose();
+                },
+                this,
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
+
+        base.Dispose(disposing);
+    }
+
+    private void ReturnBuffer()
+    {
+        if (Interlocked.Exchange(ref _buffer, null) is { } buffer)
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 }

@@ -209,5 +209,20 @@ public class WebSocketWriteStreamTests
         var stream = new WebSocketWriteStream(pair.Client, BufferSize);
 
         await stream.DisposeAsync().AsTask().WaitAsync(TestBound);
+        Assert.False(stream.HasBuffer);
+    }
+
+    [Fact]
+    public async Task Dispose_SynchronouslyReturnsBufferAndRejectsFurtherWrites()
+    {
+        await using var pair = await WebSocketPair.OpenAsync();
+        var stream = new WebSocketWriteStream(pair.Client, BufferSize);
+        Assert.True(stream.HasBuffer);
+
+        stream.Dispose();
+        stream.Dispose();
+
+        Assert.False(stream.HasBuffer);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => stream.WriteAsync(new byte[] { 1 }).AsTask());
     }
 }
