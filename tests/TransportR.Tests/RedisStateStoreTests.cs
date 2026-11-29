@@ -476,7 +476,7 @@ public class RedisStateStoreTests : IAsyncLifetime
         Assert.Throws<OptionsValidationException>(() => badSp.GetRequiredService<IStateStore>());
     }
 
-    [Fact]
+    [RedisAvailableFact]
     public async Task RedisStateStore_DisposeAndDisposeAsync_OnlyDisposeOwnedMultiplexer()
     {
         var tracker = new TrackingMultiplexerState();
