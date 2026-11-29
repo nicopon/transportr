@@ -88,8 +88,7 @@ internal class DataSession : IDataSession
     /// </summary>
     private volatile bool _abortQueued;
 
-    private readonly ITimer _heartbeatTimer;
-    private int _heartbeating;
+    private readonly Task _heartbeatTask;
     private int _disposed;
     private int _writeSideEndDelivered;
 
@@ -193,11 +192,7 @@ internal class DataSession : IDataSession
             _batchProcessor.CompleteSenderChannel();
         };
 
-        _heartbeatTimer = _time.CreateTimer(
-            HeartbeatLoop,
-            null,
-            _config.Options.HeartbeatInterval,
-            _config.Options.HeartbeatInterval);
+        _heartbeatTask = RunHeartbeatLoopAsync(_cts.Token);
     }
 
     #region Public API
@@ -621,10 +616,10 @@ internal class DataSession : IDataSession
         // and a write loop writes batches, both of which the release frees. The session's token goes
         // first because every attempt's is linked to it, one the session loop may still be opening too.
         _cts.Cancel();
+        try { await _heartbeatTask; } catch (OperationCanceledException) { }
         await _httpStreamManager.DisposeAsync();
         await _batchProcessor.DisposeAsync();
 
-        _heartbeatTimer.Dispose();
         _cts.Dispose();
         _encryption?.Dispose();
         _control.RemoveSession(TransferId);
@@ -1109,39 +1104,43 @@ internal class DataSession : IDataSession
 
     #region Heartbeat
 
-    private async void HeartbeatLoop(object? state)
+    private async Task RunHeartbeatLoopAsync(CancellationToken token)
     {
-        if (_cts.IsCancellationRequested) return;
-
-        // A heartbeat counts as activity at the hub and renews the transfer's shared session. A session
-        // that has stopped, or a receiver that only waits for its acknowledgement to be read, has no
-        // activity left to claim, and claiming it would keep alive a transfer whose peer is gone.
-        if (IsStopped || IsInCompletingPhase)
-        {
-            _heartbeatTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-            return;
-        }
-
-        // A beat still waiting on the hub is not joined by the next: they would only pile up on a hub
-        // out of reach.
-        if (Interlocked.Exchange(ref _heartbeating, 1) == 1) return;
+        using var timer = new PeriodicTimer(_config.Options.HeartbeatInterval, _time);
         try
         {
-            using var timeout = new LinkedTimeout(HeartbeatTimeout, _time, _cts.Token);
+            while (await timer.WaitForNextTickAsync(token))
+            {
+                // A heartbeat counts as activity at the hub and renews the transfer's shared session. A session
+                // that has stopped, or a receiver that only waits for its acknowledgement to be read, has no
+                // activity left to claim, and claiming it would keep alive a transfer whose peer is gone.
+                if (IsStopped || IsInCompletingPhase)
+                {
+                    return;
+                }
 
-            var (items, acks) = IsSender
-                ? (_batchProcessor.ItemsSent, _batchProcessor.AcksReceived)
-                : (_batchProcessor.ItemsReceived, _batchProcessor.AcksSent);
-            await _control.ReportTransferAsync(TransferId, _affinity, items, acks, timeout.Token);
+                try
+                {
+                    using var timeout = new LinkedTimeout(HeartbeatTimeout, _time, token);
+
+                    var (items, acks) = IsSender
+                        ? (_batchProcessor.ItemsSent, _batchProcessor.AcksReceived)
+                        : (_batchProcessor.ItemsReceived, _batchProcessor.AcksSent);
+                    await _control.ReportTransferAsync(TransferId, _affinity, items, acks, timeout.Token);
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    // The next beat retries, and an outage is the streams' to report.
+                    _config.Logger.LogDebug("Heartbeat for {TransferId} failed: {Message}", TransferId, ex.Message);
+                }
+            }
         }
-        catch (Exception ex)
+        catch (OperationCanceledException)
         {
-            // The next beat is a second away, and an outage is the streams' to report.
-            _config.Logger.LogDebug("Heartbeat for {TransferId} failed: {Message}", TransferId, ex.Message);
-        }
-        finally
-        {
-            Volatile.Write(ref _heartbeating, 0);
         }
     }
 

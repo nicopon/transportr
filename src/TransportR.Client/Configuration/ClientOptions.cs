@@ -34,7 +34,7 @@ internal class ClientOptions
     public bool ProbeWriteTransport { get; set; }
 
     /// <summary>
-    /// Interval for per-transfer heartbeat reporting. Default: 1 second.
+    /// Interval for per-transfer heartbeat reporting. Default: 5 seconds.
     /// </summary>
     /// <remarks>
     /// This reports transfer statistics and only runs while a transfer does. It does not keep the
@@ -42,7 +42,7 @@ internal class ClientOptions
     /// Keep it well below the hub's <c>TransferInactivityTimeoutSeconds</c> (60 s): the hub judges a
     /// transfer from its registration, and one that stays silent for that long is terminated.
     /// </remarks>
-    public TimeSpan HeartbeatInterval { get; set; } = TimeSpan.FromSeconds(1);
+    public TimeSpan HeartbeatInterval { get; set; } = TimeSpan.FromSeconds(5);
 
     /// <summary>
     /// Interval at which the client tells the hub it is still there, independently of any

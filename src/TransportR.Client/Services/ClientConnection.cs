@@ -38,7 +38,8 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
     private readonly WriteTransportProbe? _probe;
 
     private bool _registered;
-    private ITimer? _presenceTimer;
+    private CancellationTokenSource? _presenceCts;
+    private Task? _presenceTask;
     private TokenRenewer? _renewer;
 
     // Held by whoever registers this client with the hub, so that two registrations do not overlap;
@@ -203,16 +204,28 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
     /// </remarks>
     private void StartPresenceHeartbeat()
     {
-        if (_presenceTimer != null) return;
+        if (_presenceTask != null) return;
 
-        _presenceTimer = _options.TimeProvider.CreateTimer(
-            async _ => await SendPresenceHeartbeatAsync(),
-            null,
-            _options.PresenceHeartbeatInterval,
-            _options.PresenceHeartbeatInterval);
+        _presenceCts = new CancellationTokenSource();
+        _presenceTask = RunPresenceHeartbeatLoopAsync(_presenceCts.Token);
     }
 
-    private async Task SendPresenceHeartbeatAsync()
+    private async Task RunPresenceHeartbeatLoopAsync(CancellationToken token)
+    {
+        using var timer = new PeriodicTimer(_options.PresenceHeartbeatInterval, _options.TimeProvider);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(token))
+            {
+                await SendPresenceHeartbeatAsync(token);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private async Task SendPresenceHeartbeatAsync(CancellationToken token)
     {
         // A registration being written tells the hub this client is there as well as a beat does, and
         // a beat that read "unknown" before it would register the client a second time over it.
@@ -222,12 +235,15 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
             if (!_channel.IsOpen) return;
 
             // Bounded by the next beat: a hub that does not answer must not hold the turn a refresh waits for.
-            using var timeout = new CancellationTokenSource(_options.PresenceHeartbeatInterval, _options.TimeProvider);
+            using var timeout = new LinkedTimeout(_options.PresenceHeartbeatInterval, _options.TimeProvider, token);
             var known = await _channel.IsKnownAsync(timeout.Token);
             if (!known)
             {
-                await ReRegisterHeldAsync("the hub no longer knows this connection");
+                await ReRegisterHeldAsync("the hub no longer knows this connection", token);
             }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
         }
         catch (Exception ex)
         {
@@ -242,12 +258,15 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
     }
 
     // The caller holds _registration.
-    private async Task ReRegisterHeldAsync(string reason)
+    private async Task ReRegisterHeldAsync(string reason, CancellationToken cancellationToken)
     {
         try
         {
             _logger.LogInformation("Re-registering Client ({Reason}) (ClientId={ClientId})...", reason, ClientId);
-            await _channel.ReplaceAsync(token: null, CancellationToken.None);
+            await _channel.ReplaceAsync(token: null, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
         }
         catch (Exception ex)
         {
@@ -260,10 +279,16 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
         _logger.LogInformation("Disconnecting Client {ClientId}...", ClientId);
 
         _registered = false;
-        if (_presenceTimer != null)
+        if (_presenceCts != null)
         {
-            await _presenceTimer.DisposeAsync();
-            _presenceTimer = null;
+            _presenceCts.Cancel();
+            if (_presenceTask != null)
+            {
+                try { await _presenceTask; } catch (OperationCanceledException) { }
+                _presenceTask = null;
+            }
+            _presenceCts.Dispose();
+            _presenceCts = null;
         }
 
         if (_renewer != null)
