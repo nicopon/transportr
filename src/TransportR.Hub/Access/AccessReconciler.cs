@@ -31,12 +31,49 @@ internal sealed class AccessReconciler : IAccessReconciler
         _logger = logger;
     }
 
-    public async Task ReconcileAllAsync(CancellationToken cancellationToken = default)
+    public async Task ReconcileLocalAsync(CancellationToken cancellationToken = default)
     {
-        // One read of the store for the whole pass.
-        var clients = (await _stateStore.GetAllClientsAsync()).ToDictionary(c => c.ClientId);
+        var ids = new HashSet<Guid>(_streams.ClientIds);
+        foreach (var participants in _transferManager.GetAllParticipants().Values)
+        {
+            ids.Add(participants.SenderId);
+            ids.Add(participants.ReceiverId);
+        }
 
-        await ReconcileAsync(clients.Values, id => Task.FromResult(clients.GetValueOrDefault(id)), only: null, cancellationToken);
+        if (ids.Count == 0) return;
+        cancellationToken.ThrowIfCancellationRequested();
+
+        // Avoid scanning the entire shared store on every sweep: only clients connected to this
+        // instance or taking part in its transfers can be closed or ended from here. Lookups run
+        // concurrently so a multiplexed store pipelines them into one round trip.
+        var orderedIds = ids.ToArray();
+        var reads = new Task<ClientRegistration?>[orderedIds.Length];
+        for (var i = 0; i < orderedIds.Length; i++)
+        {
+            reads[i] = _stateStore.GetClientAsync(orderedIds[i]);
+        }
+
+        var fetched = await Task.WhenAll(reads);
+        var known = new Dictionary<Guid, ClientRegistration?>(orderedIds.Length);
+        var clients = new List<ClientRegistration>(orderedIds.Length);
+        for (var i = 0; i < orderedIds.Length; i++)
+        {
+            var client = fetched[i];
+            known[orderedIds[i]] = client;
+            if (client != null) clients.Add(client);
+        }
+
+        async Task<ClientRegistration?> Lookup(Guid id)
+        {
+            if (!known.TryGetValue(id, out var found))
+            {
+                known[id] = found = await _stateStore.GetClientAsync(id);
+            }
+
+            return found;
+        }
+
+        await ReconcileAsync(clients, Lookup, only: null, cancellationToken);
     }
 
     public async Task ReconcileAsync(Guid clientId, CancellationToken cancellationToken = default)

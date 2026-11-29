@@ -63,7 +63,7 @@ class on the hub. *Jittered*: each delay is drawn between half and all of its va
 | hub | `TransportRServer.KeepAliveThrottleInterval` | 1 s | **fixed** | At most one renewal of a transfer's activity per stream and interval from the bytes it relays; metrics and progress count every read |
 | hub | `ClientRegistryConfiguration.DisconnectedGraceSeconds` | 300 s | `ClientRegistryConfiguration` | How long a registration whose events stream ended is kept |
 | hub | `ClientRegistryConfiguration.ConnectedTtlSeconds` | 3600 s | `ClientRegistryConfiguration` | A connected registration the hub has not heard from at all (stores with server-side expiry) |
-| hub | `AccessOptions.AccessSweepIntervalSeconds` | 5 s | `AccessOptions` | Interval between two passes that judge every registered client again |
+| hub | `AccessOptions.AccessSweepIntervalSeconds` | 5 s | `AccessOptions` | Interval between two passes that judge again the clients whose events stream the instance holds, and the participants of its transfers |
 | hub | `AccessOptions.TokenExpiryMarginSeconds` | 0 s | `AccessOptions` | How long a token is still honoured after its `exp` |
 
 ### Cross-process invariants

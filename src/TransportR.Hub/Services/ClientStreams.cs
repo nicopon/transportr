@@ -101,6 +101,14 @@ internal sealed class ClientStreams
         }
     }
 
+    internal IReadOnlyCollection<Guid> ClientIds
+    {
+        get
+        {
+            lock (_gate) return [.. _byClient.Keys];
+        }
+    }
+
     internal bool Holds(string connectionId) => _streams.ContainsKey(connectionId);
 
     /// <returns>True when this instance holds the stream and has closed it.</returns>

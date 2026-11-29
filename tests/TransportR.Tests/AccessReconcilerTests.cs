@@ -113,7 +113,7 @@ public class AccessReconcilerTests
         await harness.Transfers.RegisterParticipantsAsync("t1", sender, receiver);
 
         harness.Clock.Advance(TimeSpan.FromSeconds(11));
-        await harness.Reconciler.ReconcileAllAsync();
+        await harness.Reconciler.ReconcileLocalAsync();
 
         Assert.Equal(["terminate t1", "close conn-sender"], harness.Journal.Events);
     }
@@ -127,7 +127,7 @@ public class AccessReconcilerTests
         await harness.Transfers.RegisterParticipantsAsync("t1", sender, receiver);
 
         harness.Clock.Advance(TimeSpan.FromSeconds(9));
-        await harness.Reconciler.ReconcileAllAsync();
+        await harness.Reconciler.ReconcileLocalAsync();
 
         Assert.Empty(harness.Journal.Events);
     }
@@ -140,7 +140,7 @@ public class AccessReconcilerTests
         var registered = (await harness.Store.GetClientAsync(client))!;
         await harness.Store.RenewClientAsync(client, "client", new HashSet<string>(), registered.TokenExpiry);
 
-        await harness.Reconciler.ReconcileAllAsync();
+        await harness.Reconciler.ReconcileLocalAsync();
 
         Assert.Equal(["close conn-client"], harness.Journal.Events);
     }
@@ -154,7 +154,7 @@ public class AccessReconcilerTests
         await harness.Transfers.RegisterParticipantsAsync("t1", sender, receiver);
 
         harness.Clock.Advance(TimeSpan.FromSeconds(11));
-        await harness.Reconciler.ReconcileAllAsync();
+        await harness.Reconciler.ReconcileLocalAsync();
 
         Assert.Single(harness.Journal.Events, e => e == "terminate t1");
         Assert.Contains("close conn-sender", harness.Journal.Events);
@@ -170,11 +170,11 @@ public class AccessReconcilerTests
         var receiver = await harness.RegisterAsync("receiver", TimeSpan.FromHours(1));
         await harness.Transfers.RegisterParticipantsAsync("t1", sender, receiver);
 
-        await harness.Reconciler.ReconcileAllAsync();
+        await harness.Reconciler.ReconcileLocalAsync();
         Assert.Empty(harness.Journal.Events);
 
         allowed = false;
-        await harness.Reconciler.ReconcileAllAsync();
+        await harness.Reconciler.ReconcileLocalAsync();
 
         Assert.Equal(["terminate t1"], harness.Journal.Events);
     }
@@ -188,7 +188,7 @@ public class AccessReconcilerTests
         var expired = await harness.RegisterAsync("expired", TimeSpan.FromSeconds(-1));
         await harness.Transfers.RegisterParticipantsAsync("t1", sender, receiver);
 
-        await harness.Reconciler.ReconcileAllAsync();
+        await harness.Reconciler.ReconcileLocalAsync();
 
         // An error is not a verdict on t1; the client whose token ran out is still closed.
         Assert.Equal(["close conn-expired"], harness.Journal.Events);
@@ -205,7 +205,7 @@ public class AccessReconcilerTests
         await harness.Transfers.RegisterParticipantsAsync("t1", sender, receiver);
 
         harness.Clock.Advance(TimeSpan.FromSeconds(11));
-        await harness.Reconciler.ReconcileAllAsync();
+        await harness.Reconciler.ReconcileLocalAsync();
 
         Assert.Equal(["terminate t1"], harness.Journal.Events);
     }
@@ -217,7 +217,7 @@ public class AccessReconcilerTests
         var sender = await harness.RegisterAsync("sender", TimeSpan.FromHours(1));
         await harness.Transfers.RegisterParticipantsAsync("t1", sender, Guid.NewGuid());
 
-        await harness.Reconciler.ReconcileAllAsync();
+        await harness.Reconciler.ReconcileLocalAsync();
 
         Assert.Empty(harness.Journal.Events);
     }
@@ -275,14 +275,77 @@ public class AccessReconcilerTests
         Assert.True(passes >= 3, $"{passes} passes.");
     }
 
+    [Fact]
+    public async Task ReconcileLocal_ReconcilesLocalConnectionsAndTransfers_WithoutCallingGetAllClients()
+    {
+        var clock = new FakeTimeProvider(Start);
+        var journal = new Journal();
+        var backing = new InMemoryStateStore(timeProvider: clock);
+        var store = new NoScanStateStore(backing);
+        var transfers = new TransferManager(store, clock);
+        var streams = new ClientStreams(clock);
+        var policy = new AccessPolicy(Options.Create(new AccessOptions()), clock, null);
+        var reconciler = new AccessReconciler(
+            store, transfers, new RecordingTerminator(journal), policy, streams, NullLogger<AccessReconciler>.Instance);
+
+        var now = clock.GetUtcNow().UtcDateTime;
+
+        // Connected local client whose token expires.
+        var localId = Guid.NewGuid();
+        var localStream = streams.Open(localId, TimeSpan.FromHours(1));
+        journal.Watch("local", localStream);
+        await backing.SaveClientAsync(new ClientRegistration(localId, localStream.ConnectionId, ["g"], null, now + TimeSpan.FromSeconds(10), now, Subject: "local"));
+
+        // Disconnected client in grace period with a local transfer.
+        var graceSenderId = Guid.NewGuid();
+        await backing.SaveClientAsync(new ClientRegistration(graceSenderId, "conn-grace", ["g"], null, now + TimeSpan.FromSeconds(10), now, Subject: "grace-sender"));
+        await backing.MarkDisconnectedAsync("conn-grace", now);
+
+        var receiverId = Guid.NewGuid();
+        var receiverStream = streams.Open(receiverId, TimeSpan.FromHours(1));
+        journal.Watch("receiver", receiverStream);
+        await backing.SaveClientAsync(new ClientRegistration(receiverId, receiverStream.ConnectionId, ["g"], null, now + TimeSpan.FromHours(1), now, Subject: "receiver"));
+        await transfers.RegisterParticipantsAsync("t-grace", graceSenderId, receiverId);
+
+        // Remote client registered in the shared store, with neither a local stream nor a local transfer.
+        var remoteId = Guid.NewGuid();
+        await backing.SaveClientAsync(new ClientRegistration(remoteId, "conn-remote", ["g"], null, now + TimeSpan.FromSeconds(10), now, Subject: "remote"));
+
+        clock.Advance(TimeSpan.FromSeconds(11));
+        await reconciler.ReconcileLocalAsync();
+
+        Assert.Contains("terminate t-grace", journal.Events);
+        Assert.Contains("close conn-local", journal.Events);
+        Assert.DoesNotContain("close conn-receiver", journal.Events);
+        Assert.DoesNotContain("close conn-remote", journal.Events);
+    }
+
     private sealed class CountingReconciler(Action onPass) : IAccessReconciler
     {
         public Task ReconcileAsync(Guid clientId, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
-        public Task ReconcileAllAsync(CancellationToken cancellationToken = default)
+        public Task ReconcileLocalAsync(CancellationToken cancellationToken = default)
         {
             onPass();
             return Task.CompletedTask;
         }
+    }
+
+    private sealed class NoScanStateStore(IStateStore inner) : IStateStore
+    {
+        public Task SaveClientAsync(ClientRegistration client) => inner.SaveClientAsync(client);
+        public Task<ClientRegistration?> GetClientAsync(Guid clientId) => inner.GetClientAsync(clientId);
+        public Task<ClientRegistration?> GetClientByConnectionIdAsync(string connectionId) => inner.GetClientByConnectionIdAsync(connectionId);
+        public Task<IReadOnlyList<ClientRegistration>> GetAllClientsAsync() =>
+            throw new InvalidOperationException("GetAllClientsAsync must not be called by local reconciliation.");
+        public Task MarkDisconnectedAsync(string connectionId, DateTime whenUtc) => inner.MarkDisconnectedAsync(connectionId, whenUtc);
+        public Task DeleteClientAsync(Guid clientId) => inner.DeleteClientAsync(clientId);
+        public Task<ClientRegistration?> RenewClientAsync(Guid clientId, string? expectedSubject, IReadOnlySet<string> groups, DateTime? tokenExpiry) =>
+            inner.RenewClientAsync(clientId, expectedSubject, groups, tokenExpiry);
+        public Task SaveSessionAsync(TransferSession session) => inner.SaveSessionAsync(session);
+        public Task<TransferSession?> GetSessionAsync(string transferId) => inner.GetSessionAsync(transferId);
+        public Task<int> CountTransfersOpenedByAsync(Guid senderId) => inner.CountTransfersOpenedByAsync(senderId);
+        public Task ExtendSessionExpiryAsync(string transferId, DateTime newExpiry) => inner.ExtendSessionExpiryAsync(transferId, newExpiry);
+        public Task DeleteSessionAsync(string transferId) => inner.DeleteSessionAsync(transferId);
     }
 }

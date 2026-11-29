@@ -18,6 +18,9 @@ internal interface IAccessReconciler
     /// <summary>Judges one client, and the transfers it takes part in.</summary>
     Task ReconcileAsync(Guid clientId, CancellationToken cancellationToken = default);
 
-    /// <summary>Judges every registered client, and every transfer this instance runs.</summary>
-    Task ReconcileAllAsync(CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Judges the clients connected to this instance and the participants of the transfers it runs: the
+    /// only ones whose connection or transfers it can close or end.
+    /// </summary>
+    Task ReconcileLocalAsync(CancellationToken cancellationToken = default);
 }

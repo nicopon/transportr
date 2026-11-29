@@ -586,7 +586,7 @@ public class RegistrationRefreshTests
         }
 
         /// <summary>The access sweep, now rather than at its next tick.</summary>
-        public Task Sweep() => Host.Services.GetRequiredService<IAccessReconciler>().ReconcileAllAsync();
+        public Task Sweep() => Host.Services.GetRequiredService<IAccessReconciler>().ReconcileLocalAsync();
 
         public async ValueTask DisposeAsync()
         {

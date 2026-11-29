@@ -175,9 +175,10 @@ A client keeps the hub holding a token that has not run out, and the hub closes 
     report a refusal.
 - **A token without a group scope is not a refusal.** A valid token of the registered subject that carries no
   `transportr:group:*` scope withdraws every right, and is applied.
-- **Fail closed.** `AccessSweepService` judges every registered client again every `AccessSweepIntervalSeconds` (5 s),
-  and after each renewal, so groups follow the token. The same pass runs when the host calls `IAccessReconciler`: a
-  host that changes its own policy thus applies a withdrawal to what is already running, without waiting for anyone.
+- **Fail closed.** `AccessSweepService` judges again, every `AccessSweepIntervalSeconds` (5 s), each client whose events
+  stream the instance holds or that takes part in a transfer it runs (the only ones it can close or end), and after
+  each renewal, so groups follow the token. The same pass runs when the host calls `IAccessReconciler`: a host that
+  changes its own policy thus applies a withdrawal to what is already running, without waiting for anyone.
   - **Token run out** (plus `TokenExpiryMarginSeconds`, 0 by default): the client's transfers end, so that it and its
     peer are told, then its events stream closes, with a warning that no renewal was received.
   - **A transfer whose groups the flow control no longer lets reach each other**: it ends; the stream stays.

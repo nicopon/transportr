@@ -230,6 +230,6 @@ public class TokenRenewalRouteTests
             return Task.CompletedTask;
         }
 
-        public Task ReconcileAllAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task ReconcileLocalAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 }

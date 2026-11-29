@@ -5,7 +5,7 @@ using Microsoft.Extensions.Options;
 namespace TransportR.Hub.Access;
 
 /// <summary>
-/// Runs <see cref="IAccessReconciler.ReconcileAllAsync"/> on a schedule: the one code path that
+/// Runs <see cref="IAccessReconciler.ReconcileLocalAsync"/> on a schedule: the one code path that
 /// closes a connection whose token ran out, and the backstop for a right the host withdrew without
 /// calling the reconciler.
 /// </summary>
@@ -38,7 +38,7 @@ internal sealed class AccessSweepService : BackgroundService
         {
             try
             {
-                await _reconciler.ReconcileAllAsync(stoppingToken);
+                await _reconciler.ReconcileLocalAsync(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {

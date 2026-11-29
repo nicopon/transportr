@@ -185,7 +185,7 @@ public class FailClosedTests
         await using var pair = await OpenTransferWithStaticTokensAsync(host);
 
         Volatile.Write(ref allowed, false);
-        await host.Services.GetRequiredService<IAccessReconciler>().ReconcileAllAsync();
+        await host.Services.GetRequiredService<IAccessReconciler>().ReconcileLocalAsync();
 
         await Assert.ThrowsAsync<TransferFailedException>(() => pair.Receive.WaitForCompletionAsync().WaitAsync(Patience));
     }
