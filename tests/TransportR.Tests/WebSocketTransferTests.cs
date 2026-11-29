@@ -489,6 +489,63 @@ public class WebSocketTransferTests
         Assert.Null(transfer.SenderInfo.WriteTransportFallback);
     }
 
+    /// <summary>
+    /// The hub ends the receiver's data stream with the sender's, but a receiver parked on its full buffer
+    /// reads nothing, so it reopens, and reads the sender's Ping, only once its consumer makes room. The
+    /// Pong comes that late: a parked receiver is a normal state, not a broken path.
+    /// </summary>
+    [Fact]
+    public async Task ASenderCutWhileTheReceiverIsParked_ReopensOnce_AndKeepsItsWebSocket()
+    {
+        var openings = 0;
+        var cut = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var hub = await TestHubServerFactory.StartLoopbackAsync(OnWriteSockets((context, next) =>
+        {
+            if (IsDataStream(context) && Interlocked.Increment(ref openings) == 1)
+            {
+                _ = cut.Task.ContinueWith(_ => context.Abort(), TaskScheduler.Default);
+            }
+
+            return next();
+        }));
+
+        var parked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var consumed = 0;
+        await using var transfer = await StartAsync(
+            hub,
+            // Short enough for the park below to outlast several of them.
+            sender: options => options.PongTimeout = TimeSpan.FromMilliseconds(500),
+            // One batch of 10: with its first item held by the consumer, the next batch waits for room.
+            receiver: options => options.ReceiveBufferCapacity = BufferCapacity.Items(10),
+            consume: async _ =>
+            {
+                if (Interlocked.Increment(ref consumed) == 1)
+                {
+                    parked.TrySetResult();
+                    await release.Task;
+                }
+            });
+
+        await transfer.Send.SendAsync(Items.Take(50));
+        await parked.Task.WaitAsync(TestBound);
+        await EventuallyAsync(() => transfer.ReceiverInfo.ItemsProcessed == 10, "the first batch in the buffer");
+        await Task.Delay(500);
+        Assert.Equal(10, transfer.ReceiverInfo.ItemsProcessed);
+
+        cut.SetResult();
+        await EventuallyAsync(() => Volatile.Read(ref openings) > 1, "the stream opened again");
+        await Task.Delay(TimeSpan.FromSeconds(3));
+        release.SetResult();
+
+        Assert.Equal(Items, await transfer.DeliverAsync(Items.Skip(50)));
+        var reopenings = Volatile.Read(ref openings) - 1;
+        var fallback = transfer.SenderInfo.WriteTransportFallback;
+        Assert.True(
+            reopenings == 1 && fallback == null,
+            $"One cut: {reopenings} reopenings over a WebSocket, fallback: {fallback ?? "none"}.");
+    }
+
     [Fact]
     public async Task ASenderReleasedEarly_TellsTheReceiverWhy()
     {
