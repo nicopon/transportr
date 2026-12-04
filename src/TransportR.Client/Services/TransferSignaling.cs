@@ -105,12 +105,25 @@ internal class TransferSignaling<TSession, TSend, TReceive>
         }
     }
 
-    private Task OnReopenedAsync()
+    /// <summary>
+    /// Restarts the streams of the transfers whose bridge the instance that held the lost stream may
+    /// have held: those with no affinity, or the same one. A transfer whose affinity names another
+    /// instance is left alone, since an instance lost there says nothing of its own.
+    /// </summary>
+    /// <remarks>
+    /// The affinities compare as whole <c>Cookie</c> headers. A load balancer that rotates its cookie's
+    /// value on every response makes them differ for the same instance, and those transfers are left
+    /// to find out on their own data plane, as the others are.
+    /// </remarks>
+    internal Task OnReopenedAsync(string? lostCookies)
     {
-        _logger.LogInformation("The control stream is back. Triggering stream restart for {Count} active sessions.", _sessionRegistry.Count);
-
+        var restarted = 0;
         foreach (var session in _sessionRegistry.Sessions)
         {
+            var affinity = session.Affinity;
+            if (affinity != null && affinity != lostCookies) continue;
+
+            restarted++;
             try
             {
                 session.TriggerReconnect();
@@ -121,6 +134,8 @@ internal class TransferSignaling<TSession, TSend, TReceive>
             }
         }
 
+        _logger.LogInformation("The control stream is back. Restarted the streams of {Restarted} of {Count} active sessions, those the lost stream's instance may hold.",
+            restarted, _sessionRegistry.Count);
         return Task.CompletedTask;
     }
 

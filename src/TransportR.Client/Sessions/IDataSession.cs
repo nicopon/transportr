@@ -34,6 +34,12 @@ internal interface IDataSession : IAsyncDisposable
     string DataUrl { get; }
 
     /// <summary>
+    /// The <c>Cookie</c> header the session's requests carry, which reaches the instance holding its
+    /// bridge; null when the client had no cookie.
+    /// </summary>
+    string? Affinity { get; }
+
+    /// <summary>
     /// True if this session is sending data, false if receiving.
     /// </summary>
     bool IsSender { get; }

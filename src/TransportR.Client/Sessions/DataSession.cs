@@ -58,6 +58,8 @@ internal class DataSession : IDataSession
     public int BatchSize { get; }
     public string DataUrl { get; }
 
+    public string? Affinity => _affinity;
+
     private readonly ISessionContext _context;
     private readonly IControlPlane _control;
     private readonly string? _affinity;

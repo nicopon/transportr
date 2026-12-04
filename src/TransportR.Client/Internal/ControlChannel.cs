@@ -107,8 +107,11 @@ internal sealed class ControlChannel : IAsyncDisposable
     /// </summary>
     public Func<string, string, Task>? EventReceived { get; set; }
 
-    /// <summary>Run once a stream that was lost is open again, the client registered on it.</summary>
-    public Func<Task>? Reopened { get; set; }
+    /// <summary>
+    /// Run once a stream that was lost is open again, the client registered on it, with the
+    /// <c>Cookie</c> header the lost stream was opened with: what reached the instance that held it.
+    /// </summary>
+    public Func<string?, Task>? Reopened { get; set; }
 
     /// <summary>
     /// Run with the id of each stream the client is registered on once it is the client's: the first, a
@@ -526,7 +529,7 @@ internal sealed class ControlChannel : IAsyncDisposable
         }
 
         _logger.LogInformation("The stream of events from the hub is back.");
-        if (Reopened is { } reopened) await reopened();
+        if (Reopened is { } reopened) await reopened(lost.Cookies);
     }
 
     private async Task DispatchAsync(SseItem<string> item)
@@ -607,7 +610,7 @@ internal sealed class ControlChannel : IAsyncDisposable
             }
 
             opening.Dispose();
-            return new EventStream(response, events, cancel, lifetimeReg, registered.ConnectionId);
+            return new EventStream(response, events, cancel, lifetimeReg, registered.ConnectionId, cookies);
         }
         catch
         {
@@ -673,13 +676,15 @@ internal sealed class ControlChannel : IAsyncDisposable
             IAsyncEnumerator<SseItem<string>> events,
             CancellationTokenSource cancel,
             CancellationTokenRegistration lifetimeRegistration,
-            string connectionId)
+            string connectionId,
+            string? cookies)
         {
             _response = response;
             Events = events;
             Cancel = cancel;
             _lifetimeRegistration = lifetimeRegistration;
             ConnectionId = connectionId;
+            Cookies = cookies;
         }
 
         public IAsyncEnumerator<SseItem<string>> Events { get; }
@@ -688,6 +693,9 @@ internal sealed class ControlChannel : IAsyncDisposable
         public CancellationTokenSource Cancel { get; }
 
         public string ConnectionId { get; }
+
+        /// <summary>The <c>Cookie</c> header the stream was opened with.</summary>
+        public string? Cookies { get; }
 
         public Task? Reading { get; set; }
 

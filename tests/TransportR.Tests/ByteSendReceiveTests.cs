@@ -535,6 +535,7 @@ public class ByteSendReceiveTests
         public Guid ReceiverId => Guid.Empty;
         public int BatchSize => 1;
         public string DataUrl => "http://localhost";
+        public string? Affinity => null;
         public bool IsSender => true;
         public SessionState State => SessionState.Streaming;
         public WriteTransport? WriteTransport => null;

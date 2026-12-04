@@ -224,7 +224,9 @@ Recovery is the client's, by two paths:
     opens a new stream, which registers it afresh, and closes the old one once the new one is registered.
 -   A stream that ended (cut, closed by the hub, or silent for 30 s) is opened again after a delay
     (`ControlChannel.FirstReopenDelay` in *Key Timings*), and each opening registers the client. The client then
-    restarts the streams of its transfers at once, rather than waiting for their next failure.
+    restarts at once the streams of the transfers the lost stream's instance may hold, rather than waiting for their
+    next failure: those whose affinity is the lost stream's `Cookie` header, or that have none. A transfer redirected
+    to another instance is left alone.
 
 Without this policy the two stores would fail in opposite ways. An in-memory registration would live for ever; a Redis
 one would expire on a fixed timer, whether or not the client is still there.
