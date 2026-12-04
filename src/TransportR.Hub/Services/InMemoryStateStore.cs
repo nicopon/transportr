@@ -45,15 +45,13 @@ public class InMemoryStateStore : IStateStore
 
     public Task MarkDisconnectedAsync(string connectionId, DateTime whenUtc)
     {
-        while (_connectionIndex.TryGetValue(connectionId, out var clientId) &&
-               _clients.TryGetValue(clientId, out var current) &&
-               current.ConnectionId == connectionId)
+        // A Connect that lands in between moves the registration to another connection, and the next
+        // read stops there rather than reinstating the ConnectionId that just died; a renewal changes it
+        // under the same connection, and the mark is still owed.
+        if (_connectionIndex.TryGetValue(connectionId, out var clientId))
         {
-            // Compare-and-swap on the registration read above. A Connect that landed in between
-            // moved it to another connection, and the loop ends there rather than reinstating the
-            // ConnectionId that just died; a renewal changed it under the same connection, and the
-            // mark is still owed.
-            if (_clients.TryUpdate(clientId, current with { DisconnectedAtUtc = whenUtc }, current)) break;
+            UpdateClient(clientId, current =>
+                current.ConnectionId == connectionId ? current with { DisconnectedAtUtc = whenUtc } : null);
         }
 
         return Task.CompletedTask;
@@ -111,23 +109,28 @@ public class InMemoryStateStore : IStateStore
     }
 
     public Task<ClientRegistration?> RenewClientAsync(
-        Guid clientId, string? expectedSubject, IReadOnlySet<string> groups, DateTime? tokenExpiry)
-    {
-        while (_clients.TryGetValue(clientId, out var current) && !IsExpired(current))
-        {
-            if (!string.Equals(current.Subject, expectedSubject, StringComparison.Ordinal))
-            {
-                return Task.FromResult<ClientRegistration?>(null);
-            }
+        Guid clientId, string? expectedSubject, IReadOnlySet<string> groups, DateTime? tokenExpiry) =>
+        Task.FromResult(UpdateClient(clientId, current =>
+            IsExpired(current) || !string.Equals(current.Subject, expectedSubject, StringComparison.Ordinal)
+                ? null
+                : current with { Groups = groups.ToHashSet(), TokenExpiry = tokenExpiry }));
 
-            var renewed = current with { Groups = groups.ToHashSet(), TokenExpiry = tokenExpiry };
-            if (_clients.TryUpdate(clientId, renewed, current))
-            {
-                return Task.FromResult<ClientRegistration?>(renewed);
-            }
+    /// <summary>
+    /// Applies <paramref name="transform"/> to the registration and swaps the result in on condition
+    /// that the registration is still the one read, until it holds. A transform that returns null
+    /// leaves the registration as it is.
+    /// </summary>
+    /// <returns>What was written; null when there was no registration or nothing to write.</returns>
+    private ClientRegistration? UpdateClient(Guid clientId, Func<ClientRegistration, ClientRegistration?> transform)
+    {
+        while (_clients.TryGetValue(clientId, out var current))
+        {
+            var updated = transform(current);
+            if (updated == null) return null;
+            if (_clients.TryUpdate(clientId, updated, current)) return updated;
         }
 
-        return Task.FromResult<ClientRegistration?>(null);
+        return null;
     }
 
     // ========== Transfers (HA Sessions) ==========
