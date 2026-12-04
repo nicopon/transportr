@@ -21,7 +21,13 @@ internal static class RegisteredCaller
         Guid? named = null)
     {
         var client = await stateStore.GetClientByConnectionIdAsync(connectionId);
-        return client != null && (named == null || client.ClientId == named) && Attests(identities, user, client)
+
+        // The stores of the library return null for a stream another one replaced; a host's own store may
+        // not, and the registration would then admit the stream that lost it, whose recovery is a 404.
+        return client != null
+            && client.ConnectionId == connectionId
+            && (named == null || client.ClientId == named)
+            && Attests(identities, user, client)
             ? client
             : null;
     }
