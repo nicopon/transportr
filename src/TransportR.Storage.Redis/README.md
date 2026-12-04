@@ -33,6 +33,9 @@ it on shutdown.
 - **Transfer sessions**: expire at the session's `ExpiresAtUtc`; heartbeats extend them.
 - **Secondary index**: connection id → client id, with the same expiry as the registration.
 - **Redis Cluster compatible**: uses only single-key commands and pipelined reads (no multi-key `MGET` / `CROSSSLOT`).
+- **Discovery reads the whole registry**: each `GetReceivers` request costs one `SMEMBERS`, then one pipelined `GET` and
+  one JSON deserialization per registered client, whatever group the caller filters on. Its cost grows with the number
+  of registered clients.
 
 ## Key Structure
 
