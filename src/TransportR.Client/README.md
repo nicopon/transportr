@@ -172,12 +172,14 @@ transport.
 
 ### Network
 Every request of a client goes through one `SocketsHttpHandler`: its control plane, its data streams and their
-WebSockets. `ConfigureHttpHandler`, on both builders, sets it up for a proxy, a client certificate or a
-private certificate authority:
+WebSockets. It takes the system's proxy, with its exclusions and PAC script, and answers a proxy's Negotiate or NTLM
+challenge with the process's identity. A Basic challenge goes unanswered.
+`ConfigureHttpHandler`, on both builders, changes that, and sets a client certificate or a private certificate
+authority:
 ```csharp
 .ConfigureHttpHandler(handler =>
 {
-    handler.Proxy = new WebProxy("http://proxy.example:3128");
+    handler.DefaultProxyCredentials = null; // no proxy is answered with the process's identity
     handler.SslOptions.ClientCertificates = [clientCertificate];
     handler.SslOptions.CertificateChainPolicy = new X509ChainPolicy
     {
@@ -186,6 +188,11 @@ private certificate authority:
     };
 })
 ```
+Under a service account or `LocalSystem`, the identity a proxy receives is that account's or the machine's: set
+`DefaultProxyCredentials` to null where no proxy should receive it. A `Proxy` set here replaces the system's, with its
+exclusions and PAC script, for every request, and is answered with the process's identity unless it carries
+`Credentials` of its own.
+
 `Build()` refuses a handler that keeps cookies or decompresses responses, naming the setting. `WithClientCredentials`
 asks for its tokens through the same handler, so what is set here for the hub, a `ConnectCallback` included, applies to
 the identity provider too. Given an `HttpClient` of its own (its last parameter), it uses that one, which the caller

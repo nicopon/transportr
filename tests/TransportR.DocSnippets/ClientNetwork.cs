@@ -1,4 +1,3 @@
-using System.Net;
 using System.Security.Cryptography.X509Certificates;
 using TransportR.Client;
 
@@ -15,7 +14,7 @@ internal static class ClientNetwork
         builder
             .ConfigureHttpHandler(handler =>
             {
-                handler.Proxy = new WebProxy("http://proxy.example:3128");
+                handler.DefaultProxyCredentials = null; // no proxy is answered with the process's identity
                 handler.SslOptions.ClientCertificates = [clientCertificate];
                 handler.SslOptions.CertificateChainPolicy = new X509ChainPolicy
                 {

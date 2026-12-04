@@ -316,6 +316,13 @@ public class TransportRClientBuilder<T>
     /// the same handler.
     /// </para>
     /// <para>
+    /// The handler takes the system's proxy, and its <see cref="SocketsHttpHandler.DefaultProxyCredentials"/>
+    /// are <see cref="System.Net.CredentialCache.DefaultCredentials"/>: the process's identity answers the Negotiate or
+    /// NTLM challenge of any proxy that holds no credentials of its own, a <see cref="System.Net.WebProxy"/> set here
+    /// included, and never a Basic one. Set them to null so that no proxy is answered, for example under
+    /// a service account or <c>LocalSystem</c>, which would present its own or the machine's.
+    /// </para>
+    /// <para>
     /// <see cref="Build"/> throws <see cref="InvalidOperationException"/>, naming the setting, when
     /// <paramref name="configure"/> turns on <see cref="SocketsHttpHandler.UseCookies"/> or
     /// <see cref="SocketsHttpHandler.AutomaticDecompression"/>. Every request is HTTP/1.1 whatever the

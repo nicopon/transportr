@@ -274,10 +274,13 @@ internal sealed class ClientBuilderState
     {
         // No cookie container: the control channel sets each request's cookies itself, since a
         // transfer's requests carry another affinity than the client's own.
+        // The process's identity answers a proxy's Negotiate or NTLM challenge, so that a client behind an
+        // authenticating corporate proxy works unconfigured.
         var handler = new SocketsHttpHandler
         {
             AutomaticDecompression = DecompressionMethods.None,
-            UseCookies = false
+            UseCookies = false,
+            DefaultProxyCredentials = CredentialCache.DefaultCredentials
         };
 
         try

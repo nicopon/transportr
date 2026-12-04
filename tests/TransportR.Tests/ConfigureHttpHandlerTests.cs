@@ -103,6 +103,29 @@ public class ConfigureHttpHandlerTests
     [Theory]
     [InlineData("items")]
     [InlineData("bytes")]
+    public async Task Build_AnswersAProxyWithTheProcesssIdentity_UnlessConfigureClearsIt(string client)
+    {
+        SocketsHttpHandler? configured = null;
+        ICredentials? given = null;
+        Action<SocketsHttpHandler> configure = handler =>
+        {
+            configured = handler;
+            given = handler.DefaultProxyCredentials;
+            handler.DefaultProxyCredentials = null;
+        };
+
+        await using var built = client == "items"
+            ? Built.Of(ItemsBuilder().ConfigureHttpHandler(configure).Build())
+            : Built.Of(BytesBuilder().ConfigureHttpHandler(configure).Build());
+
+        Assert.Same(CredentialCache.DefaultCredentials, given);
+        Assert.NotNull(configured);
+        Assert.Null(configured.DefaultProxyCredentials);
+    }
+
+    [Theory]
+    [InlineData("items")]
+    [InlineData("bytes")]
     public async Task WithClientCredentials_WithoutAnHttpClient_AsksForItsTokensThroughTheHubsHandler(string client)
     {
         Uri? asked = null;
