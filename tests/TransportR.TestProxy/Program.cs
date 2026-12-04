@@ -39,6 +39,53 @@ if (upgradeMode is not ("pass" or "strip" or "hold" or "hold-late"))
     throw new InvalidOperationException($"Unknown PROXY_UPGRADE: {upgradeMode} (pass, strip, hold or hold-late)");
 }
 
+// The hubs behind the proxy, by port, named hub-a, hub-b... in that order. Two unless a scenario names more.
+var hubPortsSetting = Environment.GetEnvironmentVariable("PROXY_HUB_PORTS");
+var hubPorts = (string.IsNullOrEmpty(hubPortsSetting) ? "5001,5002" : hubPortsSetting)
+    .Split(',', StringSplitOptions.TrimEntries)
+    .Select(port => int.TryParse(port, out var value) && value is > 0 and < 65536
+        ? value
+        : throw new InvalidOperationException($"PROXY_HUB_PORTS holds '{port}', which is not a port"))
+    .ToArray();
+if (hubPorts.Length is 0 or > 26)
+{
+    throw new InvalidOperationException($"PROXY_HUB_PORTS names {hubPorts.Length} hubs (1 to 26)");
+}
+
+// How the proxy learns that a hub is gone. Without a health check it never does: a client whose
+// affinity cookie names a dead hub is answered 502 for as long as it keeps the cookie. Once a hub is
+// unhealthy, YARP's default affinity failure policy sends the request to another one.
+//   none    no health check (the default)
+//   active  polls each hub's /health every 2 s; two failures in a row take it out
+//   passive judges each hub by the transport failures of the requests it forwards there
+var healthCheckMode = Environment.GetEnvironmentVariable("PROXY_HEALTH_CHECK");
+if (string.IsNullOrEmpty(healthCheckMode)) healthCheckMode = "none";
+var healthCheck = healthCheckMode switch
+{
+    "none" => null,
+    "active" => new HealthCheckConfig
+    {
+        Active = new ActiveHealthCheckConfig
+        {
+            Enabled = true,
+            Interval = TimeSpan.FromSeconds(2),
+            Timeout = TimeSpan.FromSeconds(1),
+            Policy = "ConsecutiveFailures",
+            Path = "/health"
+        }
+    },
+    "passive" => new HealthCheckConfig
+    {
+        Passive = new PassiveHealthCheckConfig
+        {
+            Enabled = true,
+            Policy = "TransportFailureRate",
+            ReactivationPeriod = TimeSpan.FromSeconds(30)
+        }
+    },
+    _ => throw new InvalidOperationException($"Unknown PROXY_HEALTH_CHECK: {healthCheckMode} (none, active or passive)")
+};
+
 // YARP configuration with sticky sessions
 var routes = new[]
 {
@@ -68,11 +115,10 @@ var clusters = new[]
             Version = Version.Parse("1.1"),
             VersionPolicy = HttpVersionPolicy.RequestVersionOrLower
         },
-        Destinations = new Dictionary<string, DestinationConfig>
-        {
-            ["hub-a"] = new() { Address = "http://localhost:5001" },
-            ["hub-b"] = new() { Address = "http://localhost:5002" }
-        }
+        HealthCheck = healthCheck,
+        Destinations = hubPorts
+            .Select((port, i) => (Id: $"hub-{(char)('a' + i)}", Address: $"http://localhost:{port}"))
+            .ToDictionary(hub => hub.Id, hub => new DestinationConfig { Address = hub.Address })
     }
 };
 

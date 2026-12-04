@@ -6,10 +6,10 @@
 # hope: where each receiver registered is read from the hubs' own logs, and which hub each stream
 # request of a transfer reached is read from the proxy's.
 
-# The hub (a or b) whose log says the client registered on it; non-zero when neither does.
+# The hub (a, b...) whose log says the client registered on it; non-zero when none does.
 hub_holding_client() {
     local client_id=$1 hub
-    for hub in a b; do
+    for hub in "${HUB_NAMES[@]}"; do
         if grep -qsF "\"$client_id\" connected" "$OUTPUT_DIR"/hub_$hub/hub*.log; then
             echo "$hub"
             return 0

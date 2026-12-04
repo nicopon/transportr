@@ -117,11 +117,6 @@ fi
 # Ensure test data exists
 ensure_test_data ${NUM_ITEMS:-2000000}
 
-# ... (omitted lines) ...
-
-TOTAL_LINES=0
-EXPECTED_LINES=${NUM_ITEMS:-2000000}
-
 # Start Toxiproxy if chaos mode is enabled
 if [ "$ENABLE_CHAOS" == "true" ]; then
     source "$SCRIPT_DIR/lib/chaos.sh"
@@ -255,6 +250,11 @@ export Logging__LogLevel__Default="Information"
 export Logging__LogLevel__TransportR="Information"
 export ShowProgress=true
 
+if [ -n "$HA_KILL_BRIDGE_HUB_AT_SECONDS" ] && [ "$ENABLE_HA" != "true" ]; then
+    log_error "HA_KILL_BRIDGE_HUB_AT_SECONDS kills one hub of several, and needs ENABLE_HA=true"
+    exit 1
+fi
+
 # nginx fronts a single hub: HA and chaos each place their own proxy in the clients' path
 if [ "$ENABLE_NGINX" == "true" ] && { [ "$ENABLE_HA" == "true" ] || [ "$ENABLE_CHAOS" == "true" ]; }; then
     log_error "ENABLE_NGINX stands in front of a single hub and cannot be combined with ENABLE_HA or ENABLE_CHAOS"
@@ -263,11 +263,26 @@ fi
 
 # Start Infrastructure
 if [ "$ENABLE_HA" == "true" ]; then
-    log_info "Starting HA Infrastructure (TestProxy + 2 Hubs)..."
-    
+    # Hubs a, b, c... on ports 5001, 5002, 5003..., all behind the TestProxy on 5000.
+    # HUB_PIDS[i] is the process of HUB_NAMES[i]. Indexed arrays only: macOS runs bash 3.2.
+    HUB_COUNT=${HUB_COUNT:-2}
+    HUB_LETTERS=(a b c d e f)
+    if [ "$HUB_COUNT" -lt 1 ] || [ "$HUB_COUNT" -gt ${#HUB_LETTERS[@]} ]; then
+        log_error "HUB_COUNT must be between 1 and ${#HUB_LETTERS[@]}, not $HUB_COUNT"
+        exit 1
+    fi
+    HUB_NAMES=("${HUB_LETTERS[@]:0:$HUB_COUNT}")
+    HUB_PIDS=()
+    hub_ports=""
+    for ((h=0; h<HUB_COUNT; h++)); do
+        hub_ports="${hub_ports:+$hub_ports,}$((5001 + h))"
+    done
+    log_info "Starting HA Infrastructure (TestProxy + $HUB_COUNT Hubs, health check: ${PROXY_HEALTH_CHECK:-none})..."
+
     # 1. Start Test Proxy
     log_step "Starting TestProxy (5000)..."
     PROXY_LOAD_BALANCING="$PROXY_LOAD_BALANCING" PROXY_UPGRADE="$PROXY_UPGRADE" \
+    PROXY_HUB_PORTS="$hub_ports" PROXY_HEALTH_CHECK="$PROXY_HEALTH_CHECK" \
     dotnet tests/TransportR.TestProxy/bin/Release/net10.0/TransportR.TestProxy.dll > "$OUTPUT_DIR/proxy.log" 2>&1 &
     PROXY_PID=$!
     register_pid $PROXY_PID
@@ -278,32 +293,26 @@ if [ "$ENABLE_HA" == "true" ]; then
         exit 1
     fi
 
-    # 2. Start Hub A
-    log_step "Starting Hub A (5001)..."
-    mkdir -p "$OUTPUT_DIR/hub_a"
-    USE_TEST_PROXY="http://localhost:5000" HUB_PORT=5001 ASPNETCORE_URLS="http://localhost:5001" OUTPUT_DIR="$OUTPUT_DIR/hub_a" \
-    dotnet samples/DataHub/bin/Release/net10.0/DataHub.dll > "$OUTPUT_DIR/hub_a.log" 2>&1 &
-    HUB_A_PID=$!
-    register_pid $HUB_A_PID
+    # 2. Start the hubs
+    for ((h=0; h<HUB_COUNT; h++)); do
+        hub=${HUB_NAMES[$h]}
+        port=$((5001 + h))
+        log_step "Starting Hub $hub ($port)..."
+        mkdir -p "$OUTPUT_DIR/hub_$hub"
+        USE_TEST_PROXY="http://localhost:5000" HUB_PORT=$port ASPNETCORE_URLS="http://localhost:$port" OUTPUT_DIR="$OUTPUT_DIR/hub_$hub" \
+        dotnet samples/DataHub/bin/Release/net10.0/DataHub.dll > "$OUTPUT_DIR/hub_$hub.log" 2>&1 &
+        HUB_PIDS[$h]=$!
+        register_pid ${HUB_PIDS[$h]}
+    done
 
-    # 3. Start Hub B
-    log_step "Starting Hub B (5002)..."
-    mkdir -p "$OUTPUT_DIR/hub_b"
-    USE_TEST_PROXY="http://localhost:5000" HUB_PORT=5002 ASPNETCORE_URLS="http://localhost:5002" OUTPUT_DIR="$OUTPUT_DIR/hub_b" \
-    dotnet samples/DataHub/bin/Release/net10.0/DataHub.dll > "$OUTPUT_DIR/hub_b.log" 2>&1 &
-    HUB_B_PID=$!
-    register_pid $HUB_B_PID
-
-    # Wait for startup
-    sleep 5
-    
     # Override URLs for clients to point to Proxy
     export HUB_URL="http://localhost:5000"
     export Sender__HubUrl="$HUB_URL"
     export Receiver__HubUrl="$HUB_URL"
-    export HEALTH_URL="http://localhost:5000/health" # Proxy doesn't have health but we skip check or check hub direct? 
-    # Use generic health check on Hub A for readiness
-    wait_for_url "http://localhost:5001/health" "Hub A"
+    export HEALTH_URL="http://localhost:5000/health"
+    for ((h=0; h<HUB_COUNT; h++)); do
+        wait_for_url "http://localhost:$((5001 + h))/health" "Hub ${HUB_NAMES[$h]}" || exit 1
+    done
 else
     # Standard Single Hub Start
     start_hub || exit 1
@@ -351,6 +360,16 @@ fi
 
 # Start Sender
 start_sender
+SENDER_STARTED_AT=$(date +%s)
+
+# A run that kills the hub holding the bridge records what came of the transfer, and ends here.
+if [ -n "$HA_KILL_BRIDGE_HUB_AT_SECONDS" ]; then
+    source "$SCRIPT_DIR/lib/instance-loss.sh"
+    start_bridge_hub_kill "$HA_KILL_BRIDGE_HUB_AT_SECONDS"
+    observe_instance_loss "$SENDER_STARTED_AT" || exit 1
+    log_info "✅ $SCENARIO_NAME recorded: $OUTPUT_DIR/instance-loss.log"
+    exit 0
+fi
 
 if [ "$ENABLE_CHAOS" == "true" ] && [ "${CHAOS_PROGRAM:-loop}" == "hold" ]; then
     start_hold_injection "${CHAOS_HOLD_START_SECONDS:?}" "${CHAOS_HOLD_SECONDS:?}"

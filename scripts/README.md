@@ -75,6 +75,9 @@ Unified benchmark runner with scenario support.
 | `ha-no-shared-state` | HA mode (2 hubs behind the TestProxy, sticky sessions); the hubs share state through the TestProxy's own store rather than Redis |
 | `ha-redis` | HA mode (2 hubs behind the TestProxy, sticky sessions) with the Redis state store |
 | `ha-transfer-affinity` | One sender opens two staggered transfers to two receivers on different hubs, then both links are cut while the first transfer is still flowing. Each transfer's streams must reopen on the hub that holds its bridge, which a client with one affinity for all its transfers fails |
+| `ha-instance-loss` | 2 hubs on Redis behind the TestProxy, which polls their `/health`; the hub that holds the transfer's bridge is killed (`SIGKILL`) mid-transfer. Records the outcome, judges nothing (below). Not in `test-all.sh` |
+| `ha-instance-loss-3` | The same with 3 hubs |
+| `ha-instance-loss-no-hc` | The same with no health check at the proxy |
 | `segments-default` | The `default` transfer with both clients told to use segments only (`WRITE_TRANSPORT=SegmentsOnly`); every write stream must have opened over segments |
 | `segments-chaos-cut-sender` | `chaos-cut-sender` with segments only |
 | `ws-upgrade-refused` | HA mode with the TestProxy stripping the WebSocket upgrade (`PROXY_UPGRADE=strip`): each client must say why it has no WebSocket and carry the transfer over segments |
@@ -131,6 +134,16 @@ the receiver's own logs:
 
 The chaos scenarios and `nginx-default` assert no transport. A client with three connections in a row cut within
 30 seconds of opening falls back to segments by design, so the chaos scenarios check the line count.
+
+### Losing a hub
+
+An HA run (`ENABLE_HA=true`) takes these variables, read by `run-benchmark.sh` and `lib/instance-loss.sh`:
+
+| Variable | Meaning |
+|----------|---------|
+| `HUB_COUNT` | Hubs behind the TestProxy, on ports 5001 upward (default 2, at most 6) |
+| `PROXY_HEALTH_CHECK` | `none` (default): the proxy never learns a hub is gone. `active`: it polls each hub's `/health` every 2 s. `passive`: it judges each hub by the transport failures of what it forwards |
+| `HA_KILL_BRIDGE_HUB_AT_SECONDS` | That long after the sender starts, the hub whose log says it pipes the transfer's data bridge is killed with `SIGKILL`. The run then waits for the clients, up to `TRANSFER_TIMEOUT_SECONDS`, and writes what came of the transfer to `instance-loss.log` and `instance-loss.csv`: each side's outcome and delay, the lines received, where the clients registered, and the hub each request of the transfer reached after the kill. It fails only when the kill did not fall mid-transfer |
 
 ### `test-all.sh`, `verify-loop.sh`
 
