@@ -64,7 +64,7 @@ Each plane has rows of its own, because each is armed on its own.
 | Unauthenticated access to the data plane | JWT required when auth enabled; **open in dev mode** |
 | A third party streaming into or out of a transfer, or ending it (`POST /api/stream/{id}/abort`) | The token's subject must be a registered participant's, checked when a write stream opens (a WebSocket's upgrade, an epoch's first segment); each later segment must come from the identity that opened its epoch |
 | A write-transport probe announced in another client's name (`/api/stream/probe/send`) | The token must attest the id and subject of the client registered on the events stream that `connection` names, as for the presence heartbeat; in dev mode the registration suffices |
-| A client acting under another's id on the control plane | On every control route the `clientId` of the path must be the identity the request's token attests; refused with a 404 otherwise |
+| A client acting under another's id on the control plane | On every control route the token must attest the subject the `clientId` of the path is registered under; refused with a 404 otherwise. The id is the client's to choose, and belongs to the first subject that registers it for as long as the registration lives, its grace period included: once it is gone, any token holding a group can register that id |
 | Group spoofing | Group from JWT scope only |
 | Unauthorized transfer | The flow control rules, when the host registers them (*Group Access Rules*) |
 | Learning from a refused transfer which clients exist, or in what state | One message and one category (`Refused`) for a target that is unknown, out of the caller's reach or gone; the hub's log says which |
