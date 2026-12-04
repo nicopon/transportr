@@ -54,6 +54,59 @@ public class BatchProcessorTests
     }
 
     [Fact]
+    public async Task ResendUnackedBatches_FlushesOnce_WhateverTheNumberOfBatches()
+    {
+        // Over segments every flush is a request of its own: a resend of N batches is one, not N.
+        await using var processor = CreateProcessor();
+        await processor.StartSenderAsync(CancellationToken.None);
+        for (int i = 0; i < 300; i++) await processor.SendAsync($"item{i}", CancellationToken.None);
+        await processor.CompleteSenderAsync(CancellationToken.None);
+        for (int i = 0; i < 3; i++)
+        {
+            await processor.OutgoingMessages.WaitToReadAsync();
+            processor.OutgoingMessages.TryRead(out _);
+        }
+        Assert.Equal(3, processor.UnackedCount);
+
+        await using var output = new FlushCountingStream();
+        await processor.ResendUnackedBatchesAsync(output, _transferId, didPingPong: true, nextExpectedFromPong: 1, CancellationToken.None);
+
+        Assert.Equal(1, output.Flushes);
+        output.Position = 0;
+        for (var expected = 1; expected <= 2; expected++)
+        {
+            var chunk = await WireChunks.ReadAsync(output);
+            using var payload = chunk!.Value.Payload;
+            Assert.Equal(expected, chunk.Value.Header.BatchId);
+        }
+    }
+
+    [Fact]
+    public async Task ResendUnackedBatches_WithNothingToResend_DoesNotFlush()
+    {
+        await using var processor = CreateProcessor();
+        await processor.StartSenderAsync(CancellationToken.None);
+
+        await using var output = new FlushCountingStream();
+        await processor.ResendUnackedBatchesAsync(output, _transferId, didPingPong: false, nextExpectedFromPong: -1, CancellationToken.None);
+
+        Assert.Equal(0, output.Flushes);
+        Assert.Equal(0, output.Length);
+    }
+
+    // MemoryStream.FlushAsync goes through Flush, so both are counted here.
+    private sealed class FlushCountingStream : MemoryStream
+    {
+        public int Flushes { get; private set; }
+
+        public override void Flush()
+        {
+            Flushes++;
+            base.Flush();
+        }
+    }
+
+    [Fact]
     public async Task HandleBatchAck_ShouldRemoveUnackedBatch()
     {
         // Arrange

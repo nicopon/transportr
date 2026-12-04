@@ -115,7 +115,7 @@ internal class TransportRServer : ITransportRServer
             {
                 _logger.LogInformation("BRIDGE: Starting CopyToAsync {BridgeKey}", bridgeKey);
                 // Use custom copy loop with Flush to prevent buffering of small messages (ACKs)
-                var endReason = await CopyAndFlushAsync(inputToCopy, receiverOutput, 256 * 1024, linkedCts.Token).ConfigureAwait(false);
+                var endReason = await CopyAndFlushAsync(inputToCopy, receiverOutput, StreamBuffers.For(type), linkedCts.Token).ConfigureAwait(false);
 
                 if (endReason == StreamEndReason.CleanEOF)
                 {

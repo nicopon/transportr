@@ -17,12 +17,6 @@ namespace TransportR.Hub.Streams;
 /// </remarks>
 internal sealed class WebSocketInput : Stream
 {
-    // The size of the bridge's copy buffer: a read here hands it one frame's worth at a time.
-    internal const int BufferSize = 256 * 1024;
-
-    // Control streams and write-transport probes carry only small chunks.
-    internal const int ControlBufferSize = 16 * 1024;
-
     // Longer than the client gives the probe, so that the client is the one to decide about the path.
     private static readonly TimeSpan ProbeBound = TimeSpan.FromSeconds(10);
 
@@ -59,7 +53,7 @@ internal sealed class WebSocketInput : Stream
         TimeSpan? heartbeatInterval,
         TimeProvider time,
         ILogger logger,
-        int bufferSize = BufferSize)
+        int bufferSize = StreamBuffers.Data)
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(bufferSize, 0, nameof(bufferSize));
         _socket = socket;

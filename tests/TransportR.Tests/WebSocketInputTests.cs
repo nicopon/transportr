@@ -282,7 +282,7 @@ public class WebSocketInputTests
     public async Task DisposingWithAPendingRead_BeforeClosingTheSocket_ReturnsBufferSafely()
     {
         await using var pair = await WebSocketPair.OpenAsync();
-        var input = new WebSocketInput(pair.Server, "transfer:Control", null, TimeProvider.System, NullLogger.Instance, WebSocketInput.ControlBufferSize);
+        var input = new WebSocketInput(pair.Server, "transfer:Control", null, TimeProvider.System, NullLogger.Instance, StreamBuffers.Control);
 
         using var cancel = new CancellationTokenSource();
         var read = input.ReadAsync(new byte[4], cancel.Token).AsTask();

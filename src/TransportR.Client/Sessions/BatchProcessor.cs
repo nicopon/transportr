@@ -608,12 +608,16 @@ internal class BatchProcessor : IAsyncDisposable
     }
 
     /// <summary>
-    /// Resends unacked batches directly to the stream (bypass channel).
+    /// Resends unacked batches directly to the stream (bypass channel), flushed once at the end: over
+    /// segments every flush is a request of its own.
     /// </summary>
     public async Task ResendUnackedBatchesAsync(Stream outputStream, Guid transferGuid, bool didPingPong, int nextExpectedFromPong, CancellationToken token)
     {
         // A refusal has queued an Abort, which a resend would only hold back.
         if (_encryption is { HasRefused: true }) return;
+
+        var resent = 0;
+        var skipped = 0;
 
         // A snapshot: ordering the dictionary itself sizes an array and then copies into it, and a
         // batch registered in between throws, which ends the stream the resend is part of.
@@ -633,6 +637,7 @@ internal class BatchProcessor : IAsyncDisposable
                     // Same as an explicit ack: the batch is done, give the slot back. Without this
                     // the window shrinks by one on every resumed batch and never reopens.
                     ReleaseInFlightSlot();
+                    skipped++;
 
                     _context.Logger.LogDebug("Skipped resend of batch {BatchId} (receiver has it) for Transfer={TransferId}", kvp.Key, _transferId);
                 }
@@ -647,14 +652,27 @@ internal class BatchProcessor : IAsyncDisposable
                     continue;
                 }
 
-                await outputStream.FlushAsync(token);
-                _context.Logger.LogInformation("Resent unacked batch {BatchId} on reconnect (Transfer={TransferId})", kvp.Key, _transferId);
+                resent++;
+                _context.Logger.LogDebug("Resent unacked batch {BatchId} (Transfer={TransferId})", kvp.Key, _transferId);
             }
             catch (Exception ex)
             {
                 _context.Logger.LogWarning("Failed to resend unacked batch {BatchId}: {Message}", kvp.Key, ex.Message);
                 throw;
             }
+        }
+
+        if (resent > 0)
+        {
+            await outputStream.FlushAsync(token);
+        }
+
+        // Every opening of the stream resends, the first included: the line says what was written, not
+        // that the transfer resumed.
+        if (resent > 0 || skipped > 0)
+        {
+            _context.Logger.LogInformation("Resent {Resent} unacked batch(es) as the stream opened, skipped {Skipped} the receiver has (Transfer={TransferId})",
+                resent, skipped, _transferId);
         }
     }
 

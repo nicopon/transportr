@@ -246,8 +246,7 @@ internal sealed class StreamEndpoints
         using var socket = await context.WebSockets.AcceptWebSocketAsync(new WebSocketAcceptContext { KeepAliveInterval = heartbeat });
 
         // Only the sender's silence is judged, for the reason given when an epoch opens.
-        var bufferSize = type == ConnectionType.Data ? WebSocketInput.BufferSize : WebSocketInput.ControlBufferSize;
-        using var input = new WebSocketInput(socket, bridgeKey, type == ConnectionType.Data ? heartbeat : null, _time, _logger, bufferSize);
+        using var input = new WebSocketInput(socket, bridgeKey, type == ConnectionType.Data ? heartbeat : null, _time, _logger, StreamBuffers.For(type));
         if (!await input.AnswerProbeAsync(context.RequestAborted))
         {
             return;
@@ -305,7 +304,7 @@ internal sealed class StreamEndpoints
         }
 
         using var socket = await context.WebSockets.AcceptWebSocketAsync();
-        using var input = new WebSocketInput(socket, $"the write-transport probe of client {clientId}", heartbeatInterval: null, _time, _logger, WebSocketInput.ControlBufferSize);
+        using var input = new WebSocketInput(socket, $"the write-transport probe of client {clientId}", heartbeatInterval: null, _time, _logger, StreamBuffers.Control);
         if (!await input.AnswerProbeAsync(context.RequestAborted))
         {
             return;
