@@ -29,7 +29,9 @@ Builds each project of the solution in Release mode, libraries first, then sampl
 
 ### `init.sh`
 
-Downloads Toxiproxy, reports where Redis will come from, and generates the test data.
+Downloads Toxiproxy into `tools/<platform>/` (`linux-arm64`, `darwin-arm64`…), reports where Redis will come from, and
+generates the test data. A `tools/` shared between machines of different platforms keeps one set of binaries per platform;
+run `init.sh` once on each.
 
 ```bash
 # Default: 2M items

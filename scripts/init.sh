@@ -20,6 +20,7 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$PROJECT_ROOT"
+source "$SCRIPT_DIR/lib/common.sh"
 
 # Default configuration
 DEFAULT_ITEM_COUNT=2000000
@@ -58,31 +59,6 @@ echo "=================================================="
 echo "Checking tools..."
 mkdir -p tools
 
-# OS and architecture detection.
-#
-# Prints the platform on stdout. It cannot report failure by exiting: it runs
-# inside a command substitution, where exit ends the subshell and leaves the
-# caller running with the error message as the platform string. It returns
-# instead, and the caller checks.
-detect_platform() {
-    local os arch
-    case "$(uname -s)" in
-        Darwin) os="darwin" ;;
-        Linux)  os="linux" ;;
-        *)      echo "Unsupported OS: $(uname -s)" >&2; return 1 ;;
-    esac
-
-    case "$(uname -m)" in
-        x86_64)  arch="amd64" ;;
-        amd64)   arch="amd64" ;;
-        arm64)   arch="arm64" ;;
-        aarch64) arch="arm64" ;;
-        *)       echo "Unsupported architecture: $(uname -m)" >&2; return 1 ;;
-    esac
-
-    echo "${os}-${arch}"
-}
-
 if ! PLATFORM=$(detect_platform); then
     echo "ERROR: cannot initialize on this platform."
     exit 1
@@ -113,12 +89,14 @@ download_tool() {
 # Download Toxiproxy if needed
 TOXIPROXY_BASE_URL="https://github.com/Shopify/toxiproxy/releases/download/v${TOXIPROXY_VERSION}"
 
-if [ ! -f "tools/toxiproxy-server" ]; then
-    download_tool "${TOXIPROXY_BASE_URL}/toxiproxy-server-${PLATFORM}" "tools/toxiproxy-server"
+mkdir -p "tools/$PLATFORM"
+
+if [ ! -f "tools/$PLATFORM/toxiproxy-server" ]; then
+    download_tool "${TOXIPROXY_BASE_URL}/toxiproxy-server-${PLATFORM}" "tools/$PLATFORM/toxiproxy-server"
 fi
 
-if [ ! -f "tools/toxiproxy-cli" ]; then
-    download_tool "${TOXIPROXY_BASE_URL}/toxiproxy-cli-${PLATFORM}" "tools/toxiproxy-cli"
+if [ ! -f "tools/$PLATFORM/toxiproxy-cli" ]; then
+    download_tool "${TOXIPROXY_BASE_URL}/toxiproxy-cli-${PLATFORM}" "tools/$PLATFORM/toxiproxy-cli"
 fi
 
 # Redis.

@@ -14,6 +14,39 @@ log_warn() { echo -e "${YELLOW}$1${NC}"; }
 log_error() { echo -e "${RED}$1${NC}"; }
 log_step() { echo -e "${YELLOW}$1${NC}"; }
 
+# OS and architecture detection.
+#
+# Prints the platform on stdout. It cannot report failure by exiting: it runs
+# inside a command substitution, where exit ends the subshell and leaves the
+# caller running with the error message as the platform string. It returns
+# instead, and the caller checks.
+detect_platform() {
+    local os arch
+    case "$(uname -s)" in
+        Darwin) os="darwin" ;;
+        Linux)  os="linux" ;;
+        *)      echo "Unsupported OS: $(uname -s)" >&2; return 1 ;;
+    esac
+
+    case "$(uname -m)" in
+        x86_64)  arch="amd64" ;;
+        amd64)   arch="amd64" ;;
+        arm64)   arch="arm64" ;;
+        aarch64) arch="arm64" ;;
+        *)       echo "Unsupported architecture: $(uname -m)" >&2; return 1 ;;
+    esac
+
+    echo "${os}-${arch}"
+}
+
+# The directory of the downloaded tools of this machine's platform: tools/ may be shared between machines
+# of different platforms (a folder mounted from a Mac into a Linux VM), and each keeps its own binaries.
+platform_tools_dir() {
+    local platform
+    platform=$(detect_platform) || return 1
+    echo "$PROJECT_ROOT/tools/$platform"
+}
+
 # True when a container runtime is usable right now. `docker info` rather than
 # `command -v docker`, because the CLI being installed says nothing about the
 # daemon answering.

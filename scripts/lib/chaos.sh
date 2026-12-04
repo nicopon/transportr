@@ -16,16 +16,30 @@ CHAOS_INJECTION_PID=""
 HUB_PROXY_PORT=${HUB_PROXY_PORT:-15252}
 HUB_REAL_PORT=${CHAOS_UPSTREAM_PORT:-${HUB_PORT:-5252}}
 
+# The Toxiproxy binary $1 (toxiproxy-server, toxiproxy-cli) of this machine's platform, which init.sh
+# downloads. Non-zero, with the reason logged, when there is none.
+toxiproxy_tool() {
+    local dir
+    dir=$(platform_tools_dir) || return 1
+    if [ ! -x "$dir/$1" ]; then
+        log_error "No $1 in ${dir#$PROJECT_ROOT/}: run ./scripts/init.sh on this machine" >&2
+        return 1
+    fi
+    echo "$dir/$1"
+}
+
 # Start Toxiproxy server
 start_toxiproxy() {
     log_step "Starting Toxiproxy on port $TOXIPROXY_PORT..."
-    
+    local server
+    server=$(toxiproxy_tool toxiproxy-server) || return 1
+
     # Kill any existing toxiproxy
     pkill -f "toxiproxy-server" 2>/dev/null || true
     sleep 1
     
     # Start toxiproxy server
-    "$PROJECT_ROOT/tools/toxiproxy-server" -port $TOXIPROXY_PORT > "${OUTPUT_DIR}/toxiproxy.log" 2>&1 &
+    "$server" -port $TOXIPROXY_PORT > "${OUTPUT_DIR}/toxiproxy.log" 2>&1 &
     TOXIPROXY_PID=$!
     register_pid $TOXIPROXY_PID
     
@@ -47,7 +61,8 @@ start_toxiproxy() {
 create_hub_proxy() {
     log_step "Creating Hub proxy (localhost:$HUB_PROXY_PORT -> localhost:$HUB_REAL_PORT)..."
     
-    local cli="$PROJECT_ROOT/tools/toxiproxy-cli"
+    local cli
+    cli=$(toxiproxy_tool toxiproxy-cli) || return 1
     
     # Create proxy - proxy name is the last positional argument. A failed create is tolerated only
     # if the proxy is there afterwards (a leftover from an earlier run makes it fail); the check
