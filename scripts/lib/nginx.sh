@@ -14,7 +14,8 @@
 
 NGINX_PORT=${NGINX_PORT:-8088}
 NGINX_CONTAINER=""
-NGINX_IMAGE=${NGINX_IMAGE:-nginx:1.31.7-alpine}
+# Fully qualified: podman, standing in for docker, refuses a short name it cannot resolve to one registry.
+NGINX_IMAGE=${NGINX_IMAGE:-docker.io/library/nginx:1.31.7-alpine}
 NGINX_TEMPLATE=${NGINX_TEMPLATE:-default.conf.template}
 
 # Start nginx and send the clients through it
