@@ -327,6 +327,21 @@ public class InMemoryStateStoreTests
     }
 
     [Fact]
+    public async Task GetClientByConnectionId_OfAReplacedStream_ReturnsNull_EvenWhenItsIndexEntryRemains()
+    {
+        var clientId = Guid.NewGuid();
+        await _store.SaveClientAsync(Registration(clientId, "conn-new"));
+
+        // An index entry the eviction missed, as two saves that raced would leave it.
+        var index = (System.Collections.Concurrent.ConcurrentDictionary<string, Guid>)typeof(InMemoryStateStore)
+            .GetField("_connectionIndex", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .GetValue(_store)!;
+        index["conn-old"] = clientId;
+
+        Assert.Null(await _store.GetClientByConnectionIdAsync("conn-old"));
+    }
+
+    [Fact]
     public async Task GetClient_WhileWithinGrace_StillReturnsADisconnectedClient()
     {
         // Arrange: dropped a moment ago. A reconnecting client must find its registration.

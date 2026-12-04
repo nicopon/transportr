@@ -87,6 +87,7 @@ public class InMemoryStateStore : IStateStore
     {
         if (_connectionIndex.TryGetValue(connectionId, out var clientId) &&
             _clients.TryGetValue(clientId, out var client) &&
+            client.ConnectionId == connectionId &&
             !IsExpired(client))
         {
             return Task.FromResult<ClientRegistration?>(client);

@@ -19,9 +19,13 @@ public interface IStateStore
     Task<ClientRegistration?> GetClientAsync(Guid clientId);
 
     /// <summary>
-    /// Gets a client by the id of the event stream it registered on.
-    /// More efficient than GetAllClientsAsync for single lookups.
+    /// Gets a client by the id of the event stream it registered on: null once another stream of the
+    /// same client has replaced it, which is how the replaced stream learns it must register again.
     /// </summary>
+    /// <remarks>
+    /// A store with server-side expiry pushes the registration's expiry back on a match, and only on
+    /// one: a replaced stream must not keep alive a registration that has moved on.
+    /// </remarks>
     Task<ClientRegistration?> GetClientByConnectionIdAsync(string connectionId);
 
     /// <summary>

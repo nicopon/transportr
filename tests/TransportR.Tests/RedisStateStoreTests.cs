@@ -397,6 +397,39 @@ public class RedisStateStoreTests : IAsyncLifetime
     }
 
     [RedisAvailableFact]
+    public async Task SaveClient_OnReconnect_TheOldConnectionIdNoLongerResolves()
+    {
+        var clientId = Guid.NewGuid();
+        var oldConnection = $"conn-old-{Guid.NewGuid()}";
+        var newConnection = $"conn-new-{Guid.NewGuid()}";
+        await _store.SaveClientAsync(CreateClient(clientId, oldConnection));
+
+        await _store.SaveClientAsync(CreateClient(clientId, newConnection));
+
+        Assert.Null(await _store.GetClientByConnectionIdAsync(oldConnection));
+        Assert.False(await _multiplexer.GetDatabase().KeyExistsAsync($"transportr:conn:{oldConnection}"));
+        Assert.Equal(newConnection, (await _store.GetClientByConnectionIdAsync(newConnection))!.ConnectionId);
+    }
+
+    [RedisAvailableFact]
+    public async Task GetClientByConnectionId_OfAReplacedStream_ReturnsNull_AndLeavesTheExpiryAlone()
+    {
+        var store = StoreWith(connectedTtlSeconds: 3600, graceSeconds: 60);
+        var clientId = Guid.NewGuid();
+        var oldConnection = $"conn-old-{Guid.NewGuid()}";
+        await store.SaveClientAsync(CreateClient(clientId, $"conn-new-{Guid.NewGuid()}"));
+
+        // An index the eviction missed: two saves that raced, or an instance that predates it.
+        var db = _multiplexer.GetDatabase();
+        await db.StringSetAsync($"transportr:conn:{oldConnection}", clientId.ToString());
+        await db.KeyExpireAsync($"transportr:clients:{clientId}", TimeSpan.FromSeconds(30));
+
+        Assert.Null(await store.GetClientByConnectionIdAsync(oldConnection));
+        var ttl = await db.KeyTimeToLiveAsync($"transportr:clients:{clientId}");
+        Assert.True(ttl <= TimeSpan.FromSeconds(30), $"Expected the expiry left alone, got {ttl}");
+    }
+
+    [RedisAvailableFact]
     public async Task KeyPrefix_IsolatesClientsAndSessionsBetweenTenants()
     {
         var storeA = new RedisStateStore(_multiplexer, storeOptions: Options.Create(new RedisStateStoreOptions { KeyPrefix = "appA:" }));

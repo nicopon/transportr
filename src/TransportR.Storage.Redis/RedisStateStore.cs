@@ -188,6 +188,7 @@ public class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
         var connKey = ConnKey(client.ConnectionId);
         var json = JsonSerializer.Serialize(client);
         var ttl = TtlFor(client);
+        var previous = await GetClientAsync(client.ClientId);
 
         await _db.StringSetAsync(key, json, ttl);
 
@@ -196,6 +197,13 @@ public class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
 
         // Also add to a set for GetAllClients enumeration
         await _db.SetAddAsync(ClientIdsKey(), client.ClientId.ToString());
+
+        // A reconnect comes back under a new connection, and the index of the one it replaces would
+        // live out its TTL. Not atomic with the writes above: the lookup by connection checks anyway.
+        if (previous != null && previous.ConnectionId != client.ConnectionId)
+        {
+            await _db.KeyDeleteAsync(ConnKey(previous.ConnectionId));
+        }
     }
 
     public async Task<ClientRegistration?> GetClientAsync(Guid clientId)
@@ -250,9 +258,10 @@ public class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
         if (clientIdStr.IsNullOrEmpty) return null;
         if (!Guid.TryParse(clientIdStr.ToString(), out var clientId)) return null;
 
-        // 2. Get client by ID
+        // 2. Get client by ID. An index left by a replaced stream resolves to nothing, and is checked
+        //    before the expiry below is pushed back.
         var client = await GetClientAsync(clientId);
-        if (client == null) return null;
+        if (client == null || client.ConnectionId != connectionId) return null;
 
         // 3. The hub resolves a client by connection on every call it makes, so reaching here is
         //    proof the client is still talking to us. Push the expiry back: ConnectedTtlSeconds is

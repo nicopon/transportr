@@ -219,6 +219,12 @@ public class ProxyStateStore : IStateStore
 
     public Task SaveClientAsync(ClientRegistration client)
     {
+        if (_clients.TryGetValue(client.ClientId, out var previous) &&
+            previous.ConnectionId != client.ConnectionId)
+        {
+            _connectionIndex.TryRemove(previous.ConnectionId, out _);
+        }
+
         _clients[client.ClientId] = client;
         _connectionIndex[client.ConnectionId] = client.ClientId;
         return Task.CompletedTask;
@@ -244,7 +250,8 @@ public class ProxyStateStore : IStateStore
     public Task<ClientRegistration?> GetClientByConnectionIdAsync(string connectionId)
     {
         if (_connectionIndex.TryGetValue(connectionId, out var clientId) &&
-            _clients.TryGetValue(clientId, out var client))
+            _clients.TryGetValue(clientId, out var client) &&
+            client.ConnectionId == connectionId)
         {
             return Task.FromResult<ClientRegistration?>(client);
         }
