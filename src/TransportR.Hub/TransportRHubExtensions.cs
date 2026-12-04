@@ -227,6 +227,7 @@ public static class TransportRHubExtensions
         services.AddSingleton<TransferTerminator>();
         services.AddSingleton<ITransferTerminator>(sp => sp.GetRequiredService<TransferTerminator>());
         services.AddSingleton<ITransferRetirer>(sp => sp.GetRequiredService<TransferTerminator>());
+        services.AddSingleton<ITransferReaper>(sp => sp.GetRequiredService<TransferTerminator>());
 
         // Transfer cleanup service (Timeouts)
         services.AddHostedService<TransferCleanupService>();

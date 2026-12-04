@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using TransportR.Hub;
 using TransportR.Hub.Interfaces;
+using TransportR.Hub.Models;
 using TransportR.Hub.Services;
 using TransportR.Hub.Streams;
 
@@ -117,6 +118,66 @@ public class TransferTerminatorTests
         Assert.True(_bridgeManager.Bridges.ContainsKey(dataKey));
     }
 
+    [Fact]
+    public async Task ReapAsync_OfATransferThisInstanceRegistered_EndsItForEveryone()
+    {
+        const string transferId = "transfer-1";
+        await RegisterBothClientsAsync(out var senderId, out var receiverId);
+        await _transferManager.RegisterParticipantsAsync(transferId, senderId, receiverId);
+        _bridgeManager.GetOrCreate(transferId, ConnectionType.Data);
+
+        await _terminator.ReapAsync(transferId, "inactivity", CancellationToken.None);
+
+        Assert.Null(_transferManager.GetTransfer(transferId));
+        Assert.Null(await _stateStore.GetSessionAsync(transferId));
+        Assert.Empty(_bridgeManager.Bridges);
+        Assert.Equal(["conn-sender", "conn-receiver"], _notifier.NotifiedConnectionIds);
+    }
+
+    [Fact]
+    public async Task ReapAsync_OfATransferAdoptedFromTheStore_ReleasesItHere_KeepsTheSession_AndTellsNobody()
+    {
+        // Another instance registered the transfer and may be carrying it: what this one hears of it
+        // is the part routed here, and ending it would end a healthy transfer.
+        const string transferId = "transfer-1";
+        await RegisterBothClientsAsync(out var senderId, out var receiverId);
+        await _stateStore.SaveSessionAsync(new TransferSession(transferId, senderId, receiverId, DateTime.UtcNow, DateTime.UtcNow.AddMinutes(5)));
+        Assert.True((await _transferManager.TrackAsync(transferId))!.Adopted);
+        var bridge = _bridgeManager.GetOrCreate(transferId, ConnectionType.Data);
+
+        await _terminator.ReapAsync(transferId, "inactivity", CancellationToken.None);
+
+        Assert.Null(_transferManager.GetTransfer(transferId));
+        Assert.NotNull(await _stateStore.GetSessionAsync(transferId));
+        Assert.Empty(_bridgeManager.Bridges);
+        Assert.Equal(BridgeState.Cancelled, bridge.State);
+        Assert.Empty(_notifier.NotifiedConnectionIds);
+    }
+
+    [Fact]
+    public async Task ReapAsync_OfABridgeWhoseTransferThisInstanceDoesNotHold_ReleasesTheBridgeAlone()
+    {
+        const string transferId = "transfer-1";
+        await RegisterBothClientsAsync(out var senderId, out var receiverId);
+        await _stateStore.SaveSessionAsync(new TransferSession(transferId, senderId, receiverId, DateTime.UtcNow, DateTime.UtcNow.AddMinutes(5)));
+        _bridgeManager.GetOrCreate(transferId, ConnectionType.Data);
+
+        await _terminator.ReapAsync(transferId, "bridge_timeout", CancellationToken.None);
+
+        Assert.NotNull(await _stateStore.GetSessionAsync(transferId));
+        Assert.Empty(_bridgeManager.Bridges);
+        Assert.Empty(_notifier.NotifiedConnectionIds);
+    }
+
+    private Task RegisterBothClientsAsync(out Guid senderId, out Guid receiverId)
+    {
+        senderId = Guid.NewGuid();
+        receiverId = Guid.NewGuid();
+        return Task.WhenAll(
+            _stateStore.SaveClientAsync(new ClientRegistration(senderId, "conn-sender", ["senders"], null, null, DateTime.UtcNow)),
+            _stateStore.SaveClientAsync(new ClientRegistration(receiverId, "conn-receiver", ["receivers"], null, null, DateTime.UtcNow)));
+    }
+
     private sealed class TransferManagerSpy(TransferManager inner, Action onRemove) : ITransferManager
     {
         public Task<bool> RemoveTransferAsync(string transferId)
@@ -129,6 +190,7 @@ public class TransferTerminatorTests
             inner.RegisterParticipantsAsync(transferId, senderId, receiverId, openedBySender);
         public Task<TransferParticipants?> GetParticipantsAsync(string transferId) => inner.GetParticipantsAsync(transferId);
         public Task<TransferState?> TrackAsync(string transferId) => inner.TrackAsync(transferId);
+        public bool Forget(string transferId) => inner.Forget(transferId);
         public Task UpdateSenderStatsAsync(string transferId, long itemsSent, long acksReceived) => inner.UpdateSenderStatsAsync(transferId, itemsSent, acksReceived);
         public Task UpdateReceiverStatsAsync(string transferId, long itemsReceived, long acksSent) => inner.UpdateReceiverStatsAsync(transferId, itemsReceived, acksSent);
         public IReadOnlyDictionary<string, TransferParticipants> GetAllParticipants() => inner.GetAllParticipants();

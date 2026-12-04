@@ -69,7 +69,9 @@ app.Run();
 - **Update the hub and its clients together.** They negotiate no protocol version; a release that needs one before the
   other says so in its notes.
 - **Two hubs or more** need the Redis state store and effective session affinity at the load balancer ("High
-  Availability" in `TransportRArchitecture.md`).
+  Availability" in `TransportRArchitecture.md`). A transfer survives the loss of its instance only behind a load balancer
+  whose health check drops that instance: with two instances it resumes on the other one, with three or more it may
+  fail after the sender's acknowledgement timeout (§4 of `ResilienceArchitecture.md`).
 - **Health checks and graceful drain.** Register `builder.Services.AddHealthChecks().AddDataHub()` and map a readiness
   endpoint. It reports the configured failure status (`Unhealthy` by default) as soon as the host enters shutdown, and
   `storeFailureStatus` (`Degraded` by default, answered `200`) when a probe of `IStateStore` fails: the store is shared,

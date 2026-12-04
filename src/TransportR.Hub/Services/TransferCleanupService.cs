@@ -11,7 +11,7 @@ internal class TransferCleanupService : BackgroundService
     private static readonly TimeSpan SweepInterval = TimeSpan.FromSeconds(10);
 
     private readonly ITransferManager _transferManager;
-    private readonly ITransferTerminator _terminator;
+    private readonly ITransferReaper _reaper;
     private readonly ILogger<TransferCleanupService> _logger;
     private readonly TimeProvider _time;
 
@@ -23,7 +23,7 @@ internal class TransferCleanupService : BackgroundService
 
     public TransferCleanupService(
         ITransferManager transferManager,
-        ITransferTerminator terminator,
+        ITransferReaper reaper,
         IOptions<DataPlaneConfiguration> config,
         ILogger<TransferCleanupService> logger,
         TimeProvider? timeProvider = null)
@@ -34,7 +34,7 @@ internal class TransferCleanupService : BackgroundService
             ? TimeSpan.FromSeconds(stalled)
             : null;
         _transferManager = transferManager;
-        _terminator = terminator;
+        _reaper = reaper;
         _logger = logger;
     }
 
@@ -72,10 +72,10 @@ internal class TransferCleanupService : BackgroundService
             // healthy transfer.
             if (now - transfer.LastActivityUtc > _inactivityTimeout)
             {
-                _logger.LogWarning("Transfer {TransferId} INACTIVE (LastActivity: {LastActivity}). Terminating...",
+                _logger.LogWarning("Transfer {TransferId} INACTIVE (LastActivity: {LastActivity}).",
                     transfer.TransferId, transfer.LastActivityUtc);
 
-                await _terminator.TerminateAsync(transfer.TransferId, TransferEndReasons.Inactivity, ct);
+                await _reaper.ReapAsync(transfer.TransferId, TransferEndReasons.Inactivity, ct);
                 continue;
             }
 
@@ -86,11 +86,11 @@ internal class TransferCleanupService : BackgroundService
             {
                 _logger.LogWarning(
                     "Transfer {TransferId} STALLED: alive but no progress since {LastProgress} " +
-                    "(ItemsSent={ItemsSent}, AcksReceived={AcksReceived}, ItemsReceived={ItemsReceived}, AcksSent={AcksSent}). Terminating...",
+                    "(ItemsSent={ItemsSent}, AcksReceived={AcksReceived}, ItemsReceived={ItemsReceived}, AcksSent={AcksSent}).",
                     transfer.TransferId, transfer.LastProgressUtc,
                     transfer.ItemsSent, transfer.AcksReceived, transfer.ItemsReceived, transfer.AcksSent);
 
-                await _terminator.TerminateAsync(transfer.TransferId, TransferEndReasons.Stalled, ct);
+                await _reaper.ReapAsync(transfer.TransferId, TransferEndReasons.Stalled, ct);
             }
         }
     }

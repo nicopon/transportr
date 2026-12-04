@@ -59,8 +59,26 @@ public class TransferManagerTests
         var state = await manager.TrackAsync(transferId);
 
         Assert.NotNull(state);
+        Assert.True(state.Adopted);
         Assert.Same(state, manager.GetTransfer(transferId));
         Assert.Equal(session.SenderId, manager.GetAllParticipants()[transferId].SenderId);
+    }
+
+    [Fact]
+    public async Task Forget_DropsTheStateHere_AndLeavesTheSharedSession_ForAStreamToAdoptAgain()
+    {
+        var stateStore = new InMemoryStateStore();
+        var manager = new TransferManager(stateStore);
+        const string transferId = "transfer-ha";
+        await stateStore.SaveSessionAsync(new TransferSession(transferId, Guid.NewGuid(), Guid.NewGuid(), DateTime.UtcNow, DateTime.UtcNow.AddMinutes(5)));
+        await manager.TrackAsync(transferId);
+
+        Assert.True(manager.Forget(transferId));
+
+        Assert.Null(manager.GetTransfer(transferId));
+        Assert.False(manager.GetAllParticipants().ContainsKey(transferId));
+        Assert.NotNull(await stateStore.GetSessionAsync(transferId));
+        Assert.True((await manager.TrackAsync(transferId))!.Adopted);
     }
 
     // ========== Stats Tests ==========
@@ -154,7 +172,7 @@ public class TransferManagerTests
 
         await manager.RegisterParticipantsAsync("transfer-1", Guid.NewGuid(), Guid.NewGuid());
 
-        Assert.NotNull(manager.GetTransfer("transfer-1"));
+        Assert.False(manager.GetTransfer("transfer-1")!.Adopted);
         Assert.Single(manager.GetAllTransfers());
     }
 
@@ -197,50 +215,88 @@ public class TransferManagerTests
     {
         // A replica that refuses a misrouted request, or checks whether the hub still holds a transfer,
         // reads it from the shared store. It hears no heartbeat of a transfer it does not carry, so a
-        // read that started a state there would have its inactivity sweep delete the shared session.
+        // read that started a state there would have its inactivity sweep reap the transfer.
         var clock = new FakeTimeProvider();
         var store = new InMemoryStateStore(timeProvider: clock);
         var replicaA = new TransferManager(store, clock);
         var replicaB = new TransferManager(store, clock);
-        var terminator = new SignallingTerminator(new TransferTerminator(
-            replicaB, new BridgeManager(NullLoggerFactory.Instance), store, new SilentNotifier(),
-            new UploadEpochs(clock, NullLogger<UploadEpochs>.Instance), NullLogger<TransferTerminator>.Instance));
-        var config = new DataPlaneConfiguration();
-        using var cleanup = new TransferCleanupService(
-            replicaB, terminator, Options.Create(config), NullLogger<TransferCleanupService>.Instance, clock);
 
         await replicaA.RegisterParticipantsAsync("transfer-1", Guid.NewGuid(), Guid.NewGuid());
         Assert.NotNull(await replicaB.GetParticipantsAsync("transfer-1"));
 
-        // A transfer replica B does carry, silent as well: its end says the sweep has run past the timeout.
-        await replicaB.RegisterParticipantsAsync("witness", Guid.NewGuid(), Guid.NewGuid());
+        await SweepPastTheTimeoutAsync(clock, replicaB, store, new BridgeManager(NullLoggerFactory.Instance), new RecordingNotifier());
+
+        Assert.NotNull(await store.GetSessionAsync("transfer-1"));
+    }
+
+    [Fact]
+    public async Task AReplicaThatAdoptedATransfer_ReleasesItForTheSilenceThatFollows_WithoutEndingIt()
+    {
+        // A misrouted stream, or a load balancer that moved the transfer's requests while the instance
+        // that registered it lives: replica B adopts the transfer and hears only what is routed to it.
+        var clock = new FakeTimeProvider();
+        var store = new InMemoryStateStore(timeProvider: clock);
+        var replicaA = new TransferManager(store, clock);
+        var replicaB = new TransferManager(store, clock);
+        var bridgesOfB = new BridgeManager(NullLoggerFactory.Instance);
+        var notifier = new RecordingNotifier();
+        var senderId = Guid.NewGuid();
+        var receiverId = Guid.NewGuid();
+        await store.SaveClientAsync(new ClientRegistration(senderId, "conn-sender", ["senders"], null, null, clock.GetUtcNow().UtcDateTime));
+        await store.SaveClientAsync(new ClientRegistration(receiverId, "conn-receiver", ["receivers"], null, null, clock.GetUtcNow().UtcDateTime));
+
+        await replicaA.RegisterParticipantsAsync("transfer-1", senderId, receiverId);
+        Assert.True((await replicaB.TrackAsync("transfer-1"))!.Adopted);
+        bridgesOfB.GetOrCreate("transfer-1", ConnectionType.Data);
+
+        await SweepPastTheTimeoutAsync(clock, replicaB, store, bridgesOfB, notifier);
+
+        Assert.Null(replicaB.GetTransfer("transfer-1"));
+        Assert.Empty(bridgesOfB.Bridges);
+        Assert.NotNull(replicaA.GetTransfer("transfer-1"));
+        Assert.NotNull(await store.GetSessionAsync("transfer-1"));
+        Assert.DoesNotContain("transfer-1", notifier.TransferIds);
+    }
+
+    // Runs the inactivity sweep of a replica until it has reaped "witness", a silent transfer the
+    // replica registered: by then the sweep has run past the timeout for every transfer it holds.
+    private static async Task SweepPastTheTimeoutAsync(
+        FakeTimeProvider clock, TransferManager replica, IStateStore store, BridgeManager bridges, ITransferNotifier notifier)
+    {
+        var reaper = new SignallingReaper(new TransferTerminator(
+            replica, bridges, store, notifier,
+            new UploadEpochs(clock, NullLogger<UploadEpochs>.Instance), NullLogger<TransferTerminator>.Instance));
+        var config = new DataPlaneConfiguration();
+        using var cleanup = new TransferCleanupService(
+            replica, reaper, Options.Create(config), NullLogger<TransferCleanupService>.Instance, clock);
+
+        await replica.RegisterParticipantsAsync("witness", Guid.NewGuid(), Guid.NewGuid());
         await cleanup.StartAsync(CancellationToken.None);
 
         var step = TimeSpan.FromSeconds(10);
         var limit = TimeSpan.FromSeconds(config.TransferInactivityTimeoutSeconds * 3);
-        for (var moved = TimeSpan.Zero; moved < limit && !terminator.WitnessEnded.Task.IsCompleted; moved += step)
+        for (var moved = TimeSpan.Zero; moved < limit && !reaper.WitnessReaped.Task.IsCompleted; moved += step)
         {
             clock.Advance(step);
-            await Task.WhenAny(terminator.WitnessEnded.Task, Task.Delay(100));
+            await Task.WhenAny(reaper.WitnessReaped.Task, Task.Delay(100));
         }
 
-        // Stopping waits for the sweep in progress, which may reach transfer-1 after the witness.
+        // Stopping waits for the sweep in progress, which may reach the other transfers after the witness.
         await cleanup.StopAsync(CancellationToken.None);
 
-        Assert.True(terminator.WitnessEnded.Task.IsCompleted, "the sweep never ran past the inactivity timeout");
-        Assert.NotNull(await store.GetSessionAsync("transfer-1"));
+        Assert.True(reaper.WitnessReaped.Task.IsCompleted, "the sweep never ran past the inactivity timeout");
+        Assert.Null(await store.GetSessionAsync("witness"));
     }
 
-    private sealed class SignallingTerminator(ITransferTerminator inner) : ITransferTerminator
+    private sealed class SignallingReaper(ITransferReaper inner) : ITransferReaper
     {
-        public TaskCompletionSource WitnessEnded { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource WitnessReaped { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public async Task TerminateAsync(string transferId, CancellationToken cancellationToken = default)
+        public async Task ReapAsync(string transferId, string reason, CancellationToken cancellationToken)
         {
-            await inner.TerminateAsync(transferId, cancellationToken);
-            if (transferId == "witness") WitnessEnded.TrySetResult();
+            await inner.ReapAsync(transferId, reason, cancellationToken);
+            if (transferId == "witness") WitnessReaped.TrySetResult();
         }
-
     }
 
     /// <summary>The in-memory store, with session writes the test can refuse or hold.</summary>
@@ -281,9 +337,16 @@ public class TransferManagerTests
         public Task DeleteClientAsync(Guid clientId) => _inner.DeleteClientAsync(clientId);
     }
 
-    private sealed class SilentNotifier : ITransferNotifier
+    private sealed class RecordingNotifier : ITransferNotifier
     {
-        public Task NotifyCancelTransferAsync(string connectionId, string transferId, CancellationToken cancellationToken = default) =>
-            Task.CompletedTask;
+        private readonly System.Collections.Concurrent.ConcurrentQueue<string> _transferIds = new();
+
+        public IReadOnlyCollection<string> TransferIds => _transferIds;
+
+        public Task NotifyCancelTransferAsync(string connectionId, string transferId, CancellationToken cancellationToken = default)
+        {
+            _transferIds.Enqueue(transferId);
+            return Task.CompletedTask;
+        }
     }
 }

@@ -254,6 +254,14 @@ if [ -n "$HA_KILL_BRIDGE_HUB_AT_SECONDS" ] && [ "$ENABLE_HA" != "true" ]; then
     log_error "HA_KILL_BRIDGE_HUB_AT_SECONDS kills one hub of several, and needs ENABLE_HA=true"
     exit 1
 fi
+if [ -n "$HA_INSTANCE_LOSS_EXPECT" ] && [ -z "$HA_KILL_BRIDGE_HUB_AT_SECONDS" ]; then
+    log_error "HA_INSTANCE_LOSS_EXPECT judges the loss of a hub, and needs HA_KILL_BRIDGE_HUB_AT_SECONDS"
+    exit 1
+fi
+if [ -n "$HA_INSTANCE_LOSS_EXPECT" ] && [ "$HA_INSTANCE_LOSS_EXPECT" != "completed" ]; then
+    log_error "HA_INSTANCE_LOSS_EXPECT=$HA_INSTANCE_LOSS_EXPECT: 'completed' is the only outcome a run can expect"
+    exit 1
+fi
 
 # nginx fronts a single hub: HA and chaos each place their own proxy in the clients' path
 if [ "$ENABLE_NGINX" == "true" ] && { [ "$ENABLE_HA" == "true" ] || [ "$ENABLE_CHAOS" == "true" ]; }; then
@@ -362,7 +370,8 @@ fi
 start_sender
 SENDER_STARTED_AT=$(date +%s)
 
-# A run that kills the hub holding the bridge records what came of the transfer, and ends here.
+# A run that kills the hub holding the bridge records what came of the transfer, judges it when the
+# scenario names the outcome it expects, and ends here.
 if [ -n "$HA_KILL_BRIDGE_HUB_AT_SECONDS" ]; then
     source "$SCRIPT_DIR/lib/instance-loss.sh"
     start_bridge_hub_kill "$HA_KILL_BRIDGE_HUB_AT_SECONDS"

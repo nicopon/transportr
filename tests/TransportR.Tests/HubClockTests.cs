@@ -50,26 +50,26 @@ public class HubClockTests
     }
 
     [Fact]
-    public Task InactiveTransfer_IsTerminatedWhenTheClockPassesTheTimeout() =>
-        AssertTerminatedOnTheClockAsync(async transfers =>
+    public Task InactiveTransfer_IsReapedWhenTheClockPassesTheTimeout() =>
+        AssertReapedOnTheClockAsync(async transfers =>
         {
             await transfers.RegisterParticipantsAsync("transfer-1", Guid.NewGuid(), Guid.NewGuid());
             await transfers.UpdateSenderStatsAsync("transfer-1", itemsSent: 1, acksReceived: 0);
         });
 
     [Fact]
-    public Task ATransferThatNeverReported_IsTerminatedWhenTheClockPassesTheTimeout() =>
-        AssertTerminatedOnTheClockAsync(transfers =>
+    public Task ATransferThatNeverReported_IsReapedWhenTheClockPassesTheTimeout() =>
+        AssertReapedOnTheClockAsync(transfers =>
             transfers.RegisterParticipantsAsync("transfer-1", Guid.NewGuid(), Guid.NewGuid()));
 
-    private static async Task AssertTerminatedOnTheClockAsync(Func<TransferManager, Task> startTheTransfer)
+    private static async Task AssertReapedOnTheClockAsync(Func<TransferManager, Task> startTheTransfer)
     {
         var clock = new FakeTimeProvider();
         var config = new DataPlaneConfiguration();
         var transfers = new TransferManager(new InMemoryStateStore(timeProvider: clock), clock);
-        var terminator = new RecordingTerminator();
+        var reaper = new RecordingReaper();
         using var cleanup = new TransferCleanupService(
-            transfers, terminator, Options.Create(config), NullLogger<TransferCleanupService>.Instance, clock);
+            transfers, reaper, Options.Create(config), NullLogger<TransferCleanupService>.Instance, clock);
 
         await startTheTransfer(transfers);
         await cleanup.StartAsync(CancellationToken.None);
@@ -79,26 +79,25 @@ public class HubClockTests
         // bound is on the clock: a service reading the system clock would never get there.
         var step = TimeSpan.FromSeconds(10);
         var limit = TimeSpan.FromSeconds(config.TransferInactivityTimeoutSeconds * 3);
-        for (var moved = TimeSpan.Zero; moved < limit && !terminator.Terminated.Task.IsCompleted; moved += step)
+        for (var moved = TimeSpan.Zero; moved < limit && !reaper.Reaped.Task.IsCompleted; moved += step)
         {
             clock.Advance(step);
-            await Task.WhenAny(terminator.Terminated.Task, Task.Delay(100));
+            await Task.WhenAny(reaper.Reaped.Task, Task.Delay(100));
         }
 
-        Assert.True(terminator.Terminated.Task.IsCompleted, "the transfer was not terminated on the injected clock");
-        Assert.Equal("transfer-1", await terminator.Terminated.Task);
+        Assert.True(reaper.Reaped.Task.IsCompleted, "the transfer was not reaped on the injected clock");
+        Assert.Equal("transfer-1", await reaper.Reaped.Task);
         await cleanup.StopAsync(CancellationToken.None);
     }
 
-    private sealed class RecordingTerminator : ITransferTerminator
+    private sealed class RecordingReaper : ITransferReaper
     {
-        public TaskCompletionSource<string> Terminated { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<string> Reaped { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public Task TerminateAsync(string transferId, CancellationToken cancellationToken = default)
+        public Task ReapAsync(string transferId, string reason, CancellationToken cancellationToken)
         {
-            Terminated.TrySetResult(transferId);
+            Reaped.TrySetResult(transferId);
             return Task.CompletedTask;
         }
-
     }
 }

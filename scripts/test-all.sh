@@ -12,7 +12,7 @@
 #      chaos-cut-sender, chaos-cut-receiver, slow-receiver, byte-stream, byte-stream-cut-sender,
 #      byte-stream-cut-receiver, byte-stream-segments, byte-stream-segments-cut-sender,
 #      byte-stream-oidc, byte-stream-parallel, nginx-default, nginx-ws, ha-redis, byte-stream-ha-redis, ha-no-shared-state,
-#      ha-transfer-affinity, then those of the write transports: segments-default,
+#      ha-transfer-affinity, ha-instance-loss, then those of the write transports: segments-default,
 #      segments-chaos-cut-sender, ws-upgrade-refused, ws-required-refused, ws-held, ws-held-late, ws-cut,
 #      parked-receiver-segments, parked-receiver (the last two take about eight minutes each)
 #
@@ -32,7 +32,7 @@ YELLOW='\033[1;33m'
 NC='\033[0m' # No Color
 
 # Scenarios to run (in order)
-SCENARIOS="default sealed embedded-idp oidc data-plane-probe chaos chaos-bounded chaos-cut-sender chaos-cut-receiver slow-receiver byte-stream byte-stream-cut-sender byte-stream-sealed-cut-sender byte-stream-cut-receiver byte-stream-segments byte-stream-segments-cut-sender byte-stream-oidc byte-stream-parallel nginx-default nginx-ws ha-redis byte-stream-ha-redis ha-no-shared-state ha-transfer-affinity segments-default segments-chaos-cut-sender ws-upgrade-refused ws-required-refused ws-held ws-held-late ws-cut parked-receiver-segments parked-receiver"
+SCENARIOS="default sealed embedded-idp oidc data-plane-probe chaos chaos-bounded chaos-cut-sender chaos-cut-receiver slow-receiver byte-stream byte-stream-cut-sender byte-stream-sealed-cut-sender byte-stream-cut-receiver byte-stream-segments byte-stream-segments-cut-sender byte-stream-oidc byte-stream-parallel nginx-default nginx-ws ha-redis byte-stream-ha-redis ha-no-shared-state ha-transfer-affinity ha-instance-loss segments-default segments-chaos-cut-sender ws-upgrade-refused ws-required-refused ws-held ws-held-late ws-cut parked-receiver-segments parked-receiver"
 
 # Track results
 FAILED=0

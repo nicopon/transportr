@@ -3,10 +3,10 @@
 #
 # HA_KILL_BRIDGE_HUB_AT_SECONDS after the sender starts, the hub whose log says it pipes the transfer's
 # data bridge is killed with SIGKILL: a crash, not a drain. The run then waits for the clients to end,
-# up to TRANSFER_TIMEOUT_SECONDS after the sender started, and records what came of the transfer
-# rather than judging it: what a lost instance does to a transfer in flight depends on the load
-# balancer in front, and these runs are there to establish it. A run is a setup error only when the
-# kill did not fall mid-transfer.
+# up to TRANSFER_TIMEOUT_SECONDS after the sender started, and records what came of the transfer: what
+# a lost instance does to a transfer in flight depends on the load balancer in front. The run judges
+# the outcome only when the scenario names the one it expects (HA_INSTANCE_LOSS_EXPECT=completed);
+# otherwise it fails only when the kill did not fall mid-transfer.
 #
 # Written to $OUTPUT_DIR:
 #   instance-loss-events.log  the kill: which hub, its transfer, the sender alive or not, where the
@@ -71,7 +71,8 @@ side_outcome() {
 }
 
 # Waits for the sender and the receivers to end, up to TRANSFER_TIMEOUT_SECONDS after the sender
-# started ($1, epoch seconds), then writes the record. Non-zero only when the run set no scene.
+# started ($1, epoch seconds), then writes the record. Non-zero when the run set no scene, or when
+# the outcome is not the one HA_INSTANCE_LOSS_EXPECT names.
 observe_instance_loss() {
     local sender_started=$1
     local deadline=$(( sender_started + ${TRANSFER_TIMEOUT_SECONDS:?an instance loss run needs TRANSFER_TIMEOUT_SECONDS} ))
@@ -157,5 +158,13 @@ observe_instance_loss() {
     if [ "$sender_alive" != "yes" ]; then
         log_error "❌ Setup error: the sender had already ended when the hub was killed"
         return 1
+    fi
+
+    if [ "$HA_INSTANCE_LOSS_EXPECT" = "completed" ]; then
+        if [ "$sender_outcome" != "completed" ] || [ "$receiver_outcome" != "completed" ] || [ "$lines" -ne "${NUM_ITEMS:-2000000}" ]; then
+            log_error "❌ The transfer did not complete across the loss of hub $hub: sender $sender_outcome, receiver $receiver_outcome, $lines lines"
+            return 1
+        fi
+        log_info "✅ The transfer completed across the loss of hub $hub"
     fi
 }

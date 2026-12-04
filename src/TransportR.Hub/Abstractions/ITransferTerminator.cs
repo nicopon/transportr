@@ -4,11 +4,11 @@ namespace TransportR.Hub;
 /// Ends a transfer unilaterally: state removed, bridges removed, both participants told to cancel.
 /// </summary>
 /// <remarks>
-/// The callers are <c>TransferCleanupService</c> (a transfer gone silent or stalled),
-/// <c>BridgeCleanupService</c> (a bridge left waiting for a peer), the access reconciler (a
-/// participant lost its right to act), the stream route's abort request (a participant whose
-/// in-stream Abort cannot reach the wire) and a host terminating a run it owns. One implementation,
-/// so the sequence cannot drift between them the way a hand-rolled copy in each caller would let it.
+/// The callers are the sweeps, on a transfer their instance registered (a transfer gone silent or
+/// stalled, a bridge left waiting for a peer), the access reconciler (a participant lost its right to
+/// act), the stream route's abort request (a participant whose in-stream Abort cannot reach the wire)
+/// and a host terminating a run it owns. One implementation, so the sequence cannot drift between them
+/// the way a hand-rolled copy in each caller would let it.
 /// <para>
 /// Call it on the instance that carries the transfer, the one that holds its streams. A call on another
 /// instance of a replicated hub removes the transfer's shared session and tells only the event streams

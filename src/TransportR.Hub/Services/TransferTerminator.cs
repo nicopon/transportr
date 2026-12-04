@@ -6,7 +6,7 @@ using TransportR.Hub.Streams;
 
 namespace TransportR.Hub.Services;
 
-internal class TransferTerminator : ITransferTerminator, ITransferRetirer
+internal class TransferTerminator : ITransferTerminator, ITransferRetirer, ITransferReaper
 {
     private readonly ITransferManager _transferManager;
     private readonly BridgeManager _bridgeManager;
@@ -91,6 +91,35 @@ internal class TransferTerminator : ITransferTerminator, ITransferRetirer
         }
     }
 
+    public async Task ReapAsync(string transferId, string reason, CancellationToken cancellationToken)
+    {
+        if (_transferManager.GetTransfer(transferId) is { Adopted: false })
+        {
+            _logger.LogInformation("Transfer {TransferId} ended ({Reason}): this instance registered it.", transferId, reason);
+            await TerminateAsync(transferId, reason, cancellationToken);
+            return;
+        }
+
+        try
+        {
+            _transferManager.Forget(transferId);
+            foreach (var bridge in RemoveBridges(transferId))
+            {
+                bridge.Cancel();
+                _epochs.Abandon(bridge.BridgeKey);
+            }
+
+            _logger.LogInformation(
+                "Transfer {TransferId} released on this instance ({Reason}): another instance registered it. " +
+                "Its shared session stays, for the instance that carries it or until it expires.",
+                transferId, reason);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to release transfer {TransferId}", transferId);
+        }
+    }
+
     // The state goes before the bridges: a stream that reopens in between then meets a transfer that
     // is gone (404, which a client in its closing phase reads as the end) instead of a fresh bridge
     // that waits for a peer that will not come. The bridges removed are left running: after a clean
@@ -98,11 +127,15 @@ internal class TransferTerminator : ITransferTerminator, ITransferRetirer
     private async Task<(bool RemovedTransfer, List<ConnectionBridge> Bridges)> RemoveAsync(string transferId)
     {
         var removedTransfer = await _transferManager.RemoveTransferAsync(transferId);
+        return (removedTransfer, RemoveBridges(transferId));
+    }
 
+    private List<ConnectionBridge> RemoveBridges(string transferId)
+    {
         var removed = new List<ConnectionBridge>(2);
         if (_bridgeManager.TryRemove(BridgeManager.KeyFor(transferId, ConnectionType.Data), out var data)) removed.Add(data);
         if (_bridgeManager.TryRemove(BridgeManager.KeyFor(transferId, ConnectionType.Control), out var control)) removed.Add(control);
-        return (removedTransfer, removed);
+        return removed;
     }
 
     private async Task NotifyClientAsync(Guid clientId, string transferId, CancellationToken ct)

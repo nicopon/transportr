@@ -77,7 +77,7 @@ internal class TransferManager : ITransferManager
         }
 
         _participants.TryAdd(transferId, new TransferParticipants(session.SenderId, session.ReceiverId));
-        var tracked = _transfers.GetOrAdd(transferId, id => new TransferState(id, _time));
+        var tracked = _transfers.GetOrAdd(transferId, id => new TransferState(id, _time) { Adopted = true });
 
         // A removal that started after the check above has already cleared the entries just added.
         if (_removing.ContainsKey(transferId))
@@ -146,6 +146,14 @@ internal class TransferManager : ITransferManager
         {
             _removing.TryRemove(transferId, out _);
         }
+    }
+
+    public bool Forget(string transferId)
+    {
+        var held = _transfers.TryRemove(transferId, out _);
+        _participants.TryRemove(transferId, out _);
+        _lastHeartbeat.TryRemove(transferId, out _);
+        return held;
     }
 
     public int ActiveCount => _transfers.Count;

@@ -254,8 +254,9 @@ TransportR supports horizontal scaling (Active/Active) for Hubs:
 **HA requires effective affinity, not merely preferred affinity.** The per-transfer progress counters (`TransferState`:
 items sent, acks, last activity) stay in a dictionary local to the instance that registered the transfer or accepted
 one of its streams, never in `IStateStore`. `TransferCleanupService` reaps on them, so a transfer whose heartbeats and
-streams reach two instances looks half-silent to each, and both may reap it. Sharing the counters would cost a store
-write per heartbeat, for a case the deployment already excludes.
+streams reach two instances looks half-silent to each: the instance that registered it may end it, and the other only
+releases its own part (§3 of `ResilienceArchitecture.md`). Sharing the counters would cost a store write per heartbeat,
+for a case the deployment already excludes.
 
 ---
 

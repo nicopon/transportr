@@ -8,8 +8,8 @@ using TransportR.Hub.Models;
 namespace TransportR.Hub.Services;
 
 /// <summary>
-/// Ends the transfer of a bridge left short of <see cref="BridgeState.Active"/> for
-/// <c>BridgeTimeoutSeconds</c> through <see cref="ITransferTerminator"/>, which cancels the bridge and
+/// Reaps the transfer of a bridge left short of <see cref="BridgeState.Active"/> for
+/// <c>BridgeTimeoutSeconds</c> through <see cref="ITransferReaper"/>, which cancels the bridge and
 /// so releases the requests parked on it.
 /// </summary>
 internal class BridgeCleanupService : BackgroundService
@@ -20,21 +20,21 @@ internal class BridgeCleanupService : BackgroundService
     private static readonly TimeSpan SweepErrorPause = TimeSpan.FromSeconds(10);
 
     private readonly ILogger<BridgeCleanupService> _logger;
-    private readonly ITransferTerminator _terminator;
+    private readonly ITransferReaper _reaper;
     private readonly BridgeManager _bridgeManager;
     private readonly DataPlaneConfiguration _config;
     private readonly TimeProvider _time;
 
     public BridgeCleanupService(
         ILogger<BridgeCleanupService> logger,
-        ITransferTerminator terminator,
+        ITransferReaper reaper,
         BridgeManager bridgeManager,
         IOptions<DataPlaneConfiguration> config,
         TimeProvider? timeProvider = null)
     {
         _time = timeProvider ?? TimeProvider.System;
         _logger = logger;
-        _terminator = terminator;
+        _reaper = reaper;
         _bridgeManager = bridgeManager;
         _config = config.Value;
     }
@@ -82,10 +82,10 @@ internal class BridgeCleanupService : BackgroundService
             if (idleTime < timeout)
                 continue;
 
-            _logger.LogWarning("Bridge {BridgeKey} timed out after {IdleSeconds}s of inactivity. Ending its transfer.",
+            _logger.LogWarning("Bridge {BridgeKey} timed out after {IdleSeconds}s of inactivity.",
                 bridge.BridgeKey, idleTime.TotalSeconds);
 
-            await _terminator.TerminateAsync(bridge.TransferId, TransferEndReasons.BridgeTimeout, ct).ConfigureAwait(false);
+            await _reaper.ReapAsync(bridge.TransferId, TransferEndReasons.BridgeTimeout, ct).ConfigureAwait(false);
         }
     }
 }

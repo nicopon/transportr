@@ -261,17 +261,20 @@ if (pong.NextExpectedBatchId > currentBatch.Id) {
 
 ### 3. Hub-Driven Timeout (Dead Transfer Cleanup)
 
-Two reapers end transfers on the hub:
+Two reapers end transfers on the hub, on the instance that registered them (**Which hub instance judges**, below):
 
 -   **`TransferCleanupService`** watches every active transfer, by the policies below.
--   **`BridgeCleanupService`** ends, through `ITransferTerminator`, the transfer of a bridge left short of `Active` for
-    `BridgeTimeoutSeconds`, waiting for its peer. It skips `Active` bridges, left to the policies below.
+-   **`BridgeCleanupService`** reaps the transfer of a bridge left short of `Active` for `BridgeTimeoutSeconds`, waiting
+    for its peer. It skips `Active` bridges, left to the policies below.
 
 What `TransferCleanupService` judges:
 
 -   **LastActivityUtc**: updated by the per-transfer heartbeats, the probe request (`…/ping`), and every read the hub makes from one of the transfer's streams, whose bytes are counted, never read. A transfer whose streams carry data stays alive while its participants' heartbeats are silent.
 -   **LastProgressUtc**: updated ONLY when `ItemsSent`, `AcksReceived`, `ItemsReceived` or `AcksSent` increases.
--   **Which hub instance judges**: the one that registered the transfer, or that accepted one of its streams. An instance that only looks the transfer up in the shared store, for a misrouted request or to check whether the hub still holds it, starts no state. Its sweep therefore never ends a transfer it does not carry.
+-   **Which hub instance judges**: every instance that holds the transfer, but only the one that registered it ends it.
+    -   An instance that accepts a stream of a transfer registered elsewhere *adopts* it. Its reapers only release it: they drop its state and cancel its bridges there, keep the shared session, and tell no client. It hears only the part of the transfer routed to it, by a misrouted request or a load balancer that moved the transfer, so its silence says nothing of the instance carrying the rest. A stream reopening there adopts the transfer again.
+    -   A transfer no instance carries any more, its registering instance lost, ends when its shared session expires: `SessionTtl` (5 min) after an instance holding it last heard from it.
+    -   An instance that only looks the transfer up in the shared store, for a misrouted request or to check whether the hub still holds it, starts no state.
 -   **Inactivity policy** (`TransferInactivityTimeoutSeconds`, 60 s): a transfer with no activity at all, neither a heartbeat nor a byte, is ended, whether or not it ever reported. The hub knows a transfer from its registration, or from the first of its streams it accepts. Heartbeats and probes refresh `LastActivityUtc`, so this deliberately does **not** fire for a peer that is connected but stuck.
 -   **Stalled-progress policy** (`StalledProgressTimeoutSeconds`, **disabled** by default): a transfer alive but whose counters have not moved is ended. This is the "Zombie" case (a deadlock or a client issue).
 -   **Why the second is opt-in**: from the hub, a reconnection looks like a stall, since neither makes progress. Enabling it means naming the longest outage the deployment intends to survive; a value at or below `BridgeTimeoutSeconds` would kill transfers that would have recovered, and the hub refuses it when it starts.
@@ -293,7 +296,13 @@ ended it: these policies, a bridge past its timeout, the access sweep, a host, o
 Behind a load balancer with sticky sessions, a sender is sent to the instance holding its receiver's stream, and each transfer then carries the affinity of the instance holding its bridge ("High Availability" in `TransportRArchitecture.md`). For a transfer in trouble:
 
 -   **After a cut,** a session reopens its streams and sends its probe, heartbeats and `abort` with its own transfer's affinity, whatever the client's other transfers have done since. A client that kept one affinity for all its transfers would send the first one's streams to the instance of the second, where no bridge exists (`ha-transfer-affinity`).
--   **A lost instance** ends its clients' events streams, which they open again on another instance and register there. The bridges it held are lost with it.
+-   **A lost instance** ends its clients' events streams, which they open again on another instance and register there. The bridges it held are lost with it. Its transfers' requests still carry its affinity, so a transfer resumes only where the load balancer sends all of them to one surviving instance, which adopts it (§3). Measured by the `ha-instance-loss*` scenarios:
+
+    | Load balancer, after the loss | The transfer |
+    |---|---|
+    | Drops the lost instance, one survivor | Resumes on the survivor |
+    | Drops it, two survivors or more | Resumes when both clients' data streams land on the same survivor; otherwise the sender fails after its acknowledgement timeout (60 s) and aborts the transfer |
+    | Keeps routing to it (no health check) | The sender fails after its acknowledgement timeout; the receiver reconnects without bound |
 -   **What does not cross instances.** The hub tells a client through the stream it holds, so it sends no `cancel-transfer` to a participant held by another instance; that participant learns of the end from the data plane. With affinity handoff on, a transfer the host opens through `ITransferInitiator` is refused unless both clients' streams are on the instance that opens it.
 
 ### 5. Backpressure (Both Ends, Data Plane Only)

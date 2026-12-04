@@ -20,15 +20,21 @@ internal interface ITransferManager
 
     /// <summary>
     /// Holds a transfer this instance accepts a stream of, and returns its state: the one started at
-    /// registration, or one started now for a transfer another instance registered. Null when the hub
-    /// does not know the transfer.
+    /// registration, or one started now, <see cref="TransferState.Adopted"/>, for a transfer another
+    /// instance registered. Null when the hub does not know the transfer.
     /// </summary>
     /// <remarks>
-    /// Holding a transfer arms the inactivity sweep on it, so only an instance that carries the
-    /// transfer's streams may: one that merely looked the transfer up hears none of its heartbeats,
-    /// and would end it, shared session included, for a silence that says nothing.
+    /// Holding a transfer arms the sweeps on it, so only an instance that carries the transfer's
+    /// streams may: one that merely looked the transfer up hears none of its heartbeats.
     /// </remarks>
     Task<TransferState?> TrackAsync(string transferId);
+
+    /// <summary>
+    /// Drops this instance's state of a transfer and leaves its shared session alone: the transfer goes
+    /// on wherever it is carried, and a stream of it reopening here adopts it again.
+    /// </summary>
+    /// <returns><c>true</c> if this instance held the transfer.</returns>
+    bool Forget(string transferId);
 
     /// <summary>
     /// Updates sender-side statistics for a transfer this instance holds. A report for any other
@@ -94,6 +100,14 @@ internal class TransferState
     private readonly TimeProvider _time;
 
     public string TransferId { get; }
+
+    /// <summary>
+    /// Started for a transfer another instance registered, when one of its streams reached this one.
+    /// The sweeps of this instance then release the transfer here rather than end it: they hear only
+    /// the part of it routed to this instance.
+    /// </summary>
+    public bool Adopted { get; init; }
+
     public DateTime LastActivityUtc { get; private set; }
     public DateTime LastProgressUtc { get; private set; }
 
