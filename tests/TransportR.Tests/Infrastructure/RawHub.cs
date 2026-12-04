@@ -94,6 +94,8 @@ public sealed class RawStream : IAsyncDisposable
 
     public HttpStatusCode Status => _response.StatusCode;
 
+    public System.Net.Http.Headers.HttpResponseHeaders Headers => _response.Headers;
+
     /// <summary>The id the hub registered the client under, once it has.</summary>
     public string? ConnectionId { get; internal set; }
 

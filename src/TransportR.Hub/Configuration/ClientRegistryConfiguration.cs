@@ -31,19 +31,24 @@ public class ClientRegistryConfiguration
     public int DisconnectedGraceSeconds { get; set; } = 300;
 
     /// <summary>
-    /// How long a connected registration survives without the hub hearing from that client at all.
-    /// Default: 3600 seconds. Zero or less is refused at startup. Applies to stores with
-    /// server-side expiry (Redis); the in-memory store keeps connected registrations for the
-    /// lifetime of the process.
+    /// How long a connected registration survives without a presence heartbeat from its stream.
+    /// Default: 120 seconds. Applies to stores with server-side expiry (Redis); the in-memory store
+    /// keeps connected registrations for the lifetime of the process.
     /// </summary>
     /// <remarks>
-    /// This is a backstop for registrations orphaned by a hub that died without running
-    /// <c>OnDisconnectedAsync</c>, not a liveness check. Any hub call from the client refreshes it.
-    /// Set it comfortably above the longest a client may sit idle between transfers: expiring a
-    /// client that is still connected removes it from discovery while it is perfectly usable, and
-    /// a caller that finds nobody fails outright rather than retrying.
+    /// <para>
+    /// The bound on a registration whose hub died before it could mark it disconnected: until then
+    /// discovery lists it as connected, with the affinity of the dead instance. Only the routes that
+    /// resolve a client by its stream push it back, the presence heartbeat first.
+    /// </para>
+    /// <para>
+    /// Refused at startup below <c>DataPlaneConfiguration.TransferInactivityTimeoutSeconds</c>: a
+    /// stream may announce a presence heartbeat up to half of that, and the registration must outlive
+    /// two of them. Expiring a client that is still connected removes it from discovery, and a caller
+    /// that finds nobody fails outright rather than retrying.
+    /// </para>
     /// </remarks>
-    public int ConnectedTtlSeconds { get; set; } = 3600;
+    public int ConnectedTtlSeconds { get; set; } = 120;
 
     /// <summary>
     /// Whether client discovery (<c>GetReceiversAsync</c>) includes each registration's attested

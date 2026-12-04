@@ -111,6 +111,18 @@ internal sealed class ClientStreams
 
     internal bool Holds(string connectionId) => _streams.ContainsKey(connectionId);
 
+    /// <summary>
+    /// Closes every stream this instance holds. Each client opens its stream again, which reaches
+    /// another instance once the load balancer has stopped sending it here.
+    /// </summary>
+    internal void CloseAll(string reason)
+    {
+        foreach (var stream in _streams.Values)
+        {
+            stream.Close(reason);
+        }
+    }
+
     /// <returns>True when this instance holds the stream and has closed it.</returns>
     internal bool TryClose(string connectionId)
     {
@@ -228,9 +240,9 @@ internal sealed class ClientStream
         return false;
     }
 
-    internal void Close()
+    internal void Close(string reason = "closed by the hub")
     {
-        EndReason ??= "closed by the hub";
+        EndReason ??= reason;
         try { _closed.Cancel(); } catch (ObjectDisposedException) { }
     }
 

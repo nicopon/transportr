@@ -43,7 +43,7 @@ app.MapDataHub();
 // Optional route prefix (for reverse proxies or multi-service hosts; clients use WithUrl("https://host/transportr")):
 // app.MapDataHub("/transportr");
 
-// Readiness health check (probes IStateStore and reports Unhealthy while draining):
+// Readiness health check (Unhealthy while draining, Degraded when the IStateStore probe fails):
 // builder.Services.AddHealthChecks().AddDataHub();
 // app.MapHealthChecks("/health/ready");
 
@@ -71,10 +71,13 @@ app.Run();
 - **Two hubs or more** need the Redis state store and effective session affinity at the load balancer ("High
   Availability" in `TransportRArchitecture.md`).
 - **Health checks and graceful drain.** Register `builder.Services.AddHealthChecks().AddDataHub()` and map a readiness
-  endpoint: it probes `IStateStore` and reports the configured failure status (`Unhealthy` by default) as soon as the
-  host enters shutdown. Entering shutdown (`ApplicationStopping`) always marks the hub draining and refuses new
-  transfers (`503` with `TransportR-Refused: 1`); `DataPlaneConfiguration.DrainTimeoutSeconds` (0 by default) sets how
-  long `StopAsync` waits for active transfers and bridges to clear. Raise `HostOptions.ShutdownTimeout` (30 s by
+  endpoint. It reports the configured failure status (`Unhealthy` by default) as soon as the host enters shutdown, and
+  `storeFailureStatus` (`Degraded` by default, answered `200`) when a probe of `IStateStore` fails: the store is shared,
+  and a failure with it would take every instance out at once. Entering shutdown (`ApplicationStopping`) always marks
+  the hub draining: it refuses new transfers and registrations (`503` with `TransportR-Refused: 1`) and closes the
+  clients' event streams, so that they register on another instance; bridges and data streams are left to finish.
+  `DataPlaneConfiguration.DrainTimeoutSeconds` (0 by default) sets how long `StopAsync` waits for active transfers and
+  bridges to clear. Raise `HostOptions.ShutdownTimeout` (30 s by
   default) whenever `DrainTimeoutSeconds` exceeds it, and keep `HostOptions.ServicesStopConcurrently` disabled when
   Kestrel must stay up during the drain.
 - **Discovery subject.** `ClientInfo.Subject` stays `null` by default; enable `ClientRegistryConfiguration.ExposeSubjectInDiscovery`

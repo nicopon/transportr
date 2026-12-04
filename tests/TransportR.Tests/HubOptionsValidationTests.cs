@@ -20,6 +20,7 @@ public class HubOptionsValidationTests
     [InlineData(300, 2, null, 300, 3600, "TransferInactivityTimeoutSeconds")]
     [InlineData(300, 60, null, 0, 3600, "DisconnectedGraceSeconds")]
     [InlineData(300, 60, null, 300, -1, "ConnectedTtlSeconds")]
+    [InlineData(300, 600, null, 300, 120, "ConnectedTtlSeconds")]
     public void ATimingTheHubCannotRunWith_IsRefusedWhenTheHostStarts(
         int bridge, int inactivity, int? stalled, int grace, int connectedTtl, string named)
     {
@@ -47,6 +48,15 @@ public class HubOptionsValidationTests
 
         var plane = host.Services.GetRequiredService<IOptions<DataPlaneConfiguration>>().Value;
         Assert.Equal(3, plane.TransferInactivityTimeoutSeconds);
+    }
+
+    [Fact]
+    public void AConnectedTtlThatOutlivesTwoOfTheLongestPresenceHeartbeats_IsAccepted()
+    {
+        using var host = Start(bridge: 300, inactivity: 600, stalled: null, grace: 300, connectedTtl: 600);
+
+        var registry = host.Services.GetRequiredService<IOptions<ClientRegistryConfiguration>>().Value;
+        Assert.Equal(600, registry.ConnectedTtlSeconds);
     }
 
     private static IHost Start(int bridge, int inactivity, int? stalled, int grace, int connectedTtl) =>

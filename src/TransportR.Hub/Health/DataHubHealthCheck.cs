@@ -7,11 +7,13 @@ internal sealed class DataHubHealthCheck : IHealthCheck
 {
     private readonly IStateStore _stateStore;
     private readonly HubDrainState _drain;
+    private readonly HealthStatus _storeFailureStatus;
 
-    public DataHubHealthCheck(IStateStore stateStore, HubDrainState drain)
+    public DataHubHealthCheck(IStateStore stateStore, HubDrainState drain, HealthStatus storeFailureStatus)
     {
         _stateStore = stateStore;
         _drain = drain;
+        _storeFailureStatus = storeFailureStatus;
     }
 
     public async Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
@@ -39,7 +41,7 @@ internal sealed class DataHubHealthCheck : IHealthCheck
         }
         catch (Exception ex)
         {
-            return new HealthCheckResult(failureStatus, "TransportR state store probe failed.", ex);
+            return new HealthCheckResult(_storeFailureStatus, "TransportR state store probe failed.", ex);
         }
     }
 }

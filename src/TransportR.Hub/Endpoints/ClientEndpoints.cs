@@ -127,6 +127,16 @@ internal sealed class ClientEndpoints
         // a token that is not renewed close it. An expired principal is no reason to refuse it here;
         // the next sweep closes it like any other.
         var stream = _streams.Open(clientId, presenceInterval);
+
+        // Asked once the stream is held: a drain that begins after this closes it with the others.
+        if (_initiator.IsDraining)
+        {
+            _streams.Remove(stream);
+            _logger.LogInformation("Registration of {ClientId} refused: the hub is shutting down", clientId);
+            await Refusal.ServiceUnavailable(TransferInitiator.HubShuttingDown).ExecuteAsync(context);
+            return;
+        }
+
         try
         {
             var affinity = _affinityOptions.Enabled ? AffinityCookie(context.Request) : null;

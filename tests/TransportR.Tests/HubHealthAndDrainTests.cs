@@ -23,18 +23,18 @@ namespace TransportR.Tests;
 public class HubHealthAndDrainTests
 {
     [Fact]
-    public async Task HealthCheck_IsHealthyNormally_AndUnhealthyWhenStoreFailsOrDraining()
+    public async Task HealthCheck_IsHealthyNormally_ReportsTheStoreFailureStatus_AndUnhealthyWhenDraining()
     {
         var store = new ToggleFailingStore();
         var drain = new HubDrainState();
-        var check = new DataHubHealthCheck(store, drain);
+        var check = new DataHubHealthCheck(store, drain, HealthStatus.Degraded);
 
         var healthy = await check.CheckHealthAsync(new HealthCheckContext());
         Assert.Equal(HealthStatus.Healthy, healthy.Status);
 
         store.Fail = true;
         var failed = await check.CheckHealthAsync(new HealthCheckContext());
-        Assert.Equal(HealthStatus.Unhealthy, failed.Status);
+        Assert.Equal(HealthStatus.Degraded, failed.Status);
 
         store.Fail = false;
         drain.BeginDraining();
@@ -76,6 +76,60 @@ public class HubHealthAndDrainTests
         host.Services.GetRequiredService<HubDrainState>().BeginDraining();
         using var drainingResp = await http.GetAsync("/health/ready");
         Assert.Equal(HttpStatusCode.ServiceUnavailable, drainingResp.StatusCode);
+    }
+
+    [Theory]
+    [InlineData(null, HealthStatus.Degraded, HttpStatusCode.OK)]
+    [InlineData(HealthStatus.Unhealthy, HealthStatus.Unhealthy, HttpStatusCode.ServiceUnavailable)]
+    public async Task AddDataHubHealthCheck_AStoreThatFails_IsDegradedUnlessTheHostSaysOtherwise(
+        HealthStatus? storeFailureStatus, HealthStatus expected, HttpStatusCode readiness)
+    {
+        var store = new ToggleFailingStore();
+        using var host = new HostBuilder()
+            .ConfigureWebHost(webBuilder => webBuilder
+                .UseTestServer()
+                .ConfigureServices(services =>
+                {
+                    services.AddDataHub().UseDevMode(o => o.AllowAnonymous = true);
+                    services.Replace(ServiceDescriptor.Singleton<IStateStore>(store));
+                    var checks = services.AddHealthChecks();
+                    if (storeFailureStatus is { } status) checks.AddDataHub(storeFailureStatus: status);
+                    else checks.AddDataHub();
+                })
+                .Configure(app =>
+                {
+                    app.UseRouting();
+                    app.UseEndpoints(endpoints => endpoints.MapHealthChecks("/health/ready"));
+                }))
+            .Start();
+
+        store.Fail = true;
+        var report = await host.Services.GetRequiredService<HealthCheckService>().CheckHealthAsync();
+        Assert.Equal(expected, report.Entries["transportr_hub"].Status);
+
+        using var http = host.GetTestClient();
+        using var response = await http.GetAsync("/health/ready");
+        Assert.Equal(readiness, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task WhenTheHostStops_EventStreamsClose_RegistrationsAreRefused_AndBridgesStay()
+    {
+        using var host = TestHubServerFactory.CreateHost();
+        await using var registered = await RawHub.OpenAsync(host, Guid.NewGuid(), token: null);
+        Assert.Equal(HttpStatusCode.OK, registered.Status);
+        var bridges = host.Services.GetRequiredService<BridgeManager>();
+        bridges.GetOrCreate("transfer-in-flight", ConnectionType.Data);
+
+        host.Services.GetRequiredService<IHostApplicationLifetime>().StopApplication();
+
+        Assert.Null(await registered.NextEventAsync(TimeSpan.FromSeconds(5)));
+
+        await using var refused = await RawHub.OpenAsync(host, Guid.NewGuid(), token: null);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, refused.Status);
+        Assert.True(refused.Headers.Contains(WireRoutes.RefusedHeader));
+
+        Assert.Contains(bridges.Bridges.Keys, key => key.StartsWith("transfer-in-flight", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -167,7 +221,7 @@ public class HubHealthAndDrainTests
     {
         var store = new ToggleFailingStore();
         var drain = new HubDrainState();
-        var check = new DataHubHealthCheck(store, drain);
+        var check = new DataHubHealthCheck(store, drain, HealthStatus.Degraded);
         var degradedRegistration = new HealthCheckRegistration("transportr_hub", check, HealthStatus.Degraded, null);
         var degradedContext = new HealthCheckContext { Registration = degradedRegistration };
 
@@ -191,7 +245,7 @@ public class HubHealthAndDrainTests
         try
         {
             var pendingProbe = new TaskCompletionSource<ClientRegistration?>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var slowCheck = new DataHubHealthCheck(new HangingStore(pendingProbe.Task), new HubDrainState());
+            var slowCheck = new DataHubHealthCheck(new HangingStore(pendingProbe.Task), new HubDrainState(), HealthStatus.Degraded);
             using var cts = new CancellationTokenSource();
             cts.Cancel();
 
@@ -222,6 +276,7 @@ public class HubHealthAndDrainTests
 
         var service = new HubDrainService(
             drain,
+            new ClientStreams(clock),
             bridges,
             transfers,
             Options.Create(new DataPlaneConfiguration { DrainTimeoutSeconds = 5 }),
@@ -257,6 +312,7 @@ public class HubHealthAndDrainTests
 
         var service = new HubDrainService(
             drain,
+            new ClientStreams(clock),
             bridges,
             transfers,
             Options.Create(new DataPlaneConfiguration { DrainTimeoutSeconds = 5 }),
@@ -284,6 +340,7 @@ public class HubHealthAndDrainTests
 
         var service = new HubDrainService(
             drain,
+            new ClientStreams(clock),
             bridges,
             transfers,
             Options.Create(new DataPlaneConfiguration { DrainTimeoutSeconds = 1 }),
@@ -312,6 +369,7 @@ public class HubHealthAndDrainTests
 
         var service = new HubDrainService(
             drain,
+            new ClientStreams(clock),
             bridges,
             transfers,
             Options.Create(new DataPlaneConfiguration { DrainTimeoutSeconds = 0 }),

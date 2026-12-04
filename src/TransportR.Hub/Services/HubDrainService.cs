@@ -10,6 +10,7 @@ internal sealed class HubDrainService : IHostedService
     private static readonly TimeSpan DrainPollInterval = TimeSpan.FromMilliseconds(100);
 
     private readonly HubDrainState _drain;
+    private readonly ClientStreams _streams;
     private readonly BridgeManager _bridgeManager;
     private readonly ITransferManager _transferManager;
     private readonly TimeSpan _drainTimeout;
@@ -20,6 +21,7 @@ internal sealed class HubDrainService : IHostedService
 
     public HubDrainService(
         HubDrainState drain,
+        ClientStreams streams,
         BridgeManager bridgeManager,
         ITransferManager transferManager,
         IOptions<DataPlaneConfiguration> dataPlane,
@@ -28,6 +30,7 @@ internal sealed class HubDrainService : IHostedService
         ILogger<HubDrainService> logger)
     {
         _drain = drain;
+        _streams = streams;
         _bridgeManager = bridgeManager;
         _transferManager = transferManager;
         _drainTimeout = TimeSpan.FromSeconds(dataPlane.Value.DrainTimeoutSeconds);
@@ -40,17 +43,23 @@ internal sealed class HubDrainService : IHostedService
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
-        _stoppingRegistration = _lifetime.ApplicationStopping.Register(() =>
-        {
-            _drain.BeginDraining();
-            _logger.LogInformation("TransportR hub is draining: refusing new transfers.");
-        });
+        _stoppingRegistration = _lifetime.ApplicationStopping.Register(BeginDraining);
         return Task.CompletedTask;
+    }
+
+    // The event streams close with the drain, so that their clients register on another instance and
+    // stay reachable; the bridges and the data streams are left to finish.
+    private void BeginDraining()
+    {
+        if (!_drain.BeginDraining()) return;
+
+        _streams.CloseAll(TransferInitiator.HubShuttingDown);
+        _logger.LogInformation("TransportR hub is draining: refusing new transfers and registrations, event streams closed.");
     }
 
     public async Task StopAsync(CancellationToken cancellationToken)
     {
-        _drain.BeginDraining();
+        BeginDraining();
         await _stoppingRegistration.DisposeAsync().ConfigureAwait(false);
 
         if (_drainTimeout <= TimeSpan.Zero || !HasActiveWork)

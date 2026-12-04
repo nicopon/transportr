@@ -263,9 +263,8 @@ public class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
         var client = await GetClientAsync(clientId);
         if (client == null || client.ConnectionId != connectionId) return null;
 
-        // 3. The hub resolves a client by connection on every call it makes, so reaching here is
-        //    proof the client is still talking to us. Push the expiry back: ConnectedTtlSeconds is
-        //    a backstop for registrations orphaned by a hub that died, not an idle timer.
+        // 3. Reaching here is proof the stream is still talking to us. Push the expiry back:
+        //    ConnectedTtlSeconds bounds registrations orphaned by a hub that died, not an idle timer.
         //    A dropped registration is deliberately left to run out its grace period.
         if (!client.DisconnectedAtUtc.HasValue)
         {

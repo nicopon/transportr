@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Primitives;
 using TransportR.Hub.Access;
 using TransportR.Hub.Diagnostics;
@@ -194,6 +195,9 @@ public static class TransportRHubExtensions
         services.AddOptions<ClientRegistryConfiguration>()
             .Validate(o => o.DisconnectedGraceSeconds > 0, "ClientRegistryConfiguration.DisconnectedGraceSeconds must be positive.")
             .Validate(o => o.ConnectedTtlSeconds > 0, "ClientRegistryConfiguration.ConnectedTtlSeconds must be positive.")
+            .Validate<IOptions<DataPlaneConfiguration>>(
+                (o, plane) => o.ConnectedTtlSeconds >= plane.Value.TransferInactivityTimeoutSeconds,
+                "ClientRegistryConfiguration.ConnectedTtlSeconds must be at least DataPlaneConfiguration.TransferInactivityTimeoutSeconds: a presence heartbeat may be announced up to half of it, and the registration must outlive two.")
             .ValidateOnStart();
 
         // The one decision on tokens, groups and identities. A negative margin would make a token

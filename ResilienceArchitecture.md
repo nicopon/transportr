@@ -62,7 +62,7 @@ class on the hub. *Jittered*: each delay is drawn between half and all of its va
 | hub | `TransferManager.SessionExtensionInterval` | 10 s | **fixed** | At most one extension of that expiry per transfer and interval |
 | hub | `TransportRServer.KeepAliveThrottleInterval` | 1 s | **fixed** | At most one renewal of a transfer's activity per stream and interval from the bytes it relays; metrics and progress count every read |
 | hub | `ClientRegistryConfiguration.DisconnectedGraceSeconds` | 300 s | `ClientRegistryConfiguration` | How long a registration whose events stream ended is kept |
-| hub | `ClientRegistryConfiguration.ConnectedTtlSeconds` | 3600 s | `ClientRegistryConfiguration` | A connected registration the hub has not heard from at all (stores with server-side expiry) |
+| hub | `ClientRegistryConfiguration.ConnectedTtlSeconds` | 120 s | `ClientRegistryConfiguration` | A connected registration without a presence heartbeat from its stream (stores with server-side expiry) |
 | hub | `AccessOptions.AccessSweepIntervalSeconds` | 5 s | `AccessOptions` | Interval between two passes that judge again the clients whose events stream the instance holds, and the participants of its transfers |
 | hub | `AccessOptions.TokenExpiryMarginSeconds` | 0 s | `AccessOptions` | How long a token is still honoured after its `exp` |
 
@@ -76,8 +76,8 @@ class on the hub. *Jittered*: each delay is drawn between half and all of its va
   Nothing checks it (`ClientRegistryConfiguration`).
 - The per-transfer heartbeat (5 s, fixed) is far below `TransferInactivityTimeoutSeconds` (60 s) (`ClientOptions.HeartbeatInterval`). The hub
   checks only that its own value is positive.
-- The presence heartbeat (15 s, fixed) is below `ConnectedTtlSeconds` (3600 s), which it refreshes (`ClientOptions.PresenceHeartbeatInterval`).
-  The hub checks only that its own value is positive.
+- `ConnectedTtlSeconds` is at least `TransferInactivityTimeoutSeconds`: a presence heartbeat may be announced up to half of the latter, and
+  the registration it refreshes must outlive two. Refused when the hub starts (`AddDataHub`).
 - The longest probe pause (15 s, `DataSession.MaxProbePause`) is well inside `TransferInactivityTimeoutSeconds` (60 s): a session
   finds a hub that comes back within 15 s.
 - The hub's keepalive (15 s) is half the client's silence limit (30 s), so a stream is abandoned only after two keepalives went missing. Nothing
@@ -195,9 +195,9 @@ seconds under the same `ClientId`, and deleting its registration would break a t
     no value set.
 -   **`DisconnectedGraceSeconds`** (300 s) is how long a dropped registration is kept: the window in which a
     reconnecting client can claim it back.
--   **`ConnectedTtlSeconds`** (3600 s) is a backstop for registrations orphaned by a hub that died before it stamped
-    them. It applies to stores with server-side expiry (Redis); the in-memory store keeps connected registrations for
-    the lifetime of the process.
+-   **`ConnectedTtlSeconds`** (120 s) bounds registrations orphaned by a hub that died before it stamped them: until
+    then discovery lists them as connected, with the affinity of the dead instance. It applies to stores with
+    server-side expiry (Redis); the in-memory store keeps connected registrations for the lifetime of the process.
 -   **The presence heartbeat** (`POST /api/client/{id}/presence/{connectionId}`) refreshes it. The client sends it
     every `PresenceHeartbeatInterval` (15 s) while its stream is open, whether or not a transfer runs, so an idle
     client never expires.

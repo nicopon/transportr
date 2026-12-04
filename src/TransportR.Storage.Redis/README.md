@@ -29,7 +29,7 @@ it on shutdown.
 
 ## Features
 
-- **Client registrations**: kept for `ConnectedTtlSeconds` (3600 s by default) while the client is connected, and for `DisconnectedGraceSeconds` (300 s by default) once its events stream ends. Each presence heartbeat pushes the expiry back.
+- **Client registrations**: kept for `ConnectedTtlSeconds` (120 s by default) while the client is connected, and for `DisconnectedGraceSeconds` (300 s by default) once its events stream ends. Each presence heartbeat pushes the expiry back.
 - **Transfer sessions**: expire at the session's `ExpiresAtUtc`; heartbeats extend them.
 - **Secondary index**: connection id → client id, with the same expiry as the registration.
 - **Redis Cluster compatible**: uses only single-key commands and pipelined reads (no multi-key `MGET` / `CROSSSLOT`).
