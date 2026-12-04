@@ -21,11 +21,21 @@ public static class RawHub
     /// Opens <paramref name="clientId"/>'s event stream, which registers it. The answer's status says
     /// whether the hub did; a stream it accepted is read up to its first event, the registration.
     /// </summary>
-    public static async Task<RawStream> OpenAsync(IHost host, Guid clientId, string? token, params string[] groups)
+    public static Task<RawStream> OpenAsync(IHost host, Guid clientId, string? token, params string[] groups) =>
+        OpenAsync(host, clientId, token, cookie: null, groups);
+
+    /// <summary>
+    /// <see cref="OpenAsync(IHost, Guid, string?, string[])"/> with a <c>Cookie</c> header, as a load
+    /// balancer's affinity cookie would reach the hub.
+    /// </summary>
+    public static Task<RawStream> OpenWithCookieAsync(IHost host, Guid clientId, string cookie) =>
+        OpenAsync(host, clientId, token: null, cookie, []);
+
+    private static async Task<RawStream> OpenAsync(IHost host, Guid clientId, string? token, string? cookie, string[] groups)
     {
         var query = $"{ControlPlane.HeartbeatParameter}=15000"
             + string.Concat(groups.Select(g => $"&{ControlPlane.GroupsParameter}={Uri.EscapeDataString(g)}"));
-        var request = Request(HttpMethod.Get, clientId, $"{WireRoutes.EventsSegment}?{query}", token);
+        var request = Request(HttpMethod.Get, clientId, $"{WireRoutes.EventsSegment}?{query}", token, cookie);
 
         var response = await host.GetTestClient().SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
         var stream = new RawStream(response);
@@ -40,9 +50,9 @@ public static class RawHub
     }
 
     /// <summary>A request under <paramref name="clientId"/>'s path, with <paramref name="body"/> as JSON.</summary>
-    public static Task<HttpResponseMessage> SendAsync(IHost host, HttpMethod method, Guid clientId, string path, string? token, object? body = null)
+    public static Task<HttpResponseMessage> SendAsync(IHost host, HttpMethod method, Guid clientId, string path, string? token, object? body = null, string? cookie = null)
     {
-        var request = Request(method, clientId, path, token);
+        var request = Request(method, clientId, path, token, cookie);
         if (body != null)
         {
             request.Content = JsonContent.Create(body, body.GetType(), options: ControlPlane.Json);
@@ -54,12 +64,17 @@ public static class RawHub
     public static Task<HttpResponseMessage> RenewAsync(IHost host, Guid clientId, string? token) =>
         SendAsync(host, HttpMethod.Put, clientId, WireRoutes.TokenSegment, token);
 
-    private static HttpRequestMessage Request(HttpMethod method, Guid clientId, string path, string? token)
+    private static HttpRequestMessage Request(HttpMethod method, Guid clientId, string path, string? token, string? cookie)
     {
         var request = new HttpRequestMessage(method, $"http://localhost{WireRoutes.ClientBase}/{clientId}/{path}");
         if (token != null)
         {
             request.Headers.Add("Authorization", "Bearer " + token);
+        }
+
+        if (cookie != null)
+        {
+            request.Headers.Add("Cookie", cookie);
         }
 
         return request;

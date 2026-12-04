@@ -15,4 +15,12 @@ public record ClientRegistration(
     DateTime? TokenExpiry,
     DateTime RegisteredAt,
     DateTime? DisconnectedAtUtc = null,
-    string? Subject = null);
+    string? Subject = null)
+{
+    /// <summary>
+    /// The cookie <see cref="AffinityToken"/> came in. A redirect to this client's instance names it: the
+    /// client keeps its other cookies, and a load balancer routing on another name would send the request
+    /// back. A registration without it is not redirected to.
+    /// </summary>
+    public string? AffinityCookieName { get; init; }
+}

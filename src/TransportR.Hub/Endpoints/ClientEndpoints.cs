@@ -129,14 +129,18 @@ internal sealed class ClientEndpoints
         var stream = _streams.Open(clientId, presenceInterval);
         try
         {
+            var affinity = _affinityOptions.Enabled ? AffinityCookie(context.Request) : null;
             await _stateStore.SaveClientAsync(new ClientRegistration(
                 clientId,
                 stream.ConnectionId,
                 identity.Groups.ToHashSet(),
-                _affinityOptions.Enabled ? AffinityToken(context.Request) : null,
+                affinity?.Value,
                 identity.TokenExpiry,
                 _time.GetUtcNow().UtcDateTime,
-                Subject: identity.Subject));
+                Subject: identity.Subject)
+            {
+                AffinityCookieName = affinity?.Name
+            });
 
             _logger.LogInformation("Client {ClientId} connected with groups [{Groups}] (expires: {Expiry})",
                 clientId, string.Join(", ", identity.Groups), identity.TokenExpiry?.ToString("u") ?? "N/A");
@@ -481,34 +485,33 @@ internal sealed class ClientEndpoints
     /// </summary>
     private AffinityRedirect? Redirect(HttpRequest request, ClientRegistration target)
     {
-        if (!_affinityOptions.Enabled || string.IsNullOrEmpty(target.AffinityToken)) return null;
-        if (_streams.Holds(target.ConnectionId) || AffinityToken(request) == target.AffinityToken) return null;
+        if (!_affinityOptions.Enabled
+            || string.IsNullOrEmpty(target.AffinityToken)
+            || string.IsNullOrEmpty(target.AffinityCookieName)) return null;
+        if (_streams.Holds(target.ConnectionId)
+            || request.Cookies[target.AffinityCookieName] == target.AffinityToken) return null;
 
-        var cookieName = _affinityOptions.CustomCookieName
-            ?? _affinityOptions.KnownCookieNames.FirstOrDefault()
-            ?? "affinity";
+        _logger.LogInformation("Affinity redirect: receiver {TargetClientId} is held by the instance of {CookieName}={ReceiverAffinity}",
+            target.ClientId, target.AffinityCookieName, target.AffinityToken);
 
-        _logger.LogInformation("Affinity redirect: receiver {TargetClientId} is held by the instance of {ReceiverAffinity}",
-            target.ClientId, target.AffinityToken);
-
-        return new AffinityRedirect(cookieName, target.AffinityToken);
+        return new AffinityRedirect(target.AffinityCookieName, target.AffinityToken);
     }
 
-    private string? AffinityToken(HttpRequest request)
+    private (string Name, string Value)? AffinityCookie(HttpRequest request)
     {
         var cookies = request.Cookies;
 
         if (!string.IsNullOrEmpty(_affinityOptions.CustomCookieName) &&
             cookies.TryGetValue(_affinityOptions.CustomCookieName, out var customValue))
         {
-            return customValue;
+            return (_affinityOptions.CustomCookieName, customValue);
         }
 
         foreach (var cookieName in _affinityOptions.KnownCookieNames)
         {
             if (cookies.TryGetValue(cookieName, out var value))
             {
-                return value;
+                return (cookieName, value);
             }
         }
 
