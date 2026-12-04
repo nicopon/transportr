@@ -502,7 +502,6 @@ internal class DataSession : IDataSession
         }
     }
 
-
     public async Task WaitForCompletionAsync(CancellationToken cancellationToken)
     {
         // Both roles wait for the domino to close the session. Having accepted Complete is not
@@ -859,7 +858,6 @@ internal class DataSession : IDataSession
         }
     }
 
-
     private async Task WriteLoop(Stream outputStream, CancellationToken token)
     {
         var transferGuid = Guid.Parse(TransferId);
@@ -910,11 +908,6 @@ internal class DataSession : IDataSession
         FailTransfer(TransferFailureCategory.EndToEndEncryptionFailed, SessionEncryption.NoKey);
         AbortPeer(AbortReason.VerificationFailed);
     }
-
-
-
-
-
 
     /// <summary>
     /// Processes the send channel, writing batches and control messages to the output stream.
@@ -1118,10 +1111,6 @@ internal class DataSession : IDataSession
         }
     }
 
-
-
-
-
     #endregion
 
     #region Heartbeat
@@ -1168,7 +1157,3 @@ internal class DataSession : IDataSession
 
     #endregion
 }
-
-
-
-

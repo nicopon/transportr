@@ -44,11 +44,12 @@ internal class TransportRServer : ITransportRServer
         string bridgeKey = BridgeManager.KeyFor(transferId, type);
         _logger.LogInformation("BRIDGE: Source Connecting {BridgeKey} (ID={ConnectionId})", bridgeKey, connectionId);
 
-        var transfer = await _transferManager.TrackAsync(transferId).ConfigureAwait(false);
-        if (transfer == null)
+        // Admitted a moment ago, so a transfer missing now ended in between. The caller ends the stream
+        // as after any other, and the client's next attempt meets the 404 that says so.
+        if (await _transferManager.TrackAsync(transferId).ConfigureAwait(false) == null)
         {
-            _logger.LogWarning("BRIDGE: Transfer {TransferId} not found in state store (expired or invalid). Rejecting connection.", transferId);
-            throw new KeyNotFoundException($"Transfer {transferId} not found or expired.");
+            _logger.LogInformation("BRIDGE: Source for transfer {TransferId} closed: the hub no longer holds the transfer.", transferId);
+            return;
         }
 
         var bridge = _bridgeManager.GetOrCreate(transferId, type);

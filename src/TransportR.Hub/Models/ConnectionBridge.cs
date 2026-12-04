@@ -67,8 +67,8 @@ internal class ConnectionBridge
     /// <summary>
     /// Register a receiver stream and wait for its sender. Returns false if the bridge is cancelled,
     /// this registration is replaced, or <paramref name="cancellationToken"/> fires first, in which
-    /// case the registration is released.
-    ///Provider a unique connection ID to prevent stale disconnects from resetting the bridge.
+    /// case the registration is released. A unique <paramref name="connectionId"/> keeps a stale
+    /// disconnect from resetting the bridge.
     /// </summary>
     public async Task<bool> RegisterReceiverAsync(Stream receiverOutput, Guid connectionId, CancellationToken cancellationToken = default)
     {
@@ -107,8 +107,8 @@ internal class ConnectionBridge
     /// <summary>
     /// Register a sender stream and wait for its receiver. Returns false if the bridge is cancelled,
     /// this registration is replaced, or <paramref name="cancellationToken"/> fires first, in which
-    /// case the registration is released.
-    /// Provider a unique connection ID to prevent stale disconnects from resetting the bridge.
+    /// case the registration is released. A unique <paramref name="connectionId"/> keeps a stale
+    /// disconnect from resetting the bridge.
     /// </summary>
     public async Task<bool> RegisterSenderAsync(Stream senderInput, Guid connectionId, CancellationToken cancellationToken = default)
     {

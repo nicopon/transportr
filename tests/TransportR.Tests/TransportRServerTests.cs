@@ -50,6 +50,21 @@ public class TransportRServerTests
     }
 
     [Fact]
+    public async Task ASourceOfATransferThatEndedSinceItsAdmission_IsClosed_NotFailed()
+    {
+        // Between the admission and the tracking: the hub no longer holds the transfer, which is no
+        // fault of the hub's and leaves nothing for the caller to log as one.
+        var hub = new Harness();
+        hub.Transfers.Forget();
+
+        using var input = new PushedStream();
+        await hub.Server.HandleSendAsync(TransferId, ConnectionType.Data, input, CancellationToken.None).WaitAsync(Patience);
+
+        Assert.True(hub.Logs.Has(LogLevel.Information, "no longer holds the transfer"));
+        Assert.Empty(hub.Bridges.Bridges);
+    }
+
+    [Fact]
     public async Task SendEndingCleanly_OnTheDataStream_CompletesTheBridgeAndRetiresTheTransfer()
     {
         var hub = new Harness();

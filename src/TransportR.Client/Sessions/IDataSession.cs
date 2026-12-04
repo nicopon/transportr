@@ -63,7 +63,6 @@ internal interface IDataSession : IAsyncDisposable
     /// <summary>Whether a pre-shared key enters this session's keys; never without <see cref="IsEncrypted"/>.</summary>
     bool UsesPreSharedKey { get; }
 
-
     /// <summary>
     /// Number of items processed (sent or received).
     /// </summary>
@@ -121,7 +120,6 @@ internal interface IDataSession : IAsyncDisposable
     /// Trigger a reconnection attempt.
     /// </summary>
     void TriggerReconnect();
-
 
     /// <summary>
     /// Waits for the transfer to be fully completed (including shutdown handshake).

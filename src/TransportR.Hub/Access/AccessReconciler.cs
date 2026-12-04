@@ -63,17 +63,7 @@ internal sealed class AccessReconciler : IAccessReconciler
             if (client != null) clients.Add(client);
         }
 
-        async Task<ClientRegistration?> Lookup(Guid id)
-        {
-            if (!known.TryGetValue(id, out var found))
-            {
-                known[id] = found = await _stateStore.GetClientAsync(id);
-            }
-
-            return found;
-        }
-
-        await ReconcileAsync(clients, Lookup, only: null, cancellationToken);
+        await ReconcileAsync(clients, id => LookupAsync(known, id), only: null, cancellationToken);
     }
 
     public async Task ReconcileAsync(Guid clientId, CancellationToken cancellationToken = default)
@@ -84,17 +74,18 @@ internal sealed class AccessReconciler : IAccessReconciler
         // A renewal comes one client at a time, and reading the whole store for each would make a
         // fleet's renewals cost its size.
         var known = new Dictionary<Guid, ClientRegistration?> { [clientId] = client };
-        async Task<ClientRegistration?> Lookup(Guid id)
-        {
-            if (!known.TryGetValue(id, out var found))
-            {
-                known[id] = found = await _stateStore.GetClientAsync(id);
-            }
+        await ReconcileAsync([client], id => LookupAsync(known, id), only: clientId, cancellationToken);
+    }
 
-            return found;
+    // A registration read once per pass, absent ones included.
+    private async Task<ClientRegistration?> LookupAsync(Dictionary<Guid, ClientRegistration?> known, Guid id)
+    {
+        if (!known.TryGetValue(id, out var found))
+        {
+            known[id] = found = await _stateStore.GetClientAsync(id);
         }
 
-        await ReconcileAsync([client], Lookup, only: clientId, cancellationToken);
+        return found;
     }
 
     private async Task ReconcileAsync(

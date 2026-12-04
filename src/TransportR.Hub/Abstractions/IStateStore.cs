@@ -29,7 +29,7 @@ public interface IStateStore
     Task<ClientRegistration?> GetClientByConnectionIdAsync(string connectionId);
 
     /// <summary>
-    /// Gets all connected clients.
+    /// Gets every registration, those whose stream dropped and still within their grace period included.
     /// </summary>
     Task<IReadOnlyList<ClientRegistration>> GetAllClientsAsync();
 

@@ -224,29 +224,13 @@ public class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
         if (clientIdStr.IsNullOrEmpty) return;
         if (!Guid.TryParse(clientIdStr.ToString(), out var clientId)) return;
 
-        var key = ClientKey(clientId);
-
-        for (var attempt = 0; attempt < MaxWriteAttempts; attempt++)
-        {
-            var json = await _db.StringGetAsync(key);
-            if (json.IsNullOrEmpty) return;
-
-            var client = JsonSerializer.Deserialize<ClientRegistration>(json.ToString()!);
-            if (client == null || client.ConnectionId != connectionId) return;
-
-            var updated = client with { DisconnectedAtUtc = whenUtc };
-
-            // Conditional write on the exact payload read above. A Connect that landed in between
-            // stored a different one, the condition fails, and the next read finds the live
-            // registration on another connection and stops; a renewal changed it under the same
-            // connection, and the mark is still owed.
-            var tx = _db.CreateTransaction();
-            tx.AddCondition(Condition.StringEqual(key, json));
-            _ = tx.StringSetAsync(key, JsonSerializer.Serialize(updated), TtlFor(updated));
-            if (await tx.ExecuteAsync()) return;
-        }
-
-        throw new InvalidOperationException($"Registration {clientId} kept changing while its disconnection was recorded.");
+        // A Connect that lands in between moves the registration to another connection, and the next
+        // read stops there; a renewal changes it under the same connection, and the mark is still owed.
+        await UpdateClientAsync(
+            clientId,
+            client => client.ConnectionId == connectionId ? client with { DisconnectedAtUtc = whenUtc } : null,
+            keepTtl: false,
+            "its disconnection was recorded");
     }
 
     public async Task<ClientRegistration?> GetClientByConnectionIdAsync(string connectionId)
@@ -333,8 +317,27 @@ public class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
         }
     }
 
-    public async Task<ClientRegistration?> RenewClientAsync(
-        Guid clientId, string? expectedSubject, IReadOnlySet<string> groups, DateTime? tokenExpiry)
+    public Task<ClientRegistration?> RenewClientAsync(
+        Guid clientId, string? expectedSubject, IReadOnlySet<string> groups, DateTime? tokenExpiry) =>
+        // The connection index is left alone: only the groups and the expiry change, and what a
+        // Connect or a disconnect writes in between starts the read again. The TTL stays what it was,
+        // since renewing says nothing of whether the connection is up.
+        UpdateClientAsync(
+            clientId,
+            client => string.Equals(client.Subject, expectedSubject, StringComparison.Ordinal)
+                ? client with { Groups = groups.ToHashSet(), TokenExpiry = tokenExpiry }
+                : null,
+            keepTtl: true,
+            "its token was renewed");
+
+    /// <summary>
+    /// Reads the registration, applies <paramref name="transform"/> and writes the result back on
+    /// condition that the stored payload is still the one read, until it holds. A transform that
+    /// returns null leaves the registration as it is.
+    /// </summary>
+    /// <returns>What was written; null when there was no registration or nothing to write.</returns>
+    private async Task<ClientRegistration?> UpdateClientAsync(
+        Guid clientId, Func<ClientRegistration, ClientRegistration?> transform, bool keepTtl, string what)
     {
         var key = ClientKey(clientId);
 
@@ -344,20 +347,14 @@ public class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
             if (json.IsNullOrEmpty) return null;
 
             var client = JsonSerializer.Deserialize<ClientRegistration>(json.ToString()!);
-            if (client == null || !string.Equals(client.Subject, expectedSubject, StringComparison.Ordinal)) return null;
+            if (client == null || transform(client) is not { } updated) return null;
 
-            var renewed = client with { Groups = groups.ToHashSet(), TokenExpiry = tokenExpiry };
-
-            // Conditional on the payload read above, and the connection index is left alone: only
-            // the groups and the expiry change, and what a Connect or a disconnect wrote since
-            // makes the condition fail and the read start again. The TTL stays what it was, since
-            // renewing says nothing of whether the connection is up.
             var tx = _db.CreateTransaction();
             tx.AddCondition(Condition.StringEqual(key, json));
-            _ = tx.StringSetAsync(key, JsonSerializer.Serialize(renewed), expiry: null, keepTtl: true);
-            if (await tx.ExecuteAsync()) return renewed;
+            _ = tx.StringSetAsync(key, JsonSerializer.Serialize(updated), keepTtl ? null : TtlFor(updated), keepTtl);
+            if (await tx.ExecuteAsync()) return updated;
         }
 
-        throw new InvalidOperationException($"Registration {clientId} kept changing while its token was renewed.");
+        throw new InvalidOperationException($"Registration {clientId} kept changing while {what}.");
     }
 }
