@@ -50,7 +50,7 @@ Redis, by platform:
 
 - **`linux-amd64`**: it downloads a static `redis-server` into `tools/`.
 - **Elsewhere**: nothing installs Redis. It prints which route `ha-redis` will use at run time: a native `redis-server`
-  (`tools/`, `PATH` or `/opt/homebrew/bin`), else a container of `REDIS_IMAGE` (default `redis:7-alpine`).
+  (`tools/`, `PATH` or `/opt/homebrew/bin`), else a container of `REDIS_IMAGE` (default `docker.io/library/redis:7-alpine`).
 - **With neither a `redis-server` nor a Docker daemon**: `ha-redis` fails at start-up; it is not skipped.
 
 ### `run-benchmark.sh`

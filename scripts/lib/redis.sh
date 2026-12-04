@@ -15,7 +15,8 @@
 REDIS_PORT=${REDIS_PORT:-6379}
 REDIS_PID=""
 REDIS_CONTAINER=""
-REDIS_IMAGE=${REDIS_IMAGE:-redis:7-alpine}
+# Fully qualified: podman, standing in for docker, refuses a short name it cannot resolve to one registry.
+REDIS_IMAGE=${REDIS_IMAGE:-docker.io/library/redis:7-alpine}
 
 # Resolve a native redis-server, printing its path. Non-zero when there is none.
 find_redis_binary() {
