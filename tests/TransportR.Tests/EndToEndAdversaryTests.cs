@@ -532,8 +532,9 @@ public class EndToEndAdversaryTests
         var plaintext = RandomNumberGenerator.GetBytes(4096);
         var header = ChunkHeader.CreateBatch(transferId, 0, 1, plaintext.Length + EndToEndCipher.TagSize) with { Type = ChunkType.SealedBatch };
         var (sealedWhole, refused) = (0, 0);
+        var (delay, clock) = (new ReleaseDelay(), Stopwatch.StartNew());
 
-        for (var trial = 0; trial < 5_000; trial++)
+        for (var trial = 0; KeepRacing(trial, sealedWhole, refused, clock); trial++)
         {
             using var receiver = EndToEndCipher.ForReceiver(transferId, Guid.Empty, Guid.Empty, null);
             var sender = EndToEndCipher.ForSender(transferId, Guid.Empty, Guid.Empty, null);
@@ -545,26 +546,19 @@ public class EndToEndAdversaryTests
             Assert.True(sender.TryAcceptPong(pong));
 
             var sealedPayload = new byte[header.PayloadLength];
-            var sealedThisTrial = false;
-            using var go = new Barrier(2);
-            var sealing = new Thread(() =>
+            var sealedThisTrial = RaceTheRelease(delay, () =>
             {
-                go.SignalAndWait();
                 try
                 {
                     sender.Seal(header, plaintext, sealedPayload);
-                    sealedThisTrial = true;
+                    return true;
                 }
                 catch (InvalidOperationException)
                 {
                     // Disposed, or its keys already taken by the release: refused either way.
+                    return false;
                 }
-            });
-            sealing.Start();
-            go.SignalAndWait();
-            Thread.SpinWait(trial % 64);
-            sender.Dispose();
-            sealing.Join();
+            }, sender.Dispose);
 
             if (!sealedThisTrial)
             {
@@ -576,7 +570,7 @@ public class EndToEndAdversaryTests
             Assert.True(receiver.TryOpen(header, sealedPayload, new byte[plaintext.Length]), $"Trial {trial} sealed under another key.");
         }
 
-        Assert.True(sealedWhole > 0 && refused > 0, $"{sealedWhole} sealed, {refused} refused: the release never met the seal.");
+        Assert.True(sealedWhole > 0 && refused > 0, $"{sealedWhole} sealed, {refused} refused in {clock.Elapsed.TotalSeconds:F0} s: the delay never reached where the release meets the seal.");
     }
 
     [Fact]
@@ -587,31 +581,27 @@ public class EndToEndAdversaryTests
         transferId.TryWriteBytes(input);
         var forged = HMACSHA256.HashData(new byte[32], input); // BatchId 0, little-endian zeros
         var (accepted, trials) = (0, 0);
-        for (var trial = 0; trial < 5_000; trial++, trials++)
+        var (delay, clock) = (new ReleaseDelay(), Stopwatch.StartNew());
+        for (var trial = 0; trial < Trials && clock.Elapsed < Bound; trial++, trials++)
         {
             using var sender = EndToEndCipher.ForSender(transferId, Guid.Empty, Guid.Empty, null);
             var receiver = EndToEndCipher.ForReceiver(transferId, Guid.Empty, Guid.Empty, null);
             var ping = new byte[EndToEndCipher.PingPayloadSize];
             sender.WritePing(ping);
             Assert.True(receiver.TryAcceptPing(ping));
-            using var go = new Barrier(2);
-            var checking = new Thread(() =>
+            RaceTheRelease(delay, () =>
             {
-                go.SignalAndWait();
                 try
                 {
                     if (receiver.VerifyPeerReceipt(0, forged)) Interlocked.Increment(ref accepted);
+                    return true;
                 }
                 catch (ObjectDisposedException)
                 {
                     // Released before the check began: refused.
+                    return false;
                 }
-            });
-            checking.Start();
-            go.SignalAndWait();
-            Thread.SpinWait(trial % 64);
-            receiver.Dispose();
-            checking.Join();
+            }, receiver.Dispose);
         }
 
         Assert.True(accepted == 0, $"{accepted} of {trials} trials took the receipt.");
@@ -622,7 +612,8 @@ public class EndToEndAdversaryTests
     {
         var transferId = Guid.NewGuid();
         var (signedWhole, refused) = (0, 0);
-        for (var trial = 0; trial < 5_000; trial++)
+        var (delay, clock) = (new ReleaseDelay(), Stopwatch.StartNew());
+        for (var trial = 0; KeepRacing(trial, signedWhole, refused, clock); trial++)
         {
             var receiver = EndToEndCipher.ForReceiver(transferId, Guid.Empty, Guid.Empty, null);
             using var sender = EndToEndCipher.ForSender(transferId, Guid.Empty, Guid.Empty, null);
@@ -634,26 +625,19 @@ public class EndToEndAdversaryTests
             Assert.True(sender.TryAcceptPong(pong));
 
             var receipt = new byte[EndToEndCipher.ReceiptSize];
-            var signedThisTrial = false;
-            using var go = new Barrier(2);
-            var signing = new Thread(() =>
+            var signedThisTrial = RaceTheRelease(delay, () =>
             {
-                go.SignalAndWait();
                 try
                 {
                     receiver.WriteReceipt(0, receipt);
-                    signedThisTrial = true;
+                    return true;
                 }
                 catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException)
                 {
                     // Released before, or its keys already taken: refused either way.
+                    return false;
                 }
-            });
-            signing.Start();
-            go.SignalAndWait();
-            Thread.SpinWait(trial % 64);
-            receiver.Dispose();
-            signing.Join();
+            }, receiver.Dispose);
 
             if (!signedThisTrial)
             {
@@ -665,7 +649,52 @@ public class EndToEndAdversaryTests
             Assert.True(sender.VerifyPeerReceipt(0, receipt), $"Trial {trial} signed under another key.");
         }
 
-        Assert.True(signedWhole > 0 && refused > 0, $"{signedWhole} signed, {refused} refused: the release never met the signature.");
+        Assert.True(signedWhole > 0 && refused > 0, $"{signedWhole} signed, {refused} refused in {clock.Elapsed.TotalSeconds:F0} s: the delay never reached where the release meets the signature.");
+    }
+
+    private const int Trials = 4_096;
+
+    // Within Bound, the trials, then more until the release has met the work both ways: a run that saw one outcome only
+    // has not raced.
+    private static bool KeepRacing(int trial, int done, int refused, Stopwatch clock) =>
+        clock.Elapsed < Bound && (trial < Trials || done == 0 || refused == 0);
+
+    /// <summary>
+    /// Runs <paramref name="work"/> on a thread of its own and <paramref name="release"/> on this one after
+    /// <paramref name="delay"/>'s spins, then steers the delay by whether the work completed, which it returns.
+    /// </summary>
+    private static bool RaceTheRelease(ReleaseDelay delay, Func<bool> work, Action release)
+    {
+        var completed = false;
+        using var go = new Barrier(2);
+        var racing = new Thread(() =>
+        {
+            go.SignalAndWait();
+            completed = work();
+        });
+        racing.Start();
+        go.SignalAndWait();
+        Thread.SpinWait(delay.Spins);
+        release();
+        racing.Join();
+        delay.After(completed);
+        return completed;
+    }
+
+    /// <summary>
+    /// The spins the release waits, an eighth more after a trial the release won and an eighth less after one the work
+    /// completed, so that the trials gather where the two overlap. The work's head start, the waking of its thread
+    /// included, depends on the machine: a fixed range of spins meets it on some and never on others.
+    /// </summary>
+    private sealed class ReleaseDelay
+    {
+        // Long enough for a time slice to pass, so that a work sharing the release's core still gets to run.
+        private const int MaxSpins = 1 << 20;
+
+        public int Spins { get; private set; }
+
+        public void After(bool workCompleted) =>
+            Spins = workCompleted ? Math.Max(0, Spins - 1 - Spins / 8) : Math.Min(MaxSpins, Spins + 1 + Spins / 8);
     }
 
     // ---- In clear ----
