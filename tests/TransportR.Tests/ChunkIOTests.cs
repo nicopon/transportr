@@ -113,7 +113,7 @@ public class ChunkIOTests
         using var ms = new MemoryStream();
 
         // Act - Write
-        await ChunkIO.WriteBatchAsync(ms, transferId, batchId, count, payload);
+        await ChunkIO.WriteBatchAsync(ms, transferId, ChunkType.Batch, batchId, count, new ReadOnlySequence<byte>(payload));
         ms.Position = 0;
 
         // Act - Read
@@ -250,7 +250,7 @@ public class ChunkIOTests
         using var ms = new MemoryStream();
 
         // Act - Write all (batch, ack, complete sequence)
-        await ChunkIO.WriteBatchAsync(ms, transferId, 0, 3, payload1);
+        await ChunkIO.WriteBatchAsync(ms, transferId, ChunkType.Batch, 0, 3, new ReadOnlySequence<byte>(payload1));
         await ChunkIO.WriteControlAsync(ms, transferId, 0, ChunkType.BatchAck);
         await ChunkIO.WriteControlAsync(ms, transferId, 0, ChunkType.Complete);
         await ChunkIO.WriteControlAsync(ms, transferId, 0, ChunkType.CompleteAck);
@@ -375,7 +375,7 @@ public class ChunkIOTests
         using var ms = new MemoryStream();
 
         // Act
-        await ChunkIO.WriteBatchAsync(ms, transferId, ChunkType.StreamBatch, batchId: 4, count: payload.Length, payload);
+        await ChunkIO.WriteBatchAsync(ms, transferId, ChunkType.StreamBatch, batchId: 4, count: payload.Length, new ReadOnlySequence<byte>(payload));
         ms.Position = 0;
         var chunk = await WireChunks.ReadAsync(ms);
 
@@ -391,19 +391,6 @@ public class ChunkIOTests
         Assert.Equal(payload, owner.Memory.ToArray());
     }
 
-    [Fact]
-    public async Task WriteBatchAsync_WithoutAType_StillWritesABatch()
-    {
-        using var ms = new MemoryStream();
-
-        await ChunkIO.WriteBatchAsync(ms, Guid.NewGuid(), batchId: 0, count: 1, new byte[] { 1 });
-        ms.Position = 0;
-        var chunk = await WireChunks.ReadAsync(ms);
-        using var owner = chunk!.Value.Payload;
-
-        Assert.Equal(ChunkType.Batch, chunk.Value.Header.Type);
-    }
-
     [Theory]
     [InlineData((byte)ChunkType.BatchAck)]
     [InlineData((byte)ChunkType.Complete)]
@@ -415,7 +402,7 @@ public class ChunkIOTests
         using var ms = new MemoryStream();
 
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
-            () => ChunkIO.WriteBatchAsync(ms, Guid.NewGuid(), type, batchId: 0, count: 1, new byte[] { 1 }));
+            () => ChunkIO.WriteBatchAsync(ms, Guid.NewGuid(), type, batchId: 0, count: 1, new ReadOnlySequence<byte>(new byte[] { 1 })));
 
         Assert.Equal(0, ms.Length);
     }
@@ -431,7 +418,7 @@ public class ChunkIOTests
         Assert.False(segmented.IsSingleSegment);
 
         using var inOneBlock = new MemoryStream();
-        await ChunkIO.WriteBatchAsync(inOneBlock, transferId, ChunkType.StreamBatch, batchId: 7, count: payload.Length, payload);
+        await ChunkIO.WriteBatchAsync(inOneBlock, transferId, ChunkType.StreamBatch, batchId: 7, count: payload.Length, new ReadOnlySequence<byte>(payload));
         using var inSegments = new MemoryStream();
         await ChunkIO.WriteBatchAsync(inSegments, transferId, ChunkType.StreamBatch, batchId: 7, count: payload.Length, segmented);
 

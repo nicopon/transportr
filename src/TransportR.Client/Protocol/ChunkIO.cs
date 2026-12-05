@@ -8,48 +8,12 @@ namespace TransportR.Client.Protocol;
 internal static class ChunkIO
 {
     /// <summary>
-    /// Writes a batch chunk (header + payload) to the stream.
-    /// </summary>
-    public static async Task WriteBatchAsync(
-        Stream stream,
-        Guid transferId,
-        int batchId,
-        int count,
-        ReadOnlyMemory<byte> payload,
-        CancellationToken ct = default)
-    {
-        await WriteBatchAsync(stream, transferId, ChunkType.Batch, batchId, count, payload, ct).ConfigureAwait(false);
-    }
-
-    /// <summary>
     /// Writes a batch chunk of the given type (<see cref="ChunkType.Batch"/>,
-    /// <see cref="ChunkType.StreamBatch"/> or either sealed) to the stream.
+    /// <see cref="ChunkType.StreamBatch"/> or either sealed) to the stream: its header, then its payload.
     /// </summary>
     /// <remarks>
     /// The type tells the receiver how the payload is to be read. A receiver expecting the other one
     /// refuses the chunk and aborts the transfer, so the type is the sender's to get right.
-    /// </remarks>
-    public static async Task WriteBatchAsync(
-        Stream stream,
-        Guid transferId,
-        ChunkType type,
-        int batchId,
-        int count,
-        ReadOnlyMemory<byte> payload,
-        CancellationToken ct = default)
-    {
-        if (!IsBatch(type))
-            throw new ArgumentOutOfRangeException(nameof(type), type, "Not a batch chunk type.");
-
-        var header = ChunkHeader.CreateBatch(transferId, batchId, count, payload.Length) with { Type = type };
-        await WriteChunkAsync(stream, header, payload, ct).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// Writes a batch chunk of the given type whose payload is a sequence, the bytes on the wire being
-    /// those of the overload that takes the payload in one block.
-    /// </summary>
-    /// <remarks>
     /// The header and each segment go to <paramref name="stream"/> as writes of their own, with no
     /// buffer to join them: for a stream that buffers what it is given, as each write stream of the
     /// client does, and sends it on a flush or a full buffer, never per write.

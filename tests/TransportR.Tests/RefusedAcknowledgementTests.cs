@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.IO.Pipelines;
 using System.Net;
 using TransportR.Client;
@@ -69,7 +70,7 @@ public class RefusedAcknowledgementTests
 
             // What the test serializer writes after the count the session prefixes: its own count, and a byte.
             byte[] body = [.. BitConverter.GetBytes(1), 0];
-            await ChunkIO.WriteBatchAsync(wire, transferId, batchId: 0, count: 1, body);
+            await ChunkIO.WriteBatchAsync(wire, transferId, ChunkType.Batch, batchId: 0, count: 1, new ReadOnlySequence<byte>(body));
 
             // Released a moment after the refusal is answered, so that the refusal is read first.
             await _refused.Task;

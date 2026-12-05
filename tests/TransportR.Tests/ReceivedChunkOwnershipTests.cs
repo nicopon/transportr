@@ -38,7 +38,7 @@ public class ReceivedChunkOwnershipTests
     {
         byte[] payload = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
         using var stream = new MemoryStream();
-        await ChunkIO.WriteBatchAsync(stream, _transferId, ChunkType.StreamBatch, batchId: 3, count: payload.Length, payload);
+        await ChunkIO.WriteBatchAsync(stream, _transferId, ChunkType.StreamBatch, batchId: 3, count: payload.Length, new ReadOnlySequence<byte>(payload));
         stream.Position = 0;
 
         var read = await ChunkIO.ReadOwnedChunkAsync(stream, int.MaxValue, "a chunk carries", CancellationToken.None);

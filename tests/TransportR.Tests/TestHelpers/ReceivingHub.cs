@@ -1,3 +1,4 @@
+using System.Buffers;
 using TransportR.Client.Protocol;
 
 namespace TransportR.Tests.TestHelpers;
@@ -25,7 +26,7 @@ internal sealed class ReceivingHub(int batches) : HttpMessageHandler
         {
             // What the test serializer writes after the count the session prefixes: its own count, and a byte.
             byte[] body = [.. BitConverter.GetBytes(1), 0];
-            await ChunkIO.WriteBatchAsync(wire, transferId, batchId, count: 1, body, cancellationToken);
+            await ChunkIO.WriteBatchAsync(wire, transferId, ChunkType.Batch, batchId, count: 1, new ReadOnlySequence<byte>(body), cancellationToken);
         }
 
         return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StreamContent(new ThenSilence(wire.ToArray())) };
