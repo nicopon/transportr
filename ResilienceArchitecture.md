@@ -228,6 +228,16 @@ Recovery is the client's, by two paths:
     next failure: those whose affinity is the lost stream's `Cookie` header, or that have none. A transfer redirected
     to another instance is left alone.
 
+**The levels of the second path's log lines are a contract**, since a host filters on their category,
+`TransportR.Client.Internal.ControlChannel`, to show a loss and the return that answers it:
+
+-   `Warning`: the stream was lost, then each attempt to open it again that failed.
+-   `Information`: the stream is back. No other line of the category has this level, and none that recurs (one per
+    renewal, per request) may take it: it would bury this one.
+-   `Debug`: each token acquired.
+
+The category is the full name of the `ControlChannel` class, so renaming or moving the class breaks those filters.
+
 Without this policy the two stores would fail in opposite ways. An in-memory registration would live for ever; a Redis
 one would expire on a fixed timer, whether or not the client is still there.
 
