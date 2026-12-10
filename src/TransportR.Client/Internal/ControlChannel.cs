@@ -344,7 +344,7 @@ internal sealed class ControlChannel : IAsyncDisposable
         {
             try
             {
-                _logger.LogInformation("Acquiring token (Force={Force})...", forceRefresh);
+                _logger.LogDebug("Acquiring token (Force={Force})...", forceRefresh);
                 await AcquireTokenAsync();
             }
             catch (Exception ex)
@@ -367,7 +367,7 @@ internal sealed class ControlChannel : IAsyncDisposable
         var token = await _tokenProvider();
         _currentAccessToken = token;
         _tokenExpiry = JwtHelper.ExtractExpiry(token);
-        _logger.LogInformation("Token acquired, new expiry: {Expiry}", _tokenExpiry?.ToString("u") ?? "unknown");
+        _logger.LogDebug("Token acquired, new expiry: {Expiry}", _tokenExpiry?.ToString("u") ?? "unknown");
         return token;
     }
 
