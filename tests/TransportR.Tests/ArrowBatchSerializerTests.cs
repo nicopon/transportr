@@ -159,6 +159,90 @@ public class ArrowBatchSerializerTests
             () => WriteAsync(serializer, [Batch(0, 5), other]));
     }
 
+    /// <summary>One row of zeroes in a column of a fixed-width type.</summary>
+    private static ArrayData OneValue(FixedWidthType type) =>
+        new(type, 1, 0, 0, [ArrowBuffer.Empty, new ArrowBuffer(new byte[type.BitWidth / 8])]);
+
+    private static ArrayData OneListOf(ArrayData item) =>
+        new(new ListType(new Field("item", item.DataType, nullable: true)), 1, 0, 0,
+            [ArrowBuffer.Empty, new ArrowBuffer.Builder<int>().Append(0).Append(item.Length).Build()], [item]);
+
+    private static ArrayData OneStructOf(params (string Name, ArrayData Values)[] fields) =>
+        new(new StructType(fields.Select(f => new Field(f.Name, f.Values.DataType, nullable: true)).ToArray()), 1, 0, 0,
+            [ArrowBuffer.Empty], fields.Select(f => f.Values).ToArray());
+
+    private static RecordBatch OneColumn(ArrayData values) => new(
+        new Schema([new Field("c", values.DataType, nullable: true)], null), [ArrowArrayFactory.BuildArray(values)], values.Length);
+
+    /// <summary>
+    /// A stream declares its schema once, so the second batch would be read with the unit, the scale or
+    /// the width of the first: wrong values, and no error.
+    /// </summary>
+    [Theory]
+    [InlineData("timestamp unit")]
+    [InlineData("timestamp zone")]
+    [InlineData("duration unit")]
+    [InlineData("decimal scale")]
+    [InlineData("binary width")]
+    [InlineData("unit inside a list")]
+    [InlineData("order inside a struct")]
+    public async Task Two_Types_A_Parameter_Apart_In_One_Chunk_Are_Refused(string difference)
+    {
+        static ArrayData At(TimeUnit unit, string zone = "UTC") => OneValue(new TimestampType(unit, zone));
+        var (first, second) = difference switch
+        {
+            "timestamp unit" => (At(TimeUnit.Second), At(TimeUnit.Millisecond)),
+            "timestamp zone" => (At(TimeUnit.Second), At(TimeUnit.Second, "Europe/Paris")),
+            "duration unit" => (OneValue(DurationType.Second), OneValue(DurationType.Millisecond)),
+            "decimal scale" => (OneValue(new Decimal128Type(18, 2)), OneValue(new Decimal128Type(18, 4))),
+            "binary width" => (OneValue(new FixedSizeBinaryType(8)), OneValue(new FixedSizeBinaryType(16))),
+            "unit inside a list" => (OneListOf(At(TimeUnit.Second)), OneListOf(At(TimeUnit.Millisecond))),
+            "order inside a struct" => (
+                OneStructOf(("debit", OneValue(Int64Type.Default)), ("credit", OneValue(Int64Type.Default))),
+                OneStructOf(("credit", OneValue(Int64Type.Default)), ("debit", OneValue(Int64Type.Default)))),
+            _ => throw new ArgumentOutOfRangeException(nameof(difference)),
+        };
+
+        var refusal = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => WriteAsync(new ArrowBatchSerializer(), [OneColumn(first), OneColumn(second)]));
+
+        Assert.Contains("two different schemas", refusal.Message);
+    }
+
+    /// <summary>
+    /// The counterpart of the refusals: each batch builds its schema and its types anew, as a producer
+    /// that makes one batch at a time does, and writes metadata of its own.
+    /// </summary>
+    [Fact]
+    public async Task Batches_Of_One_Shape_Travel_Together_Whoever_Built_Their_Schema()
+    {
+        static RecordBatch Make(int id, string rows)
+        {
+            var columns = new[]
+            {
+                OneValue(new TimestampType(TimeUnit.Millisecond, "UTC")),
+                OneValue(new Decimal128Type(18, 4)),
+                OneValue(new FixedSizeBinaryType(16)),
+                OneListOf(OneStructOf(("at", OneValue(new Time64Type(TimeUnit.Nanosecond))), ("amount", OneValue(new Decimal256Type(40, 6))))),
+            };
+            var ids = new Int32Array.Builder().Append(id).Build();
+            return new RecordBatch(
+                new Schema(
+                    [
+                        new Field("id", new Int32Type(), nullable: false, [new("rows", rows)]),
+                        .. columns.Select((c, i) => new Field($"c{i}", c.DataType, nullable: true)),
+                    ],
+                    [new("rows", rows)]),
+                [ids, .. columns.Select(ArrowArrayFactory.BuildArray)],
+                1);
+        }
+
+        var serializer = new ArrowBatchSerializer();
+        var back = await ReadAsync(serializer, await WriteAsync(serializer, [Make(1, "0-1"), Make(2, "1-2")]));
+
+        Assert.Equal([1, 2], back!.Select(b => ((Int32Array)b.Column(0)).GetValue(0)!.Value));
+    }
+
     [Fact]
     public async Task An_Empty_Chunk_Reads_Back_As_Nothing()
     {
@@ -193,6 +277,23 @@ public class ArrowBatchSerializerTests
 
         await WriteAsync(serializer, [batch]);
 
+        Assert.Equal(pool.Allocated, pool.Released);
+    }
+
+    /// <summary>
+    /// The serializer owns the batches from the call on, whether or not it can write them.
+    /// </summary>
+    [Fact]
+    public async Task A_Refused_Chunk_Releases_Its_Batches()
+    {
+        var pool = new CountingAllocator();
+        RecordBatch Single(string column) => new(
+            new Schema([new Field(column, Int32Type.Default, nullable: false)], null), [new Int32Array.Builder().Append(1).Build(pool)], 1);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => WriteAsync(new ArrowBatchSerializer(pool), [Single("a"), Single("b")]));
+
+        Assert.True(pool.Allocated > 0, "the test allocated nothing, so it proves nothing");
         Assert.Equal(pool.Allocated, pool.Released);
     }
 

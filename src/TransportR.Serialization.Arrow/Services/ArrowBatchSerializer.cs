@@ -100,19 +100,11 @@ public sealed class ArrowBatchSerializer : IBatchSerializer<RecordBatch>
     {
         if (batches.Count == 0) return;
 
-        // The schema comes off the first batch. A chunk holding batches of differing schemas
-        // cannot be written as one IPC stream, and silently writing only the first would be a
-        // data loss no reader could detect.
-        var schema = batches[0].Schema;
-        for (var i = 1; i < batches.Count; i++)
-            if (!ReferenceEquals(batches[i].Schema, schema) && !SameFields(batches[i].Schema, schema))
-                throw new InvalidOperationException(
-                    "An Arrow chunk holds batches of two different schemas. One chunk is one IPC "
-                  + "stream, so they cannot travel together; send them as separate batches.");
-
         try
         {
-            using var writer = new ArrowStreamWriter(destination, schema, leaveOpen: true, _options);
+            RequireOneSchema(batches);
+
+            using var writer = new ArrowStreamWriter(destination, batches[0].Schema, leaveOpen: true, _options);
             foreach (var recordBatch in batches)
                 await writer.WriteRecordBatchAsync(recordBatch).ConfigureAwait(false);
 
@@ -122,8 +114,8 @@ public sealed class ArrowBatchSerializer : IBatchSerializer<RecordBatch>
         }
         finally
         {
-            // In the finally, so a write that throws still releases the off-heap memory. Nothing
-            // downstream holds these: the bytes are what gets kept for a resend.
+            // In the finally, so a chunk refused or a write that throws still releases the off-heap
+            // memory. Nothing downstream holds these: the bytes are what gets kept for a resend.
             foreach (var recordBatch in batches) recordBatch.Dispose();
         }
     }
@@ -167,22 +159,40 @@ public sealed class ArrowBatchSerializer : IBatchSerializer<RecordBatch>
     }
 
     /// <summary>
-    /// Field-by-field comparison, because two batches of the same shape carry two Schema
-    /// instances — reference equality alone would refuse every legitimate multi-batch chunk.
+    /// Refuses a chunk whose batches do not share one schema. The stream declares the first batch's
+    /// and a reader decodes every other by it: one that differs by a unit or a scale would give wrong
+    /// values, and no error.
     /// </summary>
-    private static bool SameFields(Schema left, Schema right)
+    private static void RequireOneSchema(List<RecordBatch> batches)
     {
-        if (left.FieldsList.Count != right.FieldsList.Count) return false;
-
-        for (var i = 0; i < left.FieldsList.Count; i++)
+        byte[]? declared = null;
+        for (var i = 1; i < batches.Count; i++)
         {
-            var a = left.FieldsList[i];
-            var b = right.FieldsList[i];
-            if (!string.Equals(a.Name, b.Name, StringComparison.Ordinal)) return false;
-            if (a.DataType.TypeId != b.DataType.TypeId) return false;
-            if (a.IsNullable != b.IsNullable) return false;
-        }
+            // The batches of one source usually share the instance.
+            if (ReferenceEquals(batches[i].Schema, batches[i - 1].Schema)) continue;
 
-        return true;
+            declared ??= Declaration(batches[0].Schema);
+            if (!Declaration(batches[i].Schema).AsSpan().SequenceEqual(declared))
+                throw new InvalidOperationException(
+                    "An Arrow chunk holds batches of two different schemas. One chunk is one IPC stream, so they "
+                  + "cannot travel together; a batch size of 1 gives each record batch its own chunk.");
+        }
+    }
+
+    /// <summary>
+    /// What a stream opened for this schema declares: every type with its parameters, at every depth.
+    /// Compared as bytes because Apache.Arrow exposes no equality of types.
+    /// </summary>
+    /// <remarks>
+    /// The metadata of the schema and of its columns is left out: it changes no value, and a producer
+    /// may write its own on every batch.
+    /// </remarks>
+    private static byte[] Declaration(Schema schema)
+    {
+        var columns = schema.FieldsList.Select(field => new Field(field.Name, field.DataType, field.IsNullable));
+        using var declaration = new MemoryStream();
+        using var writer = new ArrowStreamWriter(declaration, new Schema(columns, metadata: null), leaveOpen: true);
+        writer.WriteStart();
+        return declaration.ToArray();
     }
 }
