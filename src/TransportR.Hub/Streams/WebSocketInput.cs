@@ -77,8 +77,8 @@ internal sealed class WebSocketInput : Stream
     public async Task<bool> AnswerProbeAsync(CancellationToken requestAborted)
     {
         ThrowIfDisposed();
-        using var bound = CancellationTokenSource.CreateLinkedTokenSource(requestAborted);
-        bound.CancelAfter(ProbeBound);
+        using var timeout = new CancellationTokenSource(ProbeBound, _time);
+        using var bound = CancellationTokenSource.CreateLinkedTokenSource(requestAborted, timeout.Token);
         try
         {
             var buffer = Volatile.Read(ref _buffer) ?? throw new ObjectDisposedException(nameof(WebSocketInput));

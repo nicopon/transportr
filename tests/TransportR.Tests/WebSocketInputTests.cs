@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.WebSockets;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 using TransportR.Hub.Streams;
 using TransportR.Protocol;
 using TransportR.Tests.Infrastructure;
@@ -12,8 +13,8 @@ public class WebSocketInputTests
     private static readonly TimeSpan TestBound = TimeSpan.FromSeconds(10);
     private static readonly WebSocketCloseStatus EndOfStream = (WebSocketCloseStatus)DataPlane.EndOfStreamCloseStatus;
 
-    private static WebSocketInput InputOn(WebSocketPair pair, TimeSpan? heartbeat = null) =>
-        new(pair.Server, "transfer:Data", heartbeat, TimeProvider.System, NullLogger.Instance);
+    private static WebSocketInput InputOn(WebSocketPair pair, TimeSpan? heartbeat = null, TimeProvider? time = null) =>
+        new(pair.Server, "transfer:Data", heartbeat, time ?? TimeProvider.System, NullLogger.Instance);
 
     private static Task SendAsync(WebSocket socket, params byte[] bytes) =>
         socket.SendAsync(bytes, WebSocketMessageType.Binary, endOfMessage: true, CancellationToken.None);
@@ -235,6 +236,20 @@ public class WebSocketInputTests
         await SendAsync(pair.Client, 1);
 
         Assert.False(await input.AnswerProbeAsync(CancellationToken.None).WaitAsync(TestBound));
+    }
+
+    [Fact]
+    public async Task AProbeThatDoesNotCome_IsGivenUpOnTheHubsClock()
+    {
+        var clock = new FakeTimeProvider();
+        await using var pair = await WebSocketPair.OpenAsync();
+        using var input = InputOn(pair, time: clock);
+
+        var answering = input.AnswerProbeAsync(CancellationToken.None);
+        clock.Advance(TimeSpan.FromSeconds(10));
+
+        // Half of the bound: the system's clock would not have reached it.
+        Assert.False(await answering.WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
     [Fact]
