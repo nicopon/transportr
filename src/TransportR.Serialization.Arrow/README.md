@@ -29,8 +29,8 @@ once at the start would decode into nothing after the first cut. Repeating the s
 of that independence, and it is small next to a batch.
 
 The batches of one chunk must therefore share one schema, down to the parameters of its types (a timestamp's unit, a
-decimal's scale). A chunk that mixes two is refused, and the transfer fails: `WithBatchSize(1)` gives each record batch
-its own chunk.
+decimal's scale), and the same dictionaries. A chunk that mixes two is refused, and the transfer fails:
+`WithBatchSize(1)` gives each record batch its own chunk.
 
 **This serializer takes ownership of each `RecordBatch` you send, and disposes it once written.** A resend replays the
 serialized bytes, never the batch. Batches you receive are yours, allocated through the `MemoryAllocator` you

@@ -209,6 +209,51 @@ public class ArrowBatchSerializerTests
         Assert.Contains("two different schemas", refusal.Message);
     }
 
+    private static ArrayData Labels(params string[] values)
+    {
+        var dictionary = new StringArray.Builder().AppendRange(values).Build();
+        var indices = new Int32Array.Builder().AppendRange(Enumerable.Range(0, values.Length)).Build();
+        return new DictionaryArray(new DictionaryType(new Int32Type(), new StringType(), ordered: false), indices, dictionary).Data;
+    }
+
+    private static string[] LabelsOf(ArrayData column)
+    {
+        var read = new DictionaryArray(column);
+        return Enumerable.Range(0, read.Length)
+            .Select(i => ((StringArray)read.Dictionary).GetString(((Int32Array)read.Indices).GetValue(i)!.Value))
+            .ToArray();
+    }
+
+    /// <summary>
+    /// A stream carries the dictionaries of its first batch only, so the second batch's labels would be
+    /// looked up in them: other labels, and no error.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Two_Dictionaries_In_One_Chunk_Are_Refused(bool nested)
+    {
+        RecordBatch Make(params string[] values) =>
+            OneColumn(nested ? OneStructOf(("label", Labels(values).Slice(0, 1))) : Labels(values));
+
+        var refusal = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => WriteAsync(new ArrowBatchSerializer(), [Make("red", "green"), Make("blue", "black")]));
+
+        Assert.Contains("dictionaries", refusal.Message);
+    }
+
+    [Fact]
+    public async Task Batches_With_Equal_Dictionaries_Travel_Together()
+    {
+        var serializer = new ArrowBatchSerializer();
+        var shared = Labels("red", "green");
+
+        var back = await ReadAsync(serializer, await WriteAsync(serializer,
+            [OneColumn(Labels("red", "green")), OneColumn(Labels("red", "green")), OneColumn(shared.Slice(1, 1))]));
+
+        Assert.Equal([["red", "green"], ["red", "green"], ["green"]], back!.Select(b => LabelsOf(b.Column(0).Data)));
+    }
+
     /// <summary>
     /// The counterpart of the refusals: each batch builds its schema and its types anew, as a producer
     /// that makes one batch at a time does, and writes metadata of its own.

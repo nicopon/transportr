@@ -103,6 +103,7 @@ public sealed class ArrowBatchSerializer : IBatchSerializer<RecordBatch>
         try
         {
             RequireOneSchema(batches);
+            RequireOneSetOfDictionaries(batches);
 
             using var writer = new ArrowStreamWriter(destination, batches[0].Schema, leaveOpen: true, _options);
             foreach (var recordBatch in batches)
@@ -194,5 +195,48 @@ public sealed class ArrowBatchSerializer : IBatchSerializer<RecordBatch>
         using var writer = new ArrowStreamWriter(declaration, new Schema(columns, metadata: null), leaveOpen: true);
         writer.WriteStart();
         return declaration.ToArray();
+    }
+
+    /// <summary>
+    /// Refuses a chunk whose batches do not share their dictionaries. The writer puts the first batch's
+    /// in the stream and no other, so a reader would look every other batch's values up in them: wrong
+    /// values, and no error.
+    /// </summary>
+    /// <remarks>Called once the schemas are known to agree: the columns then have the same shape.</remarks>
+    private static void RequireOneSetOfDictionaries(List<RecordBatch> batches)
+    {
+        for (var i = 1; i < batches.Count; i++)
+            for (var column = 0; column < batches[i].ColumnCount; column++)
+                if (!SameDictionaries(batches[0].Column(column).Data, batches[i].Column(column).Data))
+                    throw new InvalidOperationException(
+                        "An Arrow chunk holds batches with different dictionaries. One chunk is one IPC stream, which carries "
+                      + "those of its first batch only; a batch size of 1 gives each record batch its own chunk.");
+    }
+
+    private static bool SameDictionaries(ArrayData left, ArrayData right) =>
+        SameValues(left.Dictionary, right.Dictionary) && Pairwise(left.Children, right.Children, SameDictionaries);
+
+    /// <summary>
+    /// Whether two arrays hold the same bytes. Two that spell the same values otherwise, one being a
+    /// slice for instance, are told apart: the chunk is then refused, where the reverse would be a
+    /// silent loss.
+    /// </summary>
+    private static bool SameValues(ArrayData? left, ArrayData? right)
+    {
+        if (ReferenceEquals(left, right)) return true;
+        if (left is null || right is null) return false;
+
+        return left.Length == right.Length
+            && left.Offset == right.Offset
+            && Pairwise(left.Buffers, right.Buffers, (a, b) => a.Span.SequenceEqual(b.Span))
+            && Pairwise(left.Children, right.Children, SameValues)
+            && SameValues(left.Dictionary, right.Dictionary);
+    }
+
+    private static bool Pairwise<TPart>(TPart[]? left, TPart[]? right, Func<TPart, TPart, bool> same)
+    {
+        left ??= [];
+        right ??= [];
+        return left.Length == right.Length && left.Zip(right).All(pair => same(pair.First, pair.Second));
     }
 }
