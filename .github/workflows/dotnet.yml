@@ -33,10 +33,7 @@ jobs:
         dotnet-version: 10.0.x
     - name: Restore dependencies
       run: dotnet restore
-    - name: Build
-      run: dotnet build --no-restore --configuration Release
-    - name: Test
-      run: dotnet test --no-build --configuration Release --verbosity normal
+    # Ahead of the build: an assembly carries the version it was compiled with, which packing cannot change.
     - name: Extract tag version
       id: version
       run: |
@@ -46,6 +43,10 @@ jobs:
         else
           echo "tag_arg=" >> $GITHUB_OUTPUT
         fi
+    - name: Build
+      run: dotnet build --no-restore --configuration Release ${{ steps.version.outputs.tag_arg }}
+    - name: Test
+      run: dotnet test --no-build --configuration Release --verbosity normal
     - name: Pack NuGet packages
       run: dotnet pack TransportR.sln --configuration Release --no-build --output ./artifacts ${{ steps.version.outputs.tag_arg }}
     - name: Upload NuGet packages
