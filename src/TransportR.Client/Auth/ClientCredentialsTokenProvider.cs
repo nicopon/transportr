@@ -17,8 +17,7 @@ internal class ClientCredentialsTokenProvider : IDisposable
     private readonly TimeProvider _time;
     private readonly SemaphoreSlim _tokenLock = new(1, 1);
 
-    private string? _cachedToken;
-    private DateTime? _tokenExpiry;
+    private volatile HeldToken? _cached;
     private bool _disposed;
 
     /// <summary>
@@ -56,40 +55,32 @@ internal class ClientCredentialsTokenProvider : IDisposable
     /// </summary>
     public async Task<string> GetTokenAsync(CancellationToken cancellationToken = default)
     {
-        // Fast path: return cached token if still valid
-        if (_cachedToken != null && _tokenExpiry.HasValue &&
-            _time.GetUtcNow().UtcDateTime < _tokenExpiry.Value - _options.RefreshThreshold)
-        {
-            return _cachedToken;
-        }
+        if (TryReuse() is { } cached) return cached;
 
-        // Slow path: acquire lock and refresh token
         await _tokenLock.WaitAsync(cancellationToken);
         try
         {
-            // Double-check after acquiring lock
-            if (_cachedToken != null && _tokenExpiry.HasValue &&
-                _time.GetUtcNow().UtcDateTime < _tokenExpiry.Value - _options.RefreshThreshold)
-            {
-                return _cachedToken;
-            }
+            // Another caller may have refreshed it while this one waited.
+            if (TryReuse() is { } refreshed) return refreshed;
 
             _logger?.LogInformation("Acquiring token from {TokenEndpoint}...", _options.TokenEndpoint);
 
-            var token = await AcquireTokenAsync(cancellationToken);
-            _cachedToken = token;
-            _tokenExpiry = JwtHelper.ExtractExpiry(token);
+            var token = new HeldToken(await AcquireTokenAsync(cancellationToken), _options.RefreshThreshold, _time);
+            _cached = token;
 
-            _logger?.LogInformation("Token acquired, expires at {Expiry}",
-                _tokenExpiry?.ToString("u") ?? "unknown");
+            _logger?.LogInformation("Token acquired, expires at {Expiry}", token.Expiry?.ToString("u") ?? "unknown");
 
-            return token;
+            return token.Value;
         }
         finally
         {
             _tokenLock.Release();
         }
     }
+
+    /// <summary>The cached token, unless it is due or tells nothing of its expiry.</summary>
+    private string? TryReuse() =>
+        _cached is { } held && _time.GetUtcNow().UtcDateTime < held.RenewalDue ? held.Value : null;
 
     /// <summary>
     /// Gets the token provider delegate for use with TransportRClient.

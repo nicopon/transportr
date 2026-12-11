@@ -40,7 +40,7 @@ class on the hub. *Jittered*: each delay is drawn between half and all of its va
 | client | `ClientOptions.StreamBufferSize` | 512 KB | **fixed** | Not a delay: the buffer in front of a Data stream's write, which is also the largest segment or WebSocket message it sends. A Control stream's is 16 KB (`HttpStreamManager.ControlStreamBufferSize`) |
 | client | `ClientOptions.BatchFlushIntervalMs` | 1000 ms | `WithBatchTimeout` | A partial batch's wait before it is flushed; checked every half interval, a millisecond at the least (`Accumulator<TBatch>.FlushIntervalLoop`) |
 | client | `ClientOptions.TokenRefreshThreshold` | 5 min | `WithTokenRefreshThreshold` | How long before its expiry a token is renewed, and no more than half of what is left of it |
-| client | `ClientCredentialsOptions.RefreshThreshold` | 5 min | **fixed** | How long before its expiry `WithClientCredentials` stops reusing its cached token |
+| client | `ClientCredentialsOptions.RefreshThreshold` | 5 min | **fixed** | How long before its expiry `WithClientCredentials` stops reusing its cached token, and no more than half of what was left of it |
 | client | `TokenRenewer.RequestTimeout` | 10 s | **fixed** | One `PUT /api/client/{id}/token` |
 | client | `TokenRenewer.FirstRetry`, `TokenRenewer.MaxRetry` | 1 s → 30 s | **fixed** | Delay after a failed renewal: doubling, jittered, until the expiry |
 | client | `ControlChannel.StreamSilenceLimit` | 30 s | **fixed** | A stream that carried nothing, keepalives included, for this long is abandoned and opened again. An opening the hub has not answered with the registration by then fails |

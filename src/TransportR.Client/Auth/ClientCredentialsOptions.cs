@@ -26,7 +26,8 @@ internal class ClientCredentialsOptions
     public string? Scope { get; set; }
 
     /// <summary>
-    /// Time before token expiry to trigger a refresh. Default is 5 minutes.
+    /// How long before its expiry the cached token is no longer reused. Default: 5 minutes, and never
+    /// more than half of what was left of the token when it was obtained.
     /// </summary>
     public TimeSpan RefreshThreshold { get; set; } = TimeSpan.FromMinutes(5);
 

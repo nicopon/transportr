@@ -121,6 +121,10 @@ internal sealed class TokenRenewer : IAsyncDisposable
     internal static TimeSpan Advance(TimeSpan threshold, TimeSpan remaining) =>
         remaining <= TimeSpan.Zero ? TimeSpan.Zero : TimeSpan.FromTicks(Math.Min(threshold.Ticks, remaining.Ticks / 2));
 
+    /// <summary>When a token obtained at <paramref name="now"/> is to be renewed.</summary>
+    internal static DateTime DueAt(DateTime expiry, DateTime now, TimeSpan threshold) =>
+        expiry - Advance(threshold, expiry - now);
+
     private async Task RunAsync(CancellationToken ct)
     {
         DateTime? due = _time.GetUtcNow().UtcDateTime;
@@ -339,8 +343,7 @@ internal sealed class TokenRenewer : IAsyncDisposable
             return null;
         }
 
-        var advance = Advance(_threshold, at - _time.GetUtcNow().UtcDateTime);
-        return at - advance;
+        return DueAt(at, _time.GetUtcNow().UtcDateTime, _threshold);
     }
 
     private DateTime? RetryAt(int failures)

@@ -57,9 +57,7 @@ internal sealed class ControlChannel : IAsyncDisposable
     private readonly TimeProvider _time;
     private readonly CookieContainer _cookies = new();
 
-    // Auth state
-    private string? _currentAccessToken;
-    private DateTime? _tokenExpiry;
+    private volatile HeldToken? _token;
 
     private readonly CancellationTokenSource _lifetime = new();
     private readonly object _lock = new();
@@ -90,13 +88,8 @@ internal sealed class ControlChannel : IAsyncDisposable
         _options = options;
         _logger = logger;
         _time = options.TimeProvider;
-        _currentAccessToken = initialAccessToken;
         _tokenProvider = tokenProvider;
-
-        if (!string.IsNullOrEmpty(initialAccessToken))
-        {
-            _tokenExpiry = JwtHelper.ExtractExpiry(initialAccessToken);
-        }
+        if (initialAccessToken != null) _token = new HeldToken(initialAccessToken, options.TokenRefreshThreshold, _time);
     }
 
     public Guid ClientId { get; }
@@ -127,7 +120,7 @@ internal sealed class ControlChannel : IAsyncDisposable
     public Func<Task<string>>? TokenProvider => _tokenProvider;
 
     /// <summary>The expiry the current token declares, when this client can read it.</summary>
-    public DateTime? TokenExpiry => _tokenExpiry;
+    public DateTime? TokenExpiry => _token?.Expiry;
 
     /// <summary>
     /// The client's own cookies as a <c>Cookie</c> header, or null when it has none: what reaches the
@@ -337,10 +330,10 @@ internal sealed class ControlChannel : IAsyncDisposable
 
     public async Task<string?> GetAccessTokenAsync(bool forceRefresh = false)
     {
-        if (_tokenProvider == null) return _currentAccessToken;
+        var held = _token;
+        if (_tokenProvider == null) return held?.Value;
 
-        if (forceRefresh || _currentAccessToken == null ||
-            (_tokenExpiry.HasValue && _time.GetUtcNow().UtcDateTime > _tokenExpiry.Value - _options.TokenRefreshThreshold))
+        if (forceRefresh || held?.Value == null || _time.GetUtcNow().UtcDateTime > held.RenewalDue)
         {
             try
             {
@@ -352,7 +345,7 @@ internal sealed class ControlChannel : IAsyncDisposable
                 _logger.LogWarning(ex, "Failed to acquire token, using existing token");
             }
         }
-        return _currentAccessToken;
+        return _token?.Value;
     }
 
     /// <summary>
@@ -365,9 +358,11 @@ internal sealed class ControlChannel : IAsyncDisposable
         if (_tokenProvider == null) throw new InvalidOperationException("No token provider is configured.");
 
         var token = await _tokenProvider();
-        _currentAccessToken = token;
-        _tokenExpiry = JwtHelper.ExtractExpiry(token);
-        _logger.LogDebug("Token acquired, new expiry: {Expiry}", _tokenExpiry?.ToString("u") ?? "unknown");
+
+        // Handed back by a provider that caches longer, the same token stays due: the next request asks again.
+        if (_token?.Value != token) _token = new HeldToken(token, _options.TokenRefreshThreshold, _time);
+
+        _logger.LogDebug("Token acquired, new expiry: {Expiry}", TokenExpiry?.ToString("u") ?? "unknown");
         return token;
     }
 

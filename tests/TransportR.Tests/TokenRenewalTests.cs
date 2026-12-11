@@ -134,8 +134,9 @@ public class TokenRenewalTests
         var tokens = new TokenSource("flaky-principal", TimeSpan.FromSeconds(12));
         var calls = 0;
 
-        // The two asks that follow the connection's own (the first push, then the renewal) fail.
-        Task<string> Provider() => Interlocked.Increment(ref calls) is 3 or 4
+        // The connection asks once, and the first push presents what it got: the two asks that follow
+        // are the renewal's.
+        Task<string> Provider() => Interlocked.Increment(ref calls) is 2 or 3
             ? throw new InvalidOperationException("The identity provider is down.")
             : tokens.GetAsync();
 
@@ -146,7 +147,7 @@ public class TokenRenewalTests
         var renewed = await EventuallyAsync(ExpiryOf(host, client.ClientId), e => e > first.AddSeconds(1), RetriedRenewalWindow);
 
         Assert.True(renewed > first.AddSeconds(1), $"Never renewed ({calls} calls); the hub still holds {renewed:O}.");
-        Assert.True(calls >= 5, $"The provider was asked {calls} times.");
+        Assert.True(calls >= 4, $"The provider was asked {calls} times.");
     }
 
     [Fact]
@@ -159,12 +160,12 @@ public class TokenRenewalTests
         string? cached = null;
         var calls = 0;
 
-        // The opening asks once and the renewer's first attempt once: the fifth call is the third time
-        // the renewer asks for a new token.
+        // The connection asks once, and the first push presents what it got: the fourth call is the third
+        // time the renewer asks for a new token.
         async Task<string> Provider()
         {
             var n = Interlocked.Increment(ref calls);
-            if (cached == null || n >= 5) cached = await tokens.GetAsync();
+            if (cached == null || n >= 4) cached = await tokens.GetAsync();
             return cached;
         }
 
@@ -175,7 +176,7 @@ public class TokenRenewalTests
         var renewed = await EventuallyAsync(ExpiryOf(host, client.ClientId), e => e > first.AddSeconds(1), RetriedRenewalWindow);
 
         Assert.True(renewed > first.AddSeconds(1), $"Never renewed ({calls} calls); the hub still holds {renewed:O}.");
-        Assert.True(calls >= 5);
+        Assert.True(calls >= 4, $"The provider was asked {calls} times.");
     }
 
     [Fact]
