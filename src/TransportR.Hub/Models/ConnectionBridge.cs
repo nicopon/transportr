@@ -47,6 +47,20 @@ internal class ConnectionBridge
         get { lock (_lock) return _receiverCts.Token; }
     }
 
+    /// <summary>
+    /// The token of the generation <paramref name="connectionId"/> registered as the receiver, already
+    /// cancelled when that receiver is no longer the current one. A receiver reads it once its wait is
+    /// over, and by then its sender may have left, or another receiver taken its place:
+    /// <see cref="ReceiverToken"/> is then the next generation's, which nothing of this one cancels.
+    /// </summary>
+    public CancellationToken ReceiverTokenOf(Guid connectionId)
+    {
+        lock (_lock)
+        {
+            return _currentReceiverId == connectionId ? _receiverCts.Token : new CancellationToken(canceled: true);
+        }
+    }
+
     public Task CompletionTask => _completionTcs.Task;
 
     public ConnectionBridge(string transferId, ConnectionType type, ILogger logger, TimeProvider? timeProvider = null)

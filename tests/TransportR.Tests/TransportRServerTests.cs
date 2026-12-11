@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Threading.Channels;
 using Microsoft.AspNetCore.Http;
@@ -412,6 +413,48 @@ public class TransportRServerTests
     }
 
     [Fact]
+    public async Task ASourceLostAsItArrived_CutsTheReceiverItReached()
+    {
+        // The source ends the receiver's wait and goes before the receiver's handler has resumed. What the
+        // handler then follows has to be the generation it registered: the next one is cut by nobody, and
+        // the client would keep a stream the hub no longer knows.
+        var hub = new Harness();
+        var bridge = hub.BridgeFor(ConnectionType.Data);
+
+        var resumption = new HeldResumption();
+        var receive = resumption.Start(() => hub.Server.HandleReceiveAsync(TransferId, ConnectionType.Data, new MemoryStream()));
+        Assert.Equal(BridgeState.WaitingForSender, bridge.State);
+
+        var sourceId = Guid.NewGuid();
+        _ = bridge.RegisterSenderAsync(new MemoryStream(), sourceId);
+        bridge.OnDisconnected(sourceId);
+
+        await UntilAsync(() => resumption.IsHeld);
+        resumption.Release();
+        await EndsAsync(receive);
+
+        Assert.Equal(BridgeState.Idle, bridge.State);
+    }
+
+    [Theory]
+    [InlineData(ConnectionType.Data)]
+    [InlineData(ConnectionType.Control)]
+    public async Task AReceiverReplacedWhileItWaited_EndsOnceASourceArrives(ConnectionType type)
+    {
+        var hub = new Harness();
+        var bridge = hub.BridgeFor(type);
+
+        var replaced = hub.Server.HandleReceiveAsync(TransferId, type, new MemoryStream());
+        var current = hub.Server.HandleReceiveAsync(TransferId, type, new MemoryStream());
+        _ = bridge.RegisterSenderAsync(Stream.Null, Guid.NewGuid());
+
+        await EndsAsync(replaced);
+
+        Assert.Equal(BridgeState.Active, bridge.State);
+        Assert.False(current.IsCompleted);
+    }
+
+    [Fact]
     public async Task SourceParkedOnItsInput_IsCutWhenItsDestinationIsLost()
     {
         var hub = new Harness();
@@ -722,6 +765,29 @@ public class TransportRServerTests
         // connection up, which is the thing being ruled out.
         var failure = await Assert.ThrowsAnyAsync<Exception>(() => task);
         Assert.False(failure is OperationCanceledException, "A cancellation reaches the client as a normal end of stream.");
+    }
+
+    /// <summary>Holds a handler where it resumes from the bridge's wait, until the test lets it go.</summary>
+    private sealed class HeldResumption : SynchronizationContext
+    {
+        private readonly ConcurrentQueue<(SendOrPostCallback Resume, object? State)> _held = new();
+
+        public bool IsHeld => !_held.IsEmpty;
+
+        public override void Post(SendOrPostCallback d, object? state) => _held.Enqueue((d, state));
+
+        public Task Start(Func<Task> handler)
+        {
+            var previous = Current;
+            SetSynchronizationContext(this);
+            try { return handler(); }
+            finally { SetSynchronizationContext(previous); }
+        }
+
+        public void Release()
+        {
+            while (_held.TryDequeue(out var held)) held.Resume(held.State);
+        }
     }
 
     private sealed class IgnoredProgress : IHubProgressMonitor

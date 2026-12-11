@@ -234,7 +234,7 @@ internal class TransportRServer : ITransportRServer
             {
                 throw new OperationCanceledException($"Transfer {transferId} was cancelled during connection");
             }
-            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, bridge.ReceiverToken);
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, bridge.ReceiverTokenOf(connectionId));
 
             // Wait for completion signal (from Sender finishing) or cancellation
             var completed = await Task.WhenAny(bridge.CompletionTask, Task.Delay(-1, linkedCts.Token))
