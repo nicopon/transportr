@@ -8,11 +8,13 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 using TransportR.Client;
 using TransportR.Client.Configuration;
 using TransportR.Client.Internal;
 using TransportR.Hub;
 using TransportR.Hub.Interfaces;
+using TransportR.Hub.Services;
 using TransportR.Protocol;
 using TransportR.Serialization.Json;
 using TransportR.Serialization.MessagePack; // Extension
@@ -216,6 +218,87 @@ public class TransferIntegrationTests
 
         var ended = await Assert.ThrowsAsync<HubRequestFailedException>(() => init.WaitAsync(TimeSpan.FromSeconds(10)));
         Assert.Equal(HubRequestFailureCategory.EndedDuringHandshake, ended.Category);
+    }
+
+    /// <summary>
+    /// A short transfer can be over, and gone from the hub, before the answer of its sender: its host is
+    /// told that it was opened, whatever becomes of that answer.
+    /// </summary>
+    [Theory]
+    [InlineData("answers")]
+    [InlineData("loses its stream")]
+    [InlineData("runs out of time")]
+    public async Task HostInitiatedTransfer_OverBeforeItsSenderAnswers_IsReturned(string sendersAnswer)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        using var host = TestHubServerFactory.CreateHost(services => services.AddSingleton<TimeProvider>(clock));
+        var handler = host.GetTestServer().CreateHandler();
+        await using var sender = CreateClient(handler, "http://localhost");
+        await using var receiver = CreateClient(handler, "http://localhost");
+        var transfers = host.Services.GetRequiredService<ITransferManager>();
+
+        var expected = Enumerable.Range(0, 20).Select(i => $"item-{i}").ToList();
+        var retired = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var answer = new ManualResetEventSlim();
+        sender.OnSendRequested(send =>
+        {
+            var sending = Task.Run(async () =>
+            {
+                await using (send)
+                {
+                    await send.SendAsync(expected);
+                    await send.CompleteAsync();
+                }
+            });
+            // The client answers the hub once the handler returns: blocking before the return is what
+            // holds the answer.
+            retired.TrySetResult(SpinWait.SpinUntil(() => transfers.GetTransfer(send.TransferId) == null, TimeSpan.FromSeconds(10)));
+            answer.Wait(TimeSpan.FromSeconds(10));
+            return sending;
+        });
+        var received = new TaskCompletionSource<(string TransferId, List<string> Items)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        receiver.OnTransferStarted(async receive =>
+        {
+            await using (receive)
+            {
+                var items = new List<string>();
+                await foreach (var item in receive.ReceiveAsync()) items.Add(item);
+                received.TrySetResult((receive.TransferId, items));
+            }
+        });
+        await sender.ConnectAsync();
+        await receiver.ConnectAsync();
+
+        var init = host.Services.GetRequiredService<ITransferInitiator>()
+            .InitTransferAsync(sender.ClientId, receiver.ClientId, handshakeTimeout: TimeSpan.FromSeconds(20));
+        try
+        {
+            Assert.True(await retired.Task.WaitAsync(TimeSpan.FromSeconds(15)), "the transfer never left the hub, so the test proves nothing");
+
+            switch (sendersAnswer)
+            {
+                case "answers":
+                    answer.Set();
+                    break;
+                case "loses its stream":
+                    var registration = await host.Services.GetRequiredService<IStateStore>().GetClientAsync(sender.ClientId);
+                    Assert.True(host.Services.GetRequiredService<ClientStreams>().TryClose(registration!.ConnectionId));
+                    break;
+                case "runs out of time":
+                    clock.Advance(TimeSpan.FromSeconds(21));
+                    break;
+            }
+
+            var transferId = await init.WaitAsync(TimeSpan.FromSeconds(10));
+            var (receivedId, items) = await received.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            Assert.Equal(receivedId, transferId);
+            Assert.Equal(expected, items);
+        }
+        finally
+        {
+            answer.Set();
+        }
     }
 
     [Fact]

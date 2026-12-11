@@ -266,6 +266,10 @@ internal class TransferInitiator : ITransferInitiator
 
             await _transferManager.RegisterParticipantsAsync(transferId, sender.ClientId, receiver.ClientId, openedBySender: !requestSender);
 
+            // Held through the handshake: a short transfer can be over before its sender has answered, and
+            // the manager no longer knows it then.
+            var transfer = _transferManager.GetTransfer(transferId);
+
             using var timeout = new CancellationTokenSource(handshakeTimeout, _time);
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
             try
@@ -297,7 +301,7 @@ internal class TransferInitiator : ITransferInitiator
 
                 if (!requestSender)
                 {
-                    return StillOpen(transferId);
+                    return UnlessEndedByTheHub(transferId, transfer);
                 }
 
                 CallbackOutcome senderReady;
@@ -305,6 +309,12 @@ internal class TransferInitiator : ITransferInitiator
                 {
                     senderReady = await _streams.AskAsync(sender.ConnectionId, ControlPlane.RequestSend,
                         requestId => new RequestSendEvent(requestId, transferId, receiver.ClientId), cts.Token);
+                }
+                catch (Exception ex) when (ex is IOException or OperationCanceledException
+                    && transfer is { Completed: true } && !cancellationToken.IsCancellationRequested)
+                {
+                    // A sender whose stream came to its end was ready, whether or not its answer still comes.
+                    senderReady = CallbackOutcome.Accepted;
                 }
                 catch (IOException ex)
                 {
@@ -332,7 +342,7 @@ internal class TransferInitiator : ITransferInitiator
                 throw new HubRequestFailedException(HubRequestFailureCategory.HandshakeTimedOut, $"Handshake timed out after {handshakeTimeout.TotalMilliseconds}ms");
             }
 
-            return StillOpen(transferId);
+            return UnlessEndedByTheHub(transferId, transfer);
         }
         catch (Exception ex)
         {
@@ -342,13 +352,15 @@ internal class TransferInitiator : ITransferInitiator
     }
 
     /// <summary>
-    /// <paramref name="transferId"/>, unless the transfer was ended while its participants were being
+    /// <paramref name="transferId"/>, unless the hub ended the transfer while its participants were being
     /// asked: a renewal that withdrew a right, the access sweep or the inactivity check can end it
-    /// then, and its id would send the caller after a transfer nobody will open again.
+    /// then, and its id would send the caller after a transfer nobody will open again. One its sender has
+    /// ended by then was opened like any other.
     /// </summary>
-    private string StillOpen(string transferId)
+    private string UnlessEndedByTheHub(string transferId, TransferState? transfer)
     {
-        if (_transferManager.GetTransfer(transferId) != null) return transferId;
+        // In this order: a transfer completes before the manager lets go of it.
+        if (_transferManager.GetTransfer(transferId) != null || transfer is { Completed: true }) return transferId;
 
         _logger.LogWarning("Transfer {TransferId} was ended during its handshake", transferId);
         throw new HubRequestFailedException(HubRequestFailureCategory.EndedDuringHandshake, "The transfer was ended before its handshake completed.");

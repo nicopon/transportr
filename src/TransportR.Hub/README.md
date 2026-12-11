@@ -149,11 +149,11 @@ await app.Services.GetRequiredService<ITransferTerminator>().TerminateAsync(tran
 ```
 
 The transfer goes through the authorization and the handshake a sender's own request does, and `InitTransferAsync`
-returns once both clients hold their handles. The receiver sees an ordinary `OnTransferStarted`. The sender, a
-`TransportRClient<T>` or a `ByteStreamClient`, is handed its handle through `OnSendRequested`, inside the handshake; a
-client with no handler attached refuses the transfer, and the host's call fails. Under end-to-end encryption the host
-still chooses the receiver, which binding the client ids does not prevent ("End-to-End Encryption" in
-`SecurityArchitecture.md`).
+returns once both clients hold their handles; a short transfer may be over by then. The receiver sees an ordinary
+`OnTransferStarted`. The sender, a `TransportRClient<T>` or a `ByteStreamClient`, is handed its handle through
+`OnSendRequested`, inside the handshake; a client with no handler attached refuses the transfer, and the host's call
+fails. Under end-to-end encryption the host still chooses the receiver, which binding the client ids does not prevent
+("End-to-End Encryption" in `SecurityArchitecture.md`).
 
 ```csharp
 sender.OnSendRequested(send =>

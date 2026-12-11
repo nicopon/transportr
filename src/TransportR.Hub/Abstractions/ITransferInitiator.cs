@@ -26,7 +26,8 @@ public interface ITransferInitiator
     /// <param name="cancellationToken">Abandons the handshake; the receiver is told to cancel.</param>
     /// <returns>
     /// The transfer identifier, which the handles both clients were given carry as
-    /// <c>TransferId</c>. A client receives its handle during the handshake, before this returns.
+    /// <c>TransferId</c>. A client receives its handle during the handshake, before this returns: a
+    /// short transfer may be over by then.
     /// </returns>
     /// <exception cref="ArgumentOutOfRangeException">
     /// <paramref name="handshakeTimeout"/> is outside its range. Nothing has been written by then.

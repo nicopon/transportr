@@ -46,13 +46,15 @@ internal class TransportRServer : ITransportRServer
 
         // Admitted a moment ago, so a transfer missing now ended in between. The caller ends the stream
         // as after any other, and the client's next attempt meets the 404 that says so.
-        if (await _transferManager.TrackAsync(transferId).ConfigureAwait(false) == null)
+        var transfer = await _transferManager.TrackAsync(transferId).ConfigureAwait(false);
+        if (transfer == null)
         {
             _logger.LogInformation("BRIDGE: Source for transfer {TransferId} closed: the hub no longer holds the transfer.", transferId);
             return;
         }
 
         var bridge = _bridgeManager.GetOrCreate(transferId, type);
+        if (type == ConnectionType.Data) transfer.DataBridge = bridge;
 
         if (bridge.State == BridgeState.Cancelled)
         {
