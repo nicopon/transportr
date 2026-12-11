@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using Testcontainers.Redis;
+using TransportR.Tests.Infrastructure;
 
 namespace TransportR.Tests;
 
@@ -133,14 +134,7 @@ internal sealed class RedisServer : IAsyncDisposable
     {
         var candidates = new List<string>();
 
-        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "TransportR.sln")))
-            {
-                candidates.Add(Path.Combine(dir.FullName, "tools", "redis-server"));
-                break;
-            }
-        }
+        if (Checkout.Root is { } root) candidates.Add(Path.Combine(root, "tools", "redis-server"));
 
         candidates.AddRange((Environment.GetEnvironmentVariable("PATH") ?? "")
             .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)

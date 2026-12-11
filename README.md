@@ -70,18 +70,30 @@ to each application is what TransportR is for:
 
 ## Quick Start
 
+Three programs on one machine: a hub, a receiver and a sender.
+
 ```bash
-dotnet add package TransportR.Hub                        # the hub
-dotnet add package TransportR.Client                     # each application
-dotnet add package TransportR.Serialization.MessagePack  # a serializer, the same at both ends
+# The hub
+dotnet new web -o Hub
+dotnet add Hub package TransportR.Hub
+
+# Each application: the client, and a serializer, the same at both ends
+dotnet new console -o Receiver
+dotnet add Receiver package TransportR.Client
+dotnet add Receiver package TransportR.Serialization.MessagePack
+dotnet new console -o Sender
+dotnet add Sender package TransportR.Client
+dotnet add Sender package TransportR.Serialization.MessagePack
 ```
+
+Each block below is the whole content of the file it names.
 
 ### 1. The hub
 
 Any ASP.NET Core application can host it:
 
 ```csharp
-// Program.cs
+// Hub/Program.cs
 using TransportR.Hub;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -91,46 +103,24 @@ builder.Services.AddDataHub()
 
 var app = builder.Build();
 app.MapDataHub();
-app.Run();
+app.Run("http://localhost:5252");
 ```
 
 The hub picks no serializer: it forwards opaque bytes and never decodes a payload.
 
-### 2. A sender
+### 2. The records
+
+Both applications declare the type they exchange. Add this file to `Receiver` and to `Sender`:
 
 ```csharp
-using TransportR.Client;
-using TransportR.Serialization.MessagePack;
-
-var hubUrl = "http://localhost:5252";
-
-// Connect to hub
-await using var sender = new TransportRClientBuilder<Order>()
-    .WithUrl(hubUrl)
-    .WithMessagePackSerialization()
-    .WithMaxInFlightBatches(8)              // size backpressure to your payload; see Configuration
-    .Build();
-
-// In dev mode a client names its groups; with authentication they come from its token.
-await sender.ConnectAsync(["senders"]);
-
-// Find a receiver and start transfer
-var receivers = await sender.GetReceiversAsync("receivers");
-await using var transfer = await sender.InitTransferAsync(receivers.First(r => r.DisconnectedAtUtc is null).ClientId);
-
-// Stream data (auto-batched, auto-compressed)
-foreach (var order in GetOrders())
-    await transfer.SendAsync(order);
-
-await transfer.CompleteAsync();
+// Order.cs
+public record Order(int Id, decimal Amount);
 ```
-
-`CompleteAsync` returns once the receiver has acknowledged every batch; it throws `TransferFailedException`
-otherwise, whose `Category` says why ("Failures" in the [client README](./src/TransportR.Client/README.md)).
 
 ### 3. A receiver
 
 ```csharp
+// Receiver/Program.cs
 using TransportR.Client;
 using TransportR.Serialization.MessagePack;
 
@@ -158,9 +148,56 @@ receiver.OnTransferStarted(async transfer =>
     }
 });
 
+// In dev mode a client names its groups; with authentication they come from its token.
 await receiver.ConnectAsync(["receivers"]);
-await Task.Delay(Timeout.Infinite, stop.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing); // Keep listening until Ctrl+C
+Console.WriteLine("Connected. Ctrl+C to stop.");
+await Task.Delay(Timeout.Infinite, stop.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
 ```
+
+### 4. A sender
+
+```csharp
+// Sender/Program.cs
+using TransportR.Client;
+using TransportR.Serialization.MessagePack;
+
+var hubUrl = "http://localhost:5252";
+
+// Connect to hub
+await using var sender = new TransportRClientBuilder<Order>()
+    .WithUrl(hubUrl)
+    .WithMessagePackSerialization()
+    .WithMaxInFlightBatches(8)              // size backpressure to your payload; see Configuration
+    .Build();
+
+await sender.ConnectAsync(["senders"]);
+
+// Find a receiver and start transfer
+var receivers = await sender.GetReceiversAsync("receivers");
+await using var transfer = await sender.InitTransferAsync(receivers.First(r => r.DisconnectedAtUtc is null).ClientId);
+
+// Stream data (auto-batched, auto-compressed)
+for (var id = 1; id <= 1_000; id++)
+    await transfer.SendAsync(new Order(id, Amount: 9.99m));
+
+await transfer.CompleteAsync();
+```
+
+`CompleteAsync` returns once the receiver has acknowledged every batch; it throws `TransferFailedException`
+otherwise, whose `Category` says why ("Failures" in the [client README](./src/TransportR.Client/README.md)).
+
+### 5. Run them
+
+In this order, each in a terminal of its own:
+
+```bash
+dotnet run --project Hub
+dotnet run --project Receiver
+dotnet run --project Sender
+```
+
+Start the sender once the receiver says it is connected: the sender looks for a receiver, and fails when there is none.
+The receiver then prints 1,000 orders and goes on listening; the sender ends.
 
 ---
 
@@ -177,7 +214,7 @@ stated, a memory ceiling. `./scripts/test-all.sh` runs them all; see [`scripts/R
 | **Bounded memory** against a slow consumer, when bounds are set | `slow-receiver`: receiver under its 300 MB ceiling (182–193 MB measured), where the same run without the byte bound reaches 870 MB |
 | **Authentication on both planes**, groups taken from token scopes | `oidc`, `embedded-idp`; `data-plane-probe` asks the live hub to serve anonymous and wrong-role stream requests and expects refusals |
 | **Two hubs behind a load balancer**, with affinity handoff | `ha-redis` (Redis state store), `ha-no-shared-state`; `ha-transfer-affinity` (one sender's two transfers on two hubs, every stream back to the hub of its bridge after a cut) |
-| **This page's Quick Start** | Its sender and receiver run against a local hub in `ReadmeQuickStartTests`, which counts every order received; its hub configuration runs in an integration test |
+| **This page's Quick Start** | Its receiver and sender run against a local hub in `ReadmeQuickStartTests`, which counts every order received and fails when this page shows other code; its hub configuration runs in an integration test |
 | **Encrypted end to end**, when both ends enable it | `sealed`, `byte-stream-sealed-cut-sender` (both ends report the level, and the key is in no output); in process, `EndToEndAdversaryTests` |
 
 Unit and in-process integration tests run in CI; the scenarios run on demand.

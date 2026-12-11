@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -21,12 +22,45 @@ public sealed class ConsoleOutCollection
 
 /// <summary>
 /// Runs the sender and the receiver of the README's Quick Start against a local hub, as a reader
-/// who pastes them into a new project would.
+/// who pastes them into a new project would, and holds the page to the code that runs here.
 /// </summary>
 [Collection(ConsoleOutCollection.Name)]
 public sealed class ReadmeQuickStartTests(ITestOutputHelper output)
 {
     private static readonly TimeSpan Ceiling = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// In the order a reader writes and starts them: the sender finds a receiver only if one is connected.
+    /// </summary>
+    private static readonly string[] Files = ["Hub/Program.cs", "Order.cs", "Receiver/Program.cs", "Sender/Program.cs"];
+
+    [Fact]
+    public void The_Readme_Shows_The_Code_That_Runs_Here()
+    {
+        Assert.NotNull(Checkout.Root);
+        var page = Read("README.md");
+        var section = Regex.Match(page, @"^## Quick Start\n(.*?)^## ", RegexOptions.Multiline | RegexOptions.Singleline).Value;
+        var shown = Named(section, @"^```csharp\n// (?<file>\S+)\n(?<code>.*?)\n```$");
+        var compiled = Named(
+            Read(Path.Combine("tests", "TransportR.DocSnippets", "ReadmeQuickStart.cs")),
+            @"^(?<indent> *)#region (?<file>\S+)\n(?<code>.*?)\n *#endregion");
+
+        Assert.Equal(Files, shown.Select(block => block.File));
+        Assert.Equal(Files.Order(), compiled.Select(region => region.File).Order());
+        Assert.All(shown, block => Assert.EndsWith(compiled.Single(region => region.File == block.File).Code, block.Code));
+
+        // The compiler does not know that the clients have to call where the hub listens.
+        Assert.All(shown.Where(block => block.File != "Order.cs"), program => Assert.Contains("\"http://localhost:5252\"", program.Code));
+    }
+
+    private static string Read(string path) =>
+        File.ReadAllText(Path.Combine(Checkout.Root!, path)).ReplaceLineEndings("\n");
+
+    /// <summary>Each piece of code <paramref name="pattern"/> finds, under its file's name and without its indentation.</summary>
+    private static List<(string File, string Code)> Named(string text, string pattern) =>
+        [.. Regex.Matches(text, pattern, RegexOptions.Multiline | RegexOptions.Singleline).Select(match => (
+            match.Groups["file"].Value,
+            Regex.Replace(match.Groups["code"].Value, "^" + match.Groups["indent"].Value, "", RegexOptions.Multiline)))];
 
     [Fact]
     public async Task The_Readme_Sender_And_Receiver_Deliver_Every_Order()
@@ -52,7 +86,7 @@ public sealed class ReadmeQuickStartTests(ITestOutputHelper output)
         Console.SetOut(printed);
         try
         {
-            var receiver = Task.Run(() => ReadmeQuickStart.Receiver(hub.BaseUrl, stop.Token));
+            var receiver = Task.Run(() => ReadmeQuickStart.Receiver(hub.BaseUrl, stop));
 
             // The sender takes the first receiver that is not disconnected and throws if none: the receiver must already be registered.
             await Task.WhenAny(store.ReceiverRegistered, receiver).WaitAsync(ceiling.Token);
@@ -66,7 +100,7 @@ public sealed class ReadmeQuickStartTests(ITestOutputHelper output)
 
             await printed.Complete.WaitAsync(ceiling.Token);
             await store.TransferRetired.WaitAsync(ceiling.Token);
-            Assert.Equal(Enumerable.Range(0, expected), printed.Ids.Order());
+            Assert.Equal(Enumerable.Range(1, expected), printed.Ids.Order());
             Assert.False(receiver.IsCompleted, "the receiver ended on its own, before it was told to stop");
 
             await stop.CancelAsync();

@@ -1,5 +1,4 @@
 using System.Runtime.CompilerServices;
-using MessagePack;
 using Microsoft.AspNetCore.Builder;
 using TransportR.Client;
 using TransportR.Hub;
@@ -10,25 +9,29 @@ using TransportR.Serialization.MessagePack;
 namespace TransportR.DocSnippets;
 
 /// <summary>
-/// The three Quick Start snippets of the root <c>README.md</c>, compiled.
+/// The Quick Start of the root <c>README.md</c>, compiled. A region is the end of the page's block whose
+/// first line names the same file.
 /// </summary>
 /// <remarks>
 /// <para>
-/// This project compiles them, so an example that stops compiling fails the build. The sender and
-/// the receiver also run: <c>ReadmeQuickStartTests</c>, in <c>TransportR.Tests</c>, points both at a
-/// local hub and checks that every order arrives. The hub snippet is only compiled; the
-/// configuration it builds runs in an integration test.
+/// This project compiles the regions, so an example that stops compiling fails the build.
+/// <c>ReadmeQuickStartTests</c>, in <c>TransportR.Tests</c>, fails when the page shows other code, and
+/// points the receiver and the sender at a local hub to check that every order arrives. The hub's is only
+/// compiled; the configuration it builds runs in an integration test.
 /// </para>
 /// <para>
-/// <b>Edit these bodies and the README together.</b> A snippet that compiles but no longer matches
-/// the document is worse than one that does neither, because this project then certifies it.
+/// What a block declares ahead of its region, a snippet takes as a parameter: a test points it at its own
+/// hub and ends its wait. The compiler sees neither those lines nor the block's <c>using</c> directives.
 /// </para>
 /// </remarks>
 internal static class ReadmeQuickStart
 {
-    // 1. Create the Hub (Server)
+    /// <summary>How many orders <see cref="Sender"/> sends, for a test to check what arrived against.</summary>
+    internal const int OrderCount = 1_000;
+
     public static void Hub(string[] args)
     {
+        #region Hub/Program.cs
         var builder = WebApplication.CreateBuilder(args);
 
         builder.Services.AddDataHub()
@@ -36,40 +39,13 @@ internal static class ReadmeQuickStart
 
         var app = builder.Build();
         app.MapDataHub();
-        app.Run();
+        app.Run("http://localhost:5252");
+        #endregion
     }
 
-    // 2. Send Data (Sender Client)
-    // The README declares hubUrl as a variable here; the snippet takes it as a parameter so that a
-    // test can point it at its own hub.
-    public static async Task Sender(string hubUrl)
+    public static async Task Receiver(string hubUrl, CancellationTokenSource stop)
     {
-        // Connect to hub
-        await using var sender = new TransportRClientBuilder<Order>()
-            .WithUrl(hubUrl)
-            .WithMessagePackSerialization()
-            .WithMaxInFlightBatches(8)              // size backpressure to your payload; see Configuration
-            .Build();
-
-        // In dev mode a client names its groups; with authentication they come from its token.
-        await sender.ConnectAsync(["senders"]);
-
-        // Find a receiver and start transfer
-        var receivers = await sender.GetReceiversAsync("receivers");
-        await using var transfer = await sender.InitTransferAsync(receivers.First(r => r.DisconnectedAtUtc is null).ClientId);
-
-        // Stream data (auto-batched, auto-compressed)
-        foreach (var order in GetOrders())
-            await transfer.SendAsync(order);
-
-        await transfer.CompleteAsync();
-    }
-
-    // 3. Receive Data (Receiver Client)
-    // The README declares hubUrl and a source cancelled by Ctrl+C here; the snippet takes the url and
-    // that source's token as parameters so that a test can point it at its own hub and end its wait.
-    public static async Task Receiver(string hubUrl, CancellationToken stop)
-    {
+        #region Receiver/Program.cs
         await using var receiver = new TransportRClientBuilder<Order>()
             .WithUrl(hubUrl)
             .WithMessagePackSerialization()
@@ -90,21 +66,38 @@ internal static class ReadmeQuickStart
             }
         });
 
+        // In dev mode a client names its groups; with authentication they come from its token.
         await receiver.ConnectAsync(["receivers"]);
-        await Task.Delay(Timeout.Infinite, stop).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing); // Keep listening until Ctrl+C
+        Console.WriteLine("Connected. Ctrl+C to stop.");
+        await Task.Delay(Timeout.Infinite, stop.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        #endregion
     }
 
-    /// <summary>How many orders <see cref="Sender"/> sends: a count the test can check what arrived against.</summary>
-    internal const int OrderCount = 1_000;
+    public static async Task Sender(string hubUrl)
+    {
+        #region Sender/Program.cs
+        // Connect to hub
+        await using var sender = new TransportRClientBuilder<Order>()
+            .WithUrl(hubUrl)
+            .WithMessagePackSerialization()
+            .WithMaxInFlightBatches(8)              // size backpressure to your payload; see Configuration
+            .Build();
 
-    // The README leaves GetOrders to the reader's own data.
-    private static IEnumerable<Order> GetOrders() => Enumerable.Range(0, OrderCount).Select(id => new Order { Id = id });
+        await sender.ConnectAsync(["senders"]);
+
+        // Find a receiver and start transfer
+        var receivers = await sender.GetReceiversAsync("receivers");
+        await using var transfer = await sender.InitTransferAsync(receivers.First(r => r.DisconnectedAtUtc is null).ClientId);
+
+        // Stream data (auto-batched, auto-compressed)
+        for (var id = 1; id <= 1_000; id++)
+            await transfer.SendAsync(new Order(id, Amount: 9.99m));
+
+        await transfer.CompleteAsync();
+        #endregion
+    }
 }
 
-/// <summary>Stands in for the reader's own item type.</summary>
-[MessagePackObject]
-public class Order
-{
-    [Key(0)]
-    public int Id { get; set; }
-}
+#region Order.cs
+public record Order(int Id, decimal Amount);
+#endregion
