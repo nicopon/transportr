@@ -20,9 +20,9 @@ public interface IHubProgressMonitor
 {
     /// <summary>
     /// Called as the bytes of a data stream cross the hub, after each read, inside the copy and from
-    /// every transfer at once: an implementation stays short and thread-safe. The acknowledgements
-    /// flowing back are not counted. No transfer id comes with the bytes, and the hub tells no one
-    /// when a transfer starts or ends.
+    /// every transfer at once: an implementation stays short and thread-safe, and one that throws is
+    /// logged once per stream, which goes on. The acknowledgements flowing back are not counted. No
+    /// transfer id comes with the bytes, and the hub tells no one when a transfer starts or ends.
     /// </summary>
     /// <param name="bytes">
     /// What one read returned, as it travels on the wire. It is counted before the hub writes it on, so

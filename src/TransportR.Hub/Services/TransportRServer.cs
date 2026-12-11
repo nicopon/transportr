@@ -100,12 +100,13 @@ internal class TransportRServer : ITransportRServer
                 }
             }
 
+            var monitorFailed = false;
             var inputToCopy = type == ConnectionType.Data
                 ? new CountingStream(input, bytes =>
                 {
                     NotifyKeepAlive();
                     _metrics?.RecordBytesRelayed(bytes);
-                    _progressMonitor.OnBytesTransferred(bytes);
+                    ReportBytes(bytes, bridgeKey, ref monitorFailed);
                 })
                 : new CountingStream(input, _ => NotifyKeepAlive());
 
@@ -299,6 +300,25 @@ internal class TransportRServer : ITransportRServer
         catch (Exception ex)
         {
             _logger.LogWarning("BRIDGE: Could not renew the session of {TransferId}: {Message}", transferId, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Tells the host's monitor what one read returned. It runs inside the copy, which an exception of the
+    /// host's would end; the log says it once per stream, since every read may fail.
+    /// </summary>
+    private void ReportBytes(long bytes, string bridgeKey, ref bool monitorFailed)
+    {
+        try
+        {
+            _progressMonitor.OnBytesTransferred(bytes);
+        }
+        catch (Exception ex)
+        {
+            if (monitorFailed) return;
+
+            monitorFailed = true;
+            _logger.LogWarning("The progress monitor failed on the bytes of {BridgeKey} ({Message}); the stream goes on", bridgeKey, ex.Message);
         }
     }
 

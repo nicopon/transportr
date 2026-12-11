@@ -36,11 +36,11 @@ public class TransportRServerTests
         public KnownTransfer Transfers { get; } = new();
         public TransportRServer Server { get; }
 
-        public Harness()
+        public Harness(IHubProgressMonitor? monitor = null)
         {
             Server = new TransportRServer(
                 Logs.Factory.CreateLogger<TransportRServer>(),
-                new IgnoredProgress(),
+                monitor ?? new IgnoredProgress(),
                 Transfers,
                 Bridges,
                 Retirer);
@@ -148,6 +148,28 @@ public class TransportRServerTests
 
         input.End();
         await EndsAsync(send);
+    }
+
+    [Fact]
+    public async Task AMonitorThatThrows_CostsOneWarningAndNotTheStream()
+    {
+        // The host's monitor runs inside the copy: let through, what it throws ends the stream, and the
+        // sender reads only that its bytes were never acknowledged.
+        var hub = new Harness(new FailingProgress());
+        var bridge = hub.BridgeFor(ConnectionType.Data);
+        var sink = new MemoryStream();
+        _ = bridge.RegisterReceiverAsync(sink, Guid.NewGuid());
+
+        using var input = new PushedStream();
+        var send = hub.Server.HandleSendAsync(TransferId, ConnectionType.Data, input, CancellationToken.None);
+        input.Push([1, 2, 3]);
+        input.Push([4, 5]);
+        input.End();
+        await EndsAsync(send);
+
+        Assert.Equal([1, 2, 3, 4, 5], sink.ToArray());
+        Assert.Equal(BridgeState.Completed, bridge.State);
+        Assert.Single(hub.Logs.MessagesFrom(LogLevel.Warning), m => m.Contains("The progress monitor failed"));
     }
 
     [Fact]
@@ -793,6 +815,11 @@ public class TransportRServerTests
     private sealed class IgnoredProgress : IHubProgressMonitor
     {
         public void OnBytesTransferred(long bytes) { }
+    }
+
+    private sealed class FailingProgress : IHubProgressMonitor
+    {
+        public void OnBytesTransferred(long bytes) => throw new InvalidOperationException("the host's monitor failed");
     }
 
     private sealed class CountingProgress : IHubProgressMonitor
