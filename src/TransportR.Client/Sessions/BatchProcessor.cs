@@ -611,19 +611,25 @@ internal class BatchProcessor : IAsyncDisposable
     /// Resends unacked batches directly to the stream (bypass channel), flushed once at the end: over
     /// segments every flush is a request of its own.
     /// </summary>
-    public async Task ResendUnackedBatchesAsync(Stream outputStream, Guid transferGuid, bool didPingPong, int nextExpectedFromPong, CancellationToken token)
+    /// <returns>
+    /// The last batch the resend went over, -1 for none: this stream carries it and those before it, or the
+    /// receiver has them. The outgoing channel may hold any of them still.
+    /// </returns>
+    public async Task<int> ResendUnackedBatchesAsync(Stream outputStream, Guid transferGuid, bool didPingPong, int nextExpectedFromPong, CancellationToken token)
     {
         // A refusal has queued an Abort, which a resend would only hold back.
-        if (_encryption is { HasRefused: true }) return;
+        if (_encryption is { HasRefused: true }) return -1;
 
         var resent = 0;
         var skipped = 0;
+        var last = -1;
 
         // A snapshot: ordering the dictionary itself sizes an array and then copies into it, and a
         // batch registered in between throws, which ends the stream the resend is part of.
         foreach (var kvp in _unackedBatches.ToArray().OrderBy(x => x.Key))
         {
-            if (token.IsCancellationRequested) return;
+            if (token.IsCancellationRequested) return last;
+            last = kvp.Key;
 
             // Skip batches the receiver already has
             if (didPingPong && kvp.Key < nextExpectedFromPong)
@@ -674,6 +680,8 @@ internal class BatchProcessor : IAsyncDisposable
             _context.Logger.LogInformation("Resent {Resent} unacked batch(es) as the stream opened, skipped {Skipped} the receiver has (Transfer={TransferId})",
                 resent, skipped, _transferId);
         }
+
+        return last;
     }
 
     /// <summary>

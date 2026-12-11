@@ -861,6 +861,7 @@ internal class DataSession : IDataSession
     private async Task WriteLoop(Stream outputStream, CancellationToken token)
     {
         var transferGuid = Guid.Parse(TransferId);
+        var resentUpTo = -1;
 
         if (_encryption is { Refused: true })
         {
@@ -877,7 +878,7 @@ internal class DataSession : IDataSession
             bool didPingPong = nextExpectedFromPong >= 0;
 
             // Step 2: Resend unacked batches (targeted if ping/pong succeeded)
-            await _batchProcessor.ResendUnackedBatchesAsync(outputStream, transferGuid, didPingPong, nextExpectedFromPong, token);
+            resentUpTo = await _batchProcessor.ResendUnackedBatchesAsync(outputStream, transferGuid, didPingPong, nextExpectedFromPong, token);
         }
         else
         {
@@ -892,7 +893,7 @@ internal class DataSession : IDataSession
         }
 
         // Step 3: Process send channel (normal operation)
-        await ProcessSendChannelAsync(outputStream, transferGuid, token);
+        await ProcessSendChannelAsync(outputStream, transferGuid, resentUpTo, token);
     }
 
     private ReadOnlyMemory<byte> PingPayload => _encryption?.PingPayload ?? ReadOnlyMemory<byte>.Empty;
@@ -913,7 +914,11 @@ internal class DataSession : IDataSession
     /// Processes the send channel, writing batches and control messages to the output stream.
     /// Uses robust batching: drains all available messages, then flushes once.
     /// </summary>
-    private async Task ProcessSendChannelAsync(Stream outputStream, Guid transferGuid, CancellationToken token)
+    /// <param name="resentUpTo">
+    /// The last batch the opening of this stream went over. The channel may still hold it and those before
+    /// it, which are dropped here rather than written twice.
+    /// </param>
+    private async Task ProcessSendChannelAsync(Stream outputStream, Guid transferGuid, int resentUpTo, CancellationToken token)
     {
         while (await WaitForOutgoingAsync(outputStream, transferGuid, token))
         {
@@ -923,7 +928,10 @@ internal class DataSession : IDataSession
                 {
                     try
                     {
-                        await _batchProcessor.WriteBatchAsync(outputStream, transferGuid, batchMsg.BatchId, batchMsg.Entry, token);
+                        if (batchMsg.BatchId > resentUpTo)
+                        {
+                            await _batchProcessor.WriteBatchAsync(outputStream, transferGuid, batchMsg.BatchId, batchMsg.Entry, token);
+                        }
                     }
                     finally
                     {

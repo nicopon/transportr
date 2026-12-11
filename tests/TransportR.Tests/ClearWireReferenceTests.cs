@@ -55,8 +55,10 @@ public class ClearWireReferenceTests
         await sender.CompleteAsync().WaitAsync(Bound);
         Assert.Equal(2, await received.WaitAsync(Bound));
 
-        // Complete goes again every 5 s until it is acknowledged: a slow run may write it twice.
-        Assert.Equal(SenderWrites, Hex(hub.SenderWrote).Distinct());
+        // Complete goes again every 5 s until it is acknowledged: a slow run may write it twice, and nothing else.
+        var senderWrote = Hex(hub.SenderWrote).ToList();
+        Assert.Equal(SenderWrites, senderWrote.Take(SenderWrites.Length));
+        Assert.All(senderWrote.Skip(SenderWrites.Length), again => Assert.Equal(SenderWrites[^1], again));
         Assert.Equal(ReceiverWrites, Hex(hub.ReceiverWrote));
     }
 
