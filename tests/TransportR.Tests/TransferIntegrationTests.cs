@@ -932,6 +932,27 @@ public class TransferIntegrationTests
     }
 
     [Fact]
+    public async Task ATransfer_IsRefused_ByAReceiverWithNoHandler()
+    {
+        using var host = TestHubServerFactory.CreateHost();
+        var handler = host.GetTestServer().CreateHandler();
+
+        await using var sender = CreateClient(handler, "http://localhost");
+        await using var receiver = CreateClient(handler, "http://localhost");
+
+        await sender.ConnectAsync();
+        await receiver.ConnectAsync();
+
+        var ex = await Assert.ThrowsAsync<HubRequestFailedException>(
+            () => sender.InitTransferAsync(receiver.ClientId).WaitAsync(TimeSpan.FromSeconds(20)));
+
+        Assert.Contains("refused", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(HubRequestFailureCategory.TargetRefusedOrFailedToPrepare, ex.Category);
+        Assert.Empty(receiver.GetTransfers());
+        Assert.Empty(sender.GetTransfers());
+    }
+
+    [Fact]
     public async Task HostInitiatedTransfer_ReleasesTheSendersSession_WhenItsHandlerFails()
     {
         using var host = TestHubServerFactory.CreateHost();

@@ -79,7 +79,7 @@ public sealed class ByteStreamClient : IByteSender, IByteReceiver, IAsyncDisposa
     /// <remarks>
     /// Only one handler may be registered per client. Calling this method more than once throws
     /// <see cref="InvalidOperationException"/>. The handler owns the handle and must dispose it;
-    /// what a failure of the handler does, before it returns or after, is as for
+    /// when to attach it, and what a failure of it does, before it returns or after, are as for
     /// <see cref="IDataReceiver{T}.OnTransferStarted"/>.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="handler"/> is <c>null</c>.</exception>

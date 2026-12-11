@@ -141,6 +141,16 @@ internal class TransferSignaling<TSession, TSend, TReceive>
 
     private async Task HandleGetReadyToReceive(ReadyToReceiveEvent ready)
     {
+        // A session acknowledges what it buffers, not what is read: accepted with nobody to read it,
+        // the transfer would complete at its sender and its items be lost.
+        var handler = Volatile.Read(ref _onTransferStarted);
+        if (handler == null)
+        {
+            _logger.LogWarning("Refusing Transfer {TransferId}: no OnTransferStarted handler is attached.", ready.TransferId);
+            await ReplyAsync(ready.RequestId, ready.TransferId, CallbackOutcome.Refused, _channel.CookieHeader());
+            return;
+        }
+
         _logger.LogDebug("Starting receive session: TransferId={TransferId}, SenderId={SenderId}", ready.TransferId, ready.SenderId);
 
         // The handshake runs on the instance holding this client's stream, which is where the bridge
@@ -154,10 +164,7 @@ internal class TransferSignaling<TSession, TSend, TReceive>
             await session.Session.StartReceiverAsync();
 
             var transfer = _makeReceive(session);
-            if (Volatile.Read(ref _onTransferStarted) is { } handler)
-            {
-                Watch(handler(transfer), transfer, ready.TransferId);
-            }
+            Watch(handler(transfer), transfer, ready.TransferId);
 
             outcome = CallbackOutcome.Accepted;
         }

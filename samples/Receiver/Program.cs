@@ -179,9 +179,6 @@ var completionSignal = new System.Threading.CountdownEvent(expectedTransfers);
 
 try
 {
-    await broker.ConnectAsync(new[] { group }, cts.Token);
-    logger.LogInformation("Client registered (ID={ClientId}, Group={Group}). Waiting for {Count} streams...", broker.ClientId, group, expectedTransfers);
-
     broker.OnTransferStarted(async (Receive<Order> transfer) =>
     {
         // Run specific transfer logic in background
@@ -215,6 +212,9 @@ try
         });
         await Task.CompletedTask;
     });
+
+    await broker.ConnectAsync(new[] { group }, cts.Token);
+    logger.LogInformation("Client registered (ID={ClientId}, Group={Group}). Waiting for {Count} streams...", broker.ClientId, group, expectedTransfers);
 
     // Wait for all operations to complete
     await Task.Run(() => completionSignal.Wait(cts.Token));
@@ -327,9 +327,6 @@ static async Task RunByteStreamAsync(
 
     try
     {
-        await broker.ConnectAsync(new[] { options.Group }, cts.Token);
-        logger.LogInformation("Client registered (ID={ClientId}, Group={Group}). Waiting for {Count} streams...", broker.ClientId, options.Group, expectedTransfers);
-
         broker.OnTransferStarted(async (ByteReceive transfer) =>
         {
             _ = Task.Run(async () =>
@@ -362,6 +359,9 @@ static async Task RunByteStreamAsync(
             });
             await Task.CompletedTask;
         });
+
+        await broker.ConnectAsync(new[] { options.Group }, cts.Token);
+        logger.LogInformation("Client registered (ID={ClientId}, Group={Group}). Waiting for {Count} streams...", broker.ClientId, options.Group, expectedTransfers);
 
         await Task.Run(() => completionSignal.Wait(cts.Token));
         logger.LogInformation("All expected transfers completed.");

@@ -279,7 +279,7 @@ public interface IDataSender<T> : IDataClient
 
 public interface IDataReceiver<T> : IDataClient
 {
-    void OnTransferStarted(Func<Receive<T>, Task> handler);   // single handler
+    void OnTransferStarted(Func<Receive<T>, Task> handler);   // single handler; attach it before connecting, or transfers are refused
 }
 ```
 
