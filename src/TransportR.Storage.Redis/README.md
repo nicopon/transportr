@@ -45,6 +45,7 @@ it on shutdown.
 | `transportr:conn:{connectionId}` | ConnectionId → ClientId index | same as the registration |
 | `transportr:client_ids` | Set of known client ids, read by discovery | none; members whose registration expired are removed on read |
 | `transportr:sessions:{transferId}` | Transfer session (HA routing) | session `ExpiresAtUtc` |
+| `transportr:opened_by:{senderId}` | Set of the transfers a sender opened itself, counted against `AccessOptions.MaxOpenTransfersPerClient` | none; a transfer leaves it when it ends, or at the next count once its session expired |
 
 ## Requirements
 

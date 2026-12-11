@@ -11,9 +11,12 @@ namespace TransportR.Hub;
 /// deserializing the content.
 /// </para>
 /// <para>
-/// Client-side progress is read from the <c>TransferInfo</c> records the client exposes. The
-/// library emits no metrics of its own — see <c>samples/DataHub</c> for a hub that builds its own
-/// meter on top of this interface.
+/// The hub publishes metrics without it, on the meter <see cref="TransportRHubDiagnostics.MeterName"/>: the
+/// bytes relayed and the write streams opened are among them. An implementation serves a host that wants
+/// these in process, or the client and the transfer behind a write stream, which no metric names.
+/// </para>
+/// <para>
+/// Client-side progress is read from the <c>TransferInfo</c> records the client exposes.
 /// </para>
 /// </remarks>
 public interface IHubProgressMonitor
