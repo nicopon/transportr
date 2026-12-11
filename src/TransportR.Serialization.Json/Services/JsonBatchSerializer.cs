@@ -54,6 +54,7 @@ public class JsonBatchSerializer<T> : IBatchSerializer<T>
         _maxDecompressedBytes = maxDecompressedBytes;
     }
 
+    /// <inheritdoc />
     public async Task SerializeBatchAsync(Stream destination, List<T> batch)
     {
         if (!_compress)
@@ -70,6 +71,7 @@ public class JsonBatchSerializer<T> : IBatchSerializer<T>
 
     // A body that does not decode throws rather than returning null: the receive path drops a null
     // batch as empty, so a swallowed error here would acknowledge items nobody ever received.
+    /// <inheritdoc />
     public async Task<List<T>?> DeserializeBatchAsync(Stream source)
     {
         if (!_compress)

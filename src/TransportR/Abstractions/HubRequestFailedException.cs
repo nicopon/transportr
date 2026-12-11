@@ -18,11 +18,13 @@ public class HubRequestFailedException : Exception
     /// </summary>
     public HubRequestFailureCategory Category { get; }
 
+    /// <summary>A request that failed for <paramref name="category"/>.</summary>
     public HubRequestFailedException(HubRequestFailureCategory category, string message) : base(message)
     {
         Category = category;
     }
 
+    /// <summary>A request that failed for <paramref name="category"/>, on <paramref name="innerException"/>.</summary>
     public HubRequestFailedException(HubRequestFailureCategory category, string message, Exception innerException)
         : base(message, innerException)
     {

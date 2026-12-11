@@ -6,6 +6,7 @@ using TransportR.Hub;
 
 namespace TransportR.Storage.Redis;
 
+/// <summary>Keeps the state that several hubs share in Redis.</summary>
 public static class DataHubRedisExtensions
 {
     /// <summary>

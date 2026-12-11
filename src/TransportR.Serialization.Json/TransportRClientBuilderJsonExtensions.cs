@@ -3,6 +3,7 @@ using TransportR.Client;
 
 namespace TransportR.Serialization.Json;
 
+/// <summary>JSON serialization, for a client of any item type.</summary>
 public static class TransportRClientBuilderJsonExtensions
 {
     /// <summary>

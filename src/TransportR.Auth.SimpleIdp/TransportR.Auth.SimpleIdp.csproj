@@ -2,6 +2,7 @@
 
   <PropertyGroup>
     <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <Description>Embedded OpenIddict identity provider for TransportR development and testing</Description>
   </PropertyGroup>
 

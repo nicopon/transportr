@@ -154,6 +154,9 @@ public sealed class ByteStreamClient : IByteSender, IByteReceiver, IAsyncDisposa
     /// <inheritdoc />
     public IReadOnlyList<TransferInfo> GetTransfers() => _connection.GetTransfers();
 
+    /// <summary>
+    /// Disconnects from the hub, for good. A transfer that has not ended is abandoned, and fails at both ends.
+    /// </summary>
     public async ValueTask DisposeAsync()
     {
         await _connection.DisposeAsync();

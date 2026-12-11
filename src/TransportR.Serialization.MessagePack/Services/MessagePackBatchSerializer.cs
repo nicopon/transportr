@@ -20,6 +20,9 @@ public class MessagePackBatchSerializer<T> : IBatchSerializer<T>
     private readonly MessagePackSerializerOptions _options;
     private readonly int _maxDecompressedBytes;
 
+    /// <param name="useAnnotations">
+    /// As for <see cref="TransportRClientBuilderMessagePackExtensions.WithMessagePackSerialization{T}"/>.
+    /// </param>
     public MessagePackBatchSerializer(bool useAnnotations = false)
         : this(useAnnotations, ClientOptions.DefaultMaxBatchBytes)
     {
@@ -44,12 +47,14 @@ public class MessagePackBatchSerializer<T> : IBatchSerializer<T>
             .WithCompression(MessagePackCompression.Lz4BlockArray);
     }
 
+    /// <inheritdoc />
     public async Task SerializeBatchAsync(Stream destination, List<T> batch)
     {
         // Async serialization directly to the stream with compression
         await MessagePackSerializer.SerializeAsync(destination, batch, _options);
     }
 
+    /// <inheritdoc />
     public async Task<List<T>?> DeserializeBatchAsync(Stream source)
     {
         try

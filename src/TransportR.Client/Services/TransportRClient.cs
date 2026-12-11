@@ -13,6 +13,7 @@ namespace TransportR.Client;
 /// </summary>
 public partial class TransportRClient<T> : IDataSender<T>, IDataReceiver<T>, IAsyncDisposable
 {
+    /// <inheritdoc />
     public Guid ClientId => _connection.ClientId;
 
     /// <summary>The client's control plane. Internal so that the tests can reach the hub through it.</summary>
@@ -73,6 +74,7 @@ public partial class TransportRClient<T> : IDataSender<T>, IDataReceiver<T>, IAs
     public void OnSendRequested(Func<Send<T>, Task> handler) =>
         _signaling.SetSendRequestedHandler(handler);
 
+    /// <inheritdoc />
     public Task ConnectAsync(IEnumerable<string>? groups = null, CancellationToken cancellationToken = default)
         => _connection.ConnectAsync(groups, cancellationToken);
 
@@ -148,14 +150,18 @@ public partial class TransportRClient<T> : IDataSender<T>, IDataReceiver<T>, IAs
     public Task<bool> IsRegisteredAsync(CancellationToken cancellationToken = default)
         => _connection.IsRegisteredAsync(cancellationToken);
 
+    /// <inheritdoc />
     public Task DisconnectAsync() => _connection.DisconnectAsync();
 
+    /// <inheritdoc />
     public Task<List<ClientInfo>> GetReceiversAsync(CancellationToken cancellationToken = default)
         => _connection.GetReceiversAsync(cancellationToken);
 
+    /// <inheritdoc />
     public Task<List<ClientInfo>> GetReceiversAsync(string group, CancellationToken cancellationToken = default)
         => _connection.GetReceiversAsync(group, cancellationToken);
 
+    /// <inheritdoc />
     public async Task<Send<T>> InitTransferAsync(Guid targetClientId, int? batchSize = null, CancellationToken cancellationToken = default)
     {
         int size = batchSize ?? _defaultBatchSize;
@@ -165,8 +171,12 @@ public partial class TransportRClient<T> : IDataSender<T>, IDataReceiver<T>, IAs
         return await _signaling.StartRequestedSendAsync(transferId, size, targetClientId, affinity);
     }
 
+    /// <inheritdoc />
     public IReadOnlyList<TransferInfo> GetTransfers() => _connection.GetTransfers();
 
+    /// <summary>
+    /// Disconnects from the hub, for good. A transfer that has not ended is abandoned, and fails at both ends.
+    /// </summary>
     public async ValueTask DisposeAsync()
     {
         await _connection.DisposeAsync();

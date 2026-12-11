@@ -22,6 +22,7 @@ public class TransferFailedException : Exception
     /// </summary>
     public TransferFailureCategory Category { get; }
 
+    /// <summary>The failure of one transfer, for <paramref name="category"/>.</summary>
     public TransferFailedException(string transferId, TransferFailureCategory category, string message) : base(message)
     {
         TransferId = transferId;

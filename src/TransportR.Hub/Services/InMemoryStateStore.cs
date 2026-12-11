@@ -16,6 +16,11 @@ public class InMemoryStateStore : IStateStore
     private readonly TimeSpan _disconnectedGrace;
     private readonly TimeProvider _time;
 
+    /// <param name="config">
+    /// How long a registration outlives its connection (<see cref="ClientRegistryConfiguration.DisconnectedGraceSeconds"/>);
+    /// the defaults without one.
+    /// </param>
+    /// <param name="timeProvider">The clock expiries are judged on; the system's without one.</param>
     public InMemoryStateStore(IOptions<ClientRegistryConfiguration>? config = null, TimeProvider? timeProvider = null)
     {
         _time = timeProvider ?? TimeProvider.System;
@@ -27,6 +32,7 @@ public class InMemoryStateStore : IStateStore
 
     // ========== Clients ==========
 
+    /// <inheritdoc />
     public Task SaveClientAsync(ClientRegistration client)
     {
         // A reconnecting client comes back under a new ConnectionId. Drop the index entry pointing
@@ -43,6 +49,7 @@ public class InMemoryStateStore : IStateStore
         return Task.CompletedTask;
     }
 
+    /// <inheritdoc />
     public Task MarkDisconnectedAsync(string connectionId, DateTime whenUtc)
     {
         // A Connect that lands in between moves the registration to another connection, and the next
@@ -72,6 +79,7 @@ public class InMemoryStateStore : IStateStore
         return true;
     }
 
+    /// <inheritdoc />
     public Task<ClientRegistration?> GetClientAsync(Guid clientId)
     {
         if (_clients.TryGetValue(clientId, out var client) && !IsExpired(client))
@@ -81,6 +89,7 @@ public class InMemoryStateStore : IStateStore
         return Task.FromResult<ClientRegistration?>(null);
     }
 
+    /// <inheritdoc />
     public Task<ClientRegistration?> GetClientByConnectionIdAsync(string connectionId)
     {
         if (_connectionIndex.TryGetValue(connectionId, out var clientId) &&
@@ -93,12 +102,14 @@ public class InMemoryStateStore : IStateStore
         return Task.FromResult<ClientRegistration?>(null);
     }
 
+    /// <inheritdoc />
     public Task<IReadOnlyList<ClientRegistration>> GetAllClientsAsync()
     {
         var live = _clients.Values.Where(c => !IsExpired(c)).ToList();
         return Task.FromResult<IReadOnlyList<ClientRegistration>>(live);
     }
 
+    /// <inheritdoc />
     public Task DeleteClientAsync(Guid clientId)
     {
         if (_clients.TryRemove(clientId, out var client))
@@ -108,6 +119,7 @@ public class InMemoryStateStore : IStateStore
         return Task.CompletedTask;
     }
 
+    /// <inheritdoc />
     public Task<ClientRegistration?> RenewClientAsync(
         Guid clientId, string? expectedSubject, IReadOnlySet<string> groups, DateTime? tokenExpiry) =>
         Task.FromResult(UpdateClient(clientId, current =>
@@ -135,12 +147,14 @@ public class InMemoryStateStore : IStateStore
 
     // ========== Transfers (HA Sessions) ==========
 
+    /// <inheritdoc />
     public Task SaveSessionAsync(TransferSession session)
     {
         _sessions[session.TransferId] = session;
         return Task.CompletedTask;
     }
 
+    /// <inheritdoc />
     public Task<TransferSession?> GetSessionAsync(string transferId)
     {
         if (_sessions.TryGetValue(transferId, out var session))
@@ -154,6 +168,7 @@ public class InMemoryStateStore : IStateStore
         return Task.FromResult<TransferSession?>(null);
     }
 
+    /// <inheritdoc />
     public Task<int> CountTransfersOpenedByAsync(Guid senderId)
     {
         var now = Now;
@@ -162,6 +177,7 @@ public class InMemoryStateStore : IStateStore
         return Task.FromResult(count);
     }
 
+    /// <inheritdoc />
     public Task ExtendSessionExpiryAsync(string transferId, DateTime newExpiry)
     {
         while (_sessions.TryGetValue(transferId, out var session) && session.ExpiresAtUtc > Now)
@@ -174,6 +190,7 @@ public class InMemoryStateStore : IStateStore
         return Task.CompletedTask;
     }
 
+    /// <inheritdoc />
     public Task DeleteSessionAsync(string transferId)
     {
         _sessions.TryRemove(transferId, out _);

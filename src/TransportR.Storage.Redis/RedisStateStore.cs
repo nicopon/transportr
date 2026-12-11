@@ -28,6 +28,10 @@ public class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
     private readonly TimeSpan _disconnectedGrace;
     private readonly TimeProvider _time;
 
+    /// <param name="redis">A connection that stays the caller's: disposing of the store leaves it open.</param>
+    /// <param name="config">How long registrations are kept; the defaults without one.</param>
+    /// <param name="timeProvider">The clock a session's remaining time is worked out on; the system's without one.</param>
+    /// <param name="storeOptions">The prefix of the store's keys; <c>transportr:</c> without it.</param>
     public RedisStateStore(
         IConnectionMultiplexer redis,
         IOptions<ClientRegistryConfiguration>? config = null,
@@ -57,6 +61,9 @@ public class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
         _disconnectedGrace = TimeSpan.FromSeconds(settings.DisconnectedGraceSeconds);
     }
 
+    /// <summary>
+    /// Closes the Redis connection that <c>UseRedisStore</c> opened for the store. One the store was given stays open.
+    /// </summary>
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 0 && _ownsConnection)
@@ -65,6 +72,7 @@ public class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
         }
     }
 
+    /// <inheritdoc cref="Dispose"/>
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 0 && _ownsConnection)
@@ -78,6 +86,7 @@ public class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
 
     // ========== Transfers (HA Sessions) ==========
 
+    /// <inheritdoc />
     public async Task SaveSessionAsync(TransferSession session)
     {
         var key = SessionKey(session.TransferId);
@@ -113,6 +122,7 @@ public class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
     // count drops the entries they no longer back.
     private string OpenedByKey(Guid senderId) => $"{_keyPrefix}opened_by:{senderId}";
 
+    /// <inheritdoc />
     public async Task<TransferSession?> GetSessionAsync(string transferId)
     {
         var key = SessionKey(transferId);
@@ -123,6 +133,7 @@ public class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
         return JsonSerializer.Deserialize<TransferSession>(json.ToString()!);
     }
 
+    /// <inheritdoc />
     public async Task<int> CountTransfersOpenedByAsync(Guid senderId)
     {
         var indexKey = OpenedByKey(senderId);
@@ -146,6 +157,7 @@ public class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
         return ids.Length - gone.Length;
     }
 
+    /// <inheritdoc />
     public async Task ExtendSessionExpiryAsync(string transferId, DateTime newExpiry)
     {
         var key = SessionKey(transferId);
@@ -166,6 +178,7 @@ public class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
         // key's TTL is what decides whether the session is alive.
     }
 
+    /// <inheritdoc />
     public async Task DeleteSessionAsync(string transferId)
     {
         var json = await _db.StringGetDeleteAsync(SessionKey(transferId));
@@ -182,6 +195,7 @@ public class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
 
     // --- Clients ---
 
+    /// <inheritdoc />
     public async Task SaveClientAsync(ClientRegistration client)
     {
         var key = ClientKey(client.ClientId);
@@ -206,6 +220,7 @@ public class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
         }
     }
 
+    /// <inheritdoc />
     public async Task<ClientRegistration?> GetClientAsync(Guid clientId)
     {
         var key = ClientKey(clientId);
@@ -216,6 +231,7 @@ public class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
         return JsonSerializer.Deserialize<ClientRegistration>(json.ToString()!);
     }
 
+    /// <inheritdoc />
     public async Task MarkDisconnectedAsync(string connectionId, DateTime whenUtc)
     {
         var connKey = ConnKey(connectionId);
@@ -233,6 +249,7 @@ public class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
             "its disconnection was recorded");
     }
 
+    /// <inheritdoc />
     public async Task<ClientRegistration?> GetClientByConnectionIdAsync(string connectionId)
     {
         // 1. Lookup clientId from connectionId index
@@ -259,6 +276,7 @@ public class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
         return client;
     }
 
+    /// <inheritdoc />
     public async Task<IReadOnlyList<ClientRegistration>> GetAllClientsAsync()
     {
         // 1. Get all IDs
@@ -301,6 +319,7 @@ public class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
         return clients;
     }
 
+    /// <inheritdoc />
     public async Task DeleteClientAsync(Guid clientId)
     {
         // Get client first to cleanup connection index
@@ -317,6 +336,7 @@ public class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
         }
     }
 
+    /// <inheritdoc />
     public Task<ClientRegistration?> RenewClientAsync(
         Guid clientId, string? expectedSubject, IReadOnlySet<string> groups, DateTime? tokenExpiry) =>
         // The connection index is left alone: only the groups and the expiry change, and what a

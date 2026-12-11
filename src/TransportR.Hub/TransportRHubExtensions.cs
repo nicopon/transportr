@@ -23,6 +23,7 @@ namespace TransportR.Hub;
 /// </summary>
 public class DataHubBuilder
 {
+    /// <summary>The host's services, for an extension that registers its own.</summary>
     public IServiceCollection Services { get; }
 
     internal DataHubBuilder(IServiceCollection services)
@@ -152,6 +153,7 @@ public class DataHubBuilder
     }
 }
 
+/// <summary>Registers the hub in a host's services and maps its endpoints.</summary>
 public static class TransportRHubExtensions
 {
     /// <summary>

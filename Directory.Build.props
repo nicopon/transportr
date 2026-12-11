@@ -30,4 +30,12 @@
     <IsPackable>false</IsPackable>
     <WarnOnPackingNonPackableProject>false</WarnOnPackingNonPackableProject>
   </PropertyGroup>
+
+  <!-- A package carries the XML documentation that an editor shows to whoever references it, so a public
+       member without a comment is a warning (CS1591). CS1573 is silenced: a comment names the parameters that
+       need one, not all of them. 1701 and 1702 are the SDK's own default, which a value set here replaces. -->
+  <PropertyGroup Condition="!$(MSBuildProjectFullPath.Contains('samples')) and !$(MSBuildProjectFullPath.Contains('tests'))">
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);1701;1702;CS1573</NoWarn>
+  </PropertyGroup>
 </Project>

@@ -17,11 +17,13 @@ public class JwtIdentityProvider : IClientIdentityProvider
 
     private readonly ILogger<JwtIdentityProvider>? _logger;
 
+    /// <param name="logger">Warned of a token that grants no group.</param>
     public JwtIdentityProvider(ILogger<JwtIdentityProvider>? logger = null)
     {
         _logger = logger;
     }
 
+    /// <inheritdoc />
     public ClientIdentity? ResolveIdentity(
         ClaimsPrincipal? user,
         Guid? providedClientId,

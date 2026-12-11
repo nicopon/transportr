@@ -4,6 +4,7 @@ using TransportR.Client;
 
 namespace TransportR.Serialization.Arrow;
 
+/// <summary>Apache Arrow serialization, for a client that carries record batches.</summary>
 public static class TransportRClientBuilderArrowExtensions
 {
     /// <summary>

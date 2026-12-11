@@ -96,6 +96,7 @@ public sealed class ArrowBatchSerializer : IBatchSerializer<RecordBatch>
         };
     }
 
+    /// <inheritdoc />
     public async Task SerializeBatchAsync(Stream destination, List<RecordBatch> batches)
     {
         if (batches.Count == 0) return;
@@ -121,6 +122,7 @@ public sealed class ArrowBatchSerializer : IBatchSerializer<RecordBatch>
         }
     }
 
+    /// <inheritdoc />
     public async Task<List<RecordBatch>?> DeserializeBatchAsync(Stream source)
     {
         var batches = new List<RecordBatch>();
