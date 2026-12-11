@@ -37,7 +37,7 @@ public class ReceiverStateTests
         var result = await _receiverState.ProcessBatchAsync(0, owner, payload);
 
         // Assert
-        Assert.True(result.IsProcessed);
+        Assert.False(result.IsDuplicate);
         Assert.Equal(0, result.BatchIdToAck);
         Assert.Equal(1, _receiverState.NextExpectedBatchId);
     }
@@ -58,7 +58,7 @@ public class ReceiverStateTests
         var result = await _receiverState.ProcessBatchAsync(0, owner2, payload2);
 
         // Assert
-        Assert.True(result.IsProcessed);
+        Assert.True(result.IsDuplicate);
         Assert.Equal(0, result.BatchIdToAck); // ACK the duplicate (already processed)
         Assert.True(owner2.IsDisposed); // Owner should be disposed since batch was duplicate
     }

@@ -18,7 +18,8 @@ internal class ReceiverState
     /// </summary>
     public readonly record struct ReceiveResult
     {
-        public bool IsProcessed { get; init; }
+        /// <summary>Whether the batch was already in: nothing of it reached the sink.</summary>
+        public bool IsDuplicate { get; init; }
         public int? BatchIdToAck { get; init; }
     }
 
@@ -47,7 +48,7 @@ internal class ReceiverState
         if (batchId < NextExpectedBatchId)
         {
             owner.Dispose();
-            return new ReceiveResult { IsProcessed = true, BatchIdToAck = batchId };
+            return new ReceiveResult { IsDuplicate = true, BatchIdToAck = batchId };
         }
 
         if (batchId == NextExpectedBatchId)
@@ -56,7 +57,7 @@ internal class ReceiverState
 
             NextExpectedBatchId++;
 
-            return new ReceiveResult { IsProcessed = true, BatchIdToAck = batchId };
+            return new ReceiveResult { BatchIdToAck = batchId };
         }
 
         owner.Dispose();

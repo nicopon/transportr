@@ -417,7 +417,7 @@ internal class BatchProcessor : IAsyncDisposable
         var rxResult = await _receiverState.ProcessBatchAsync(header.BatchId, owner, body, ct);
 
         // The count of a batch of bytes is its length, not items.
-        if (header.Type is ChunkType.Batch or ChunkType.SealedBatch) Interlocked.Add(ref _itemsReceived, header.Count);
+        if (!rxResult.IsDuplicate && header.Type is ChunkType.Batch or ChunkType.SealedBatch) Interlocked.Add(ref _itemsReceived, header.Count);
 
         if (rxResult.BatchIdToAck.HasValue)
         {

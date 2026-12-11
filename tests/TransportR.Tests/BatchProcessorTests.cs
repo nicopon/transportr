@@ -341,6 +341,20 @@ public class BatchProcessorTests
     }
 
     [Fact]
+    public async Task ProcessChunk_ABatchReceivedAgain_IsAcknowledgedAgain_AndCountedOnce()
+    {
+        // A sender that had no Pong in time resends every batch unacknowledged, those the receiver holds included.
+        await using var processor = CreateProcessor();
+        await processor.StartReceiverAsync();
+
+        await processor.ProcessChunkAsync(CreateBatchChunk(batchId: 0, itemCount: 5));
+        await processor.ProcessChunkAsync(CreateBatchChunk(batchId: 0, itemCount: 5));
+
+        Assert.Equal(2, processor.AcksSent);
+        Assert.Equal(5, processor.ItemsReceived);
+    }
+
+    [Fact]
     public async Task DisposeAsync_ReleasesAReadLoopParkedOnTheByteGate()
     {
         // Arrange: a budget of one chunk, filled.
