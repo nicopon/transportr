@@ -160,4 +160,58 @@ public class ClientServiceCollectionTests
         await sp.DisposeAsync();
         await Assert.ThrowsAsync<ObjectDisposedException>(() => client.ConnectAsync());
     }
+
+    [Fact]
+    public async Task AddTransportRClient_And_AddByteStreamClient_RegisterIDataClient_SupportingFullLifecycle()
+    {
+        using var host = TestHubServerFactory.CreateHost();
+        var handler = host.GetTestServer().CreateHandler();
+
+        var itemServices = new ServiceCollection();
+        itemServices.AddTransportRClient<string>(builder => builder
+            .WithUrl("http://localhost")
+            .WithHttpMessageHandler(handler)
+            .WithWriteTransport(WriteTransportPolicy.SegmentsOnly)
+            .WithMessagePackSerialization());
+
+        await using var itemSp = itemServices.BuildServiceProvider();
+        var itemClient = itemSp.GetRequiredService<IDataClient>();
+        Assert.Same(itemSp.GetRequiredService<TransportRClient<string>>(), itemClient);
+
+        await itemClient.ConnectAsync();
+        Assert.True(await itemClient.IsRegisteredAsync());
+        await itemClient.RefreshRegistrationAsync();
+        Assert.True(await itemClient.IsRegisteredAsync());
+        await itemClient.DisconnectAsync();
+        await itemClient.DisposeAsync();
+
+        var byteServices = new ServiceCollection();
+        byteServices.AddByteStreamClient(1024, builder => builder
+            .WithUrl("http://localhost")
+            .WithHttpMessageHandler(handler)
+            .WithWriteTransport(WriteTransportPolicy.SegmentsOnly));
+
+        await using var byteSp = byteServices.BuildServiceProvider();
+        var byteClient = byteSp.GetRequiredService<IDataClient>();
+        Assert.Same(byteSp.GetRequiredService<ByteStreamClient>(), byteClient);
+
+        await byteClient.ConnectAsync();
+        Assert.True(await byteClient.IsRegisteredAsync());
+        await byteClient.RefreshRegistrationAsync();
+        await byteClient.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task AddTransportRClient_ThenAddByteStreamClient_KeepsFirstIDataClientRegistration()
+    {
+        var services = new ServiceCollection();
+        services.AddTransportRClient<string>(builder => builder
+            .WithUrl("http://localhost")
+            .WithMessagePackSerialization());
+        services.AddByteStreamClient(1024, builder => builder
+            .WithUrl("http://other"));
+
+        await using var sp = services.BuildServiceProvider();
+        Assert.Same(sp.GetRequiredService<TransportRClient<string>>(), sp.GetRequiredService<IDataClient>());
+    }
 }

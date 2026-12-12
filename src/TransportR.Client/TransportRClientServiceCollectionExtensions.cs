@@ -21,16 +21,17 @@ public static class TransportRClientServiceCollectionExtensions
     }
 
     /// <summary>
-    /// Registers a singleton <see cref="TransportRClient{T}"/> along with <see cref="IDataSender{T}"/>
-    /// and <see cref="IDataReceiver{T}"/>, giving <paramref name="configure"/> access to the
-    /// <see cref="IServiceProvider"/>.
+    /// Registers a singleton <see cref="TransportRClient{T}"/> along with <see cref="IDataSender{T}"/>,
+    /// <see cref="IDataReceiver{T}"/>, and <see cref="IDataClient"/>, giving <paramref name="configure"/>
+    /// access to the <see cref="IServiceProvider"/>.
     /// </summary>
     /// <remarks>
     /// Automatically wires <see cref="ILoggerFactory"/> and <see cref="TimeProvider"/> from the container
     /// when present before invoking <paramref name="configure"/>, so calls inside
     /// <paramref name="configure"/> win. Uses <c>TryAddSingleton</c> (the first registration for a given
-    /// <typeparamref name="T"/> wins). The container disposes the client when it shuts down; the host
-    /// connects and disconnects it (for instance from a hosted service).
+    /// <typeparamref name="T"/> wins; likewise for <see cref="IDataClient"/> when registering multiple
+    /// client types). The container disposes the client when it shuts down; the host connects and
+    /// disconnects it (for instance from a hosted service).
     /// </remarks>
     public static IServiceCollection AddTransportRClient<T>(
         this IServiceCollection services,
@@ -49,6 +50,7 @@ public static class TransportRClientServiceCollectionExtensions
 
         services.TryAddSingleton<IDataSender<T>>(sp => sp.GetRequiredService<TransportRClient<T>>());
         services.TryAddSingleton<IDataReceiver<T>>(sp => sp.GetRequiredService<TransportRClient<T>>());
+        services.TryAddSingleton<IDataClient>(sp => sp.GetRequiredService<TransportRClient<T>>());
         return services;
     }
 
@@ -65,14 +67,15 @@ public static class TransportRClientServiceCollectionExtensions
     }
 
     /// <summary>
-    /// Registers a singleton <see cref="ByteStreamClient"/> along with <see cref="IByteSender"/>
-    /// and <see cref="IByteReceiver"/>, giving <paramref name="configure"/> access to the
-    /// <see cref="IServiceProvider"/>.
+    /// Registers a singleton <see cref="ByteStreamClient"/> along with <see cref="IByteSender"/>,
+    /// <see cref="IByteReceiver"/>, and <see cref="IDataClient"/>, giving <paramref name="configure"/>
+    /// access to the <see cref="IServiceProvider"/>.
     /// </summary>
     /// <remarks>
     /// Automatically wires <see cref="ILoggerFactory"/> and <see cref="TimeProvider"/> from the container
     /// when present before invoking <paramref name="configure"/>. Uses <c>TryAddSingleton</c> (the first
-    /// registration wins). The container disposes the client when it shuts down.
+    /// registration wins, including <see cref="IDataClient"/> when multiple client types are registered).
+    /// The container disposes the client when it shuts down.
     /// </remarks>
     public static IServiceCollection AddByteStreamClient(
         this IServiceCollection services,
@@ -93,6 +96,7 @@ public static class TransportRClientServiceCollectionExtensions
 
         services.TryAddSingleton<IByteSender>(sp => sp.GetRequiredService<ByteStreamClient>());
         services.TryAddSingleton<IByteReceiver>(sp => sp.GetRequiredService<ByteStreamClient>());
+        services.TryAddSingleton<IDataClient>(sp => sp.GetRequiredService<ByteStreamClient>());
         return services;
     }
 

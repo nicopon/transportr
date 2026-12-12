@@ -3,7 +3,7 @@ namespace TransportR.Client;
 /// <summary>
 /// Base interface for TransportR clients that can connect to and disconnect from a hub.
 /// </summary>
-public interface IDataClient
+public interface IDataClient : IAsyncDisposable
 {
     /// <summary>
     /// Gets the unique identifier for this client.
@@ -20,6 +20,76 @@ public interface IDataClient
     /// again.
     /// </exception>
     Task ConnectAsync(IEnumerable<string>? groups = null, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Registers this client with the hub again, now: the groups its identity holds at this instant,
+    /// and the token its provider gives now, under the same <see cref="ClientId"/>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// For a host that owns the rights of its clients and changes them while they run. The hub writes a
+    /// client's groups when it registers and when it renews its token, so until one of those a client
+    /// keeps the groups it had; this is the third occasion, at the host's choosing.
+    /// </para>
+    /// <para>
+    /// Transfers in flight are not interrupted: the client registers on a new stream before the old one
+    /// closes, and nothing else restarts. The hub judges them again against the new groups, as it does
+    /// at every renewal, and ends those the new groups no longer let reach each other. A client with no
+    /// token provider (dev mode, a static token) registers again with the groups it was given, and
+    /// presents no token.
+    /// </para>
+    /// <para>
+    /// It returns once the hub has recorded both the registration and the token. Nothing has been
+    /// written when the token provider fails (its exception is raised) or when the identity holds no
+    /// group (a <see cref="HubRequestFailedException"/>): the registration the hub had
+    /// stays. A hub that turns the token away after the registration is raised as an
+    /// <see cref="HttpRequestException"/>, and the client keeps presenting the token it holds, as it does
+    /// after a restart. Refreshes, the registration the presence heartbeat makes when the hub has
+    /// forgotten the client, and the heartbeat itself take turns (a beat that finds one under way is
+    /// skipped); the renewal is ordered against the push by the renewer, which makes one attempt at a time.
+    /// </para>
+    /// <para>
+    /// While the connection is being started again, the refresh is that start, made at once: the hub
+    /// answers it as it answers a registration, so the identity holding no group is raised as a
+    /// <see cref="HubRequestFailedException"/> here too. The client goes on starting the connection
+    /// again whatever the outcome. That start first waits for an attempt the client is already making,
+    /// and gives a hub that does not answer the stream's silence limit (30 s):
+    /// <paramref name="cancellationToken"/> cuts both sooner, but not the token provider, which the
+    /// refresh asks first.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">
+    /// The client is not connected: it has not connected, has disconnected, or its connection is being
+    /// started again and the hub could not be reached (the cause is the inner exception). Whether to
+    /// wait and call again is the caller's.
+    /// </exception>
+    Task RefreshRegistrationAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Asks the hub whether it still holds a registration for this client's connection: the answer
+    /// the presence heartbeat acts on, for a host that wants it now.
+    /// </summary>
+    /// <returns>
+    /// <c>false</c> when the hub has forgotten the connection (a hub that restarted, a registration
+    /// evicted, another stream of the same identity that took it over). The next presence heartbeat
+    /// registers the client again; <see cref="RefreshRegistrationAsync"/> does it at once.
+    /// </returns>
+    /// <remarks>
+    /// Waits for a registration under way, so that a client being registered again is not reported
+    /// as unknown in the middle of it. The wait lasts as long as that registration does, a refresh
+    /// waiting on its token provider included: <paramref name="cancellationToken"/> bounds it.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">
+    /// The client is not connected: it has not connected, its <see cref="ConnectAsync"/> failed, it has
+    /// disconnected, or its connection is being started again. In that last case only, the client
+    /// registers by itself once the connection is back, which a hub that refuses it never lets happen:
+    /// <see cref="RefreshRegistrationAsync"/> asks the hub, and tells that refusal from a hub out of reach.
+    /// </exception>
+    /// <exception cref="HttpRequestException">
+    /// The hub could not be asked, or a 404 came back without <see cref="WireRoutes.RefusedHeader"/>:
+    /// no TransportR route served the request.
+    /// </exception>
+    Task<bool> IsRegisteredAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Disconnects from the hub and cleans up all active sessions. The client cannot connect again

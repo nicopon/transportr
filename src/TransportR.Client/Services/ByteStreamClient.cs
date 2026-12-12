@@ -110,11 +110,11 @@ public sealed class ByteStreamClient : IByteSender, IByteReceiver, IAsyncDisposa
     public Task ConnectAsync(IEnumerable<string>? groups = null, CancellationToken cancellationToken = default)
         => _connection.ConnectAsync(groups, cancellationToken);
 
-    /// <inheritdoc cref="TransportRClient{T}.RefreshRegistrationAsync"/>
+    /// <inheritdoc />
     public Task RefreshRegistrationAsync(CancellationToken cancellationToken = default)
         => _connection.RefreshRegistrationAsync(cancellationToken);
 
-    /// <inheritdoc cref="TransportRClient{T}.IsRegisteredAsync"/>
+    /// <inheritdoc />
     public Task<bool> IsRegisteredAsync(CancellationToken cancellationToken = default)
         => _connection.IsRegisteredAsync(cancellationToken);
 
