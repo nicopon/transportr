@@ -96,7 +96,7 @@ public static class SimpleIdpExtensions
 /// <summary>
 /// DbContext for OpenIddict entities.
 /// </summary>
-public class SimpleIdpDbContext : DbContext
+public sealed class SimpleIdpDbContext : DbContext
 {
     public SimpleIdpDbContext(DbContextOptions<SimpleIdpDbContext> options) : base(options) { }
 }
@@ -105,7 +105,7 @@ public class SimpleIdpDbContext : DbContext
 /// Token endpoint controller for OpenIddict.
 /// </summary>
 [ApiController]
-public class SimpleIdpTokenController : ControllerBase
+public sealed class SimpleIdpTokenController : ControllerBase
 {
     private readonly IOpenIddictApplicationManager _applicationManager;
 
@@ -149,7 +149,7 @@ public class SimpleIdpTokenController : ControllerBase
 /// <summary>
 /// Hosted service that seeds clients on application startup.
 /// </summary>
-public class SimpleIdpClientSeeder : IHostedService
+public sealed class SimpleIdpClientSeeder : IHostedService
 {
     private readonly IServiceProvider _serviceProvider;
 

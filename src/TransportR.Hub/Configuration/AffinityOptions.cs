@@ -3,7 +3,7 @@ namespace TransportR.Hub;
 /// <summary>
 /// Options for affinity detection and handoff.
 /// </summary>
-public class AffinityOptions
+public sealed class AffinityOptions
 {
     /// <summary>
     /// Ordered list of known affinity cookie names to search for.

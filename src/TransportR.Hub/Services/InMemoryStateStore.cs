@@ -7,7 +7,7 @@ namespace TransportR.Hub;
 /// In-memory implementation of IStateStore.
 /// For single-instance deployment or development.
 /// </summary>
-public class InMemoryStateStore : IStateStore
+public sealed class InMemoryStateStore : IStateStore
 {
     private readonly ConcurrentDictionary<Guid, ClientRegistration> _clients = new();
     private readonly ConcurrentDictionary<string, Guid> _connectionIndex = new(); // connectionId -> clientId

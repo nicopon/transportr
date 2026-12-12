@@ -9,7 +9,7 @@ namespace TransportR.Storage.Redis;
 /// IStateStore implementation using Redis.
 /// Handles distributed state with TTL for clients and transfer sessions.
 /// </summary>
-public class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
+public sealed class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
 {
     private readonly IConnectionMultiplexer _redis;
     private readonly bool _ownsConnection;

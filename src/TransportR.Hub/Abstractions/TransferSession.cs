@@ -10,7 +10,7 @@ namespace TransportR.Hub;
 /// <param name="ReceiverId">The client ID of the receiver.</param>
 /// <param name="CreatedAtUtc">When the transfer was initiated.</param>
 /// <param name="ExpiresAtUtc">When the session expires (for cleanup).</param>
-public record TransferSession(
+public sealed record TransferSession(
     string TransferId,
     Guid SenderId,
     Guid ReceiverId,

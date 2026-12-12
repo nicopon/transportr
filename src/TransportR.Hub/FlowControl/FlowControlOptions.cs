@@ -3,7 +3,7 @@ namespace TransportR.Hub;
 /// <summary>
 /// Configuration options for the flow control service.
 /// </summary>
-public class FlowControlOptions
+public sealed class FlowControlOptions
 {
     /// <summary>
     /// Dictionary mapping group names to their access configuration.
@@ -18,7 +18,7 @@ public class FlowControlOptions
 /// <summary>
 /// Defines the access permissions for a group.
 /// </summary>
-public class GroupAccess
+public sealed class GroupAccess
 {
     /// <summary>
     /// List of group names this group can send data to.

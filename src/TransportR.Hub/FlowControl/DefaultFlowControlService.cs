@@ -5,7 +5,7 @@ namespace TransportR.Hub;
 /// <summary>
 /// Default implementation of flow control using a configurable group access dictionary.
 /// </summary>
-public class DefaultFlowControlService : IFlowControlService
+public sealed class DefaultFlowControlService : IFlowControlService
 {
     private readonly FlowControlOptions _options;
     private readonly ILogger<DefaultFlowControlService>? _logger;

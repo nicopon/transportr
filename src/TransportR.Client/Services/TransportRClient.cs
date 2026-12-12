@@ -11,7 +11,7 @@ namespace TransportR.Client;
 /// Client for sending and receiving data transfers.
 /// Acts as a coordinator between ClientConnection, SessionRegistry, and DataSessions.
 /// </summary>
-public partial class TransportRClient<T> : IDataSender<T>, IDataReceiver<T>, IAsyncDisposable
+public sealed class TransportRClient<T> : IDataSender<T>, IDataReceiver<T>, IAsyncDisposable
 {
     /// <inheritdoc />
     public Guid ClientId => _connection.ClientId;

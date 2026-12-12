@@ -3,7 +3,7 @@ namespace TransportR.Hub;
 /// <summary>
 /// Configuration for data plane timeouts and behavior.
 /// </summary>
-public class DataPlaneConfiguration
+public sealed class DataPlaneConfiguration
 {
     /// <summary>
     /// Timeout in seconds for inactive bridges waiting for reconnection.

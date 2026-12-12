@@ -3,7 +3,7 @@ namespace TransportR.Hub;
 /// <summary>
 /// Options for development mode identity provider.
 /// </summary>
-public class DevIdentityOptions
+public sealed class DevIdentityOptions
 {
     /// <summary>
     /// Default groups to assign if client doesn't provide any.

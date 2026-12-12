@@ -4,7 +4,7 @@ namespace TransportR.Auth.SimpleIdp;
 /// <summary>
 /// Configuration options for the embedded SimpleIdp.
 /// </summary>
-public class SimpleIdpOptions
+public sealed class SimpleIdpOptions
 {
     /// <summary>
     /// Token lifetime. Default is 1 hour.
@@ -57,7 +57,7 @@ public class SimpleIdpOptions
 /// <summary>
 /// Represents a client configuration for the SimpleIdp.
 /// </summary>
-public class SimpleIdpClient
+public sealed class SimpleIdpClient
 {
     /// <summary>
     /// The client identifier.

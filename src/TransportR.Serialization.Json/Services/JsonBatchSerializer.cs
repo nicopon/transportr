@@ -24,7 +24,7 @@ namespace TransportR.Serialization.Json;
 /// carries that figure.
 /// </para>
 /// </remarks>
-public class JsonBatchSerializer<T> : IBatchSerializer<T>
+public sealed class JsonBatchSerializer<T> : IBatchSerializer<T>
 {
     private readonly JsonSerializerOptions _options;
     private readonly int _compressionLevel;

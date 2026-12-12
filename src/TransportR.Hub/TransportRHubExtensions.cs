@@ -21,7 +21,7 @@ namespace TransportR.Hub;
 /// <summary>
 /// Builder for configuring TransportR data hub services.
 /// </summary>
-public class DataHubBuilder
+public sealed class DataHubBuilder
 {
     /// <summary>The host's services, for an extension that registers its own.</summary>
     public IServiceCollection Services { get; }

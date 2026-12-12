@@ -16,7 +16,7 @@ namespace TransportR.Hub;
 /// Redis one disappears on a fixed timer whether or not the client is still there.
 /// </para>
 /// </remarks>
-public class ClientRegistryConfiguration
+public sealed class ClientRegistryConfiguration
 {
     /// <summary>
     /// How long a registration whose connection has dropped is kept before eviction.

@@ -8,7 +8,7 @@ namespace TransportR.Hub;
 /// attested. The data plane compares against this rather than <paramref name="ClientId"/>, because
 /// <paramref name="ClientId"/> is the one the client chose.
 /// </param>
-public record ClientIdentity(
+public sealed record ClientIdentity(
     Guid ClientId,
     IReadOnlySet<string> Groups,
     DateTime? TokenExpiry,

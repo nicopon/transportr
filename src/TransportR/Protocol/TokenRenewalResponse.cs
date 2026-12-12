@@ -6,4 +6,4 @@ namespace TransportR;
 /// this value, which is also the one the hub holds it to.
 /// </summary>
 /// <param name="TokenExpiry">Null when the token carries no expiry, and the hub enforces none.</param>
-public sealed record TokenRenewalResponse(DateTime? TokenExpiry);
+internal sealed record TokenRenewalResponse(DateTime? TokenExpiry);

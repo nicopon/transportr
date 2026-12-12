@@ -10,7 +10,7 @@ namespace TransportR;
 /// on purpose; the detail is in the hub log. <see cref="Category"/> tells the failures apart without
 /// reading the message.
 /// </remarks>
-public class HubRequestFailedException : Exception
+public sealed class HubRequestFailedException : Exception
 {
     /// <summary>
     /// Why the request failed. A <see cref="HubRequestFailureCategory.Refused"/> says nothing of the

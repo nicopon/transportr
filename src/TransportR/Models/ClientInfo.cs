@@ -1,9 +1,11 @@
+using System.Text.Json.Serialization;
+
 namespace TransportR;
 
 /// <summary>
 /// Information about a connected client.
 /// </summary>
-public class ClientInfo
+public sealed class ClientInfo
 {
     /// <summary>
     /// Gets or sets the unique client identifier.
@@ -41,4 +43,10 @@ public class ClientInfo
     /// </para>
     /// </remarks>
     public DateTime? DisconnectedAtUtc { get; set; }
+
+    /// <summary>
+    /// <c>true</c> while this client holds an active events stream (<see cref="DisconnectedAtUtc"/> is <c>null</c>).
+    /// </summary>
+    [JsonIgnore]
+    public bool IsConnected => DisconnectedAtUtc is null;
 }

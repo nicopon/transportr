@@ -3,7 +3,7 @@ namespace TransportR.Hub;
 /// <summary>
 /// Options for the decision on whether a client may still act, and for how often it is re-taken.
 /// </summary>
-public class AccessOptions
+public sealed class AccessOptions
 {
     /// <summary>
     /// Seconds a token is still honoured after its <c>exp</c>, for clock drift between the hub and

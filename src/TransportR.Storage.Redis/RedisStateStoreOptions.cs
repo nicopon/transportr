@@ -3,7 +3,7 @@ namespace TransportR.Storage.Redis;
 /// <summary>
 /// Options for <see cref="RedisStateStore"/>.
 /// </summary>
-public class RedisStateStoreOptions
+public sealed class RedisStateStoreOptions
 {
     /// <summary>
     /// Prefix prepended to all Redis keys managed by <see cref="RedisStateStore"/>.

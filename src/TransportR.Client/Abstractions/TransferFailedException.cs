@@ -10,7 +10,7 @@ namespace TransportR.Client;
 /// looking the same, and a completion that returns normally is the sole success signal either side
 /// gets. The handle is dead once this is thrown — dispose it, do not retry on it.
 /// </remarks>
-public class TransferFailedException : Exception
+public sealed class TransferFailedException : Exception
 {
     /// <summary>
     /// The transfer that failed.

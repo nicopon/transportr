@@ -11,7 +11,7 @@ namespace TransportR.Hub;
 /// 'transportr:group:*' scopes and token expiry from the 'exp' claim. A token with no such scope
 /// resolves to an identity with no groups rather than to null.
 /// </remarks>
-public class JwtIdentityProvider : IClientIdentityProvider
+public sealed class JwtIdentityProvider : IClientIdentityProvider
 {
     private const string GroupScopePrefix = "transportr:group:";
 

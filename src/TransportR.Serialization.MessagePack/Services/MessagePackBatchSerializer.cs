@@ -15,7 +15,7 @@ namespace TransportR.Serialization.MessagePack;
 /// to <c>WithSerializer</c>, keeps the 256 MiB default and not the figure of <c>WithMaxBatchBytes</c>:
 /// <c>WithMessagePackSerialization</c> is the one that carries that figure.
 /// </remarks>
-public class MessagePackBatchSerializer<T> : IBatchSerializer<T>
+public sealed class MessagePackBatchSerializer<T> : IBatchSerializer<T>
 {
     private readonly MessagePackSerializerOptions _options;
     private readonly int _maxDecompressedBytes;

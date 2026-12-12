@@ -85,8 +85,8 @@ public static class WireRoutes
     public const string RepliesSegment = "replies";
 
     /// <summary>
-    /// <c>PUT {ClientBase}/{clientId}/token</c>: where a client presents a renewed token, answered with a
-    /// <see cref="TokenRenewalResponse"/>.
+    /// <c>PUT {ClientBase}/{clientId}/token</c>: where a client presents a renewed token, answered with the
+    /// expiry the hub recorded.
     /// </summary>
     public const string TokenSegment = "token";
 

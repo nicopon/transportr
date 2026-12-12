@@ -15,7 +15,7 @@ namespace TransportR.Client;
 /// exists, so the mismatch is a compile error rather than a throw on the first batch.
 /// </remarks>
 /// <typeparam name="T">The type of items transfers built by this builder will carry.</typeparam>
-public class TransportRClientBuilder<T>
+public sealed class TransportRClientBuilder<T>
 {
     private readonly ClientBuilderState _state = new();
     private int _batchSize = 1000;
