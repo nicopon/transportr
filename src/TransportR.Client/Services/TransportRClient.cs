@@ -72,8 +72,16 @@ public sealed class TransportRClient<T> : IDataSender<T>, IDataReceiver<T>, IAsy
         _signaling.SetTransferStartedHandler(handler);
 
     /// <inheritdoc />
+    public void OnTransferStarted(Func<Receive<T>, Task> handler, bool disposeWhenCompleted) =>
+        _signaling.SetTransferStartedHandler(handler, disposeWhenCompleted);
+
+    /// <inheritdoc />
     public void OnSendRequested(Func<Send<T>, Task> handler) =>
         _signaling.SetSendRequestedHandler(handler);
+
+    /// <inheritdoc />
+    public void OnSendRequested(Func<Send<T>, Task> handler, bool disposeWhenCompleted) =>
+        _signaling.SetSendRequestedHandler(handler, disposeWhenCompleted);
 
     /// <inheritdoc />
     public Task ConnectAsync(IEnumerable<string>? groups = null, CancellationToken cancellationToken = default)

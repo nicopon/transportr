@@ -53,6 +53,9 @@ internal class HttpStreamManager : IAsyncDisposable
         /// that failed knows; set with every one, and read for no other outcome.
         /// </summary>
         public TransferFailureCategory Failure { get; init; }
+
+        /// <summary>Public underlying exception for <see cref="StreamOutcome.Fatal"/>, when available.</summary>
+        public Exception? Cause { get; init; }
     }
 
     /// <summary>
@@ -287,7 +290,11 @@ internal class HttpStreamManager : IAsyncDisposable
 
             case WireProtocolViolationException violation:
                 _config.Logger.LogError("Protocol violation, session failed: {Message}", failure.Message);
-                return new StreamResult(StreamOutcome.Fatal, failure.Message) { Failure = FailureOf(violation) };
+                return new StreamResult(StreamOutcome.Fatal, failure.Message)
+                {
+                    Failure = FailureOf(violation),
+                    Cause = UnwrapPublicCause(violation)
+                };
 
             default:
                 _config.Logger.LogWarning("WriteLoop interrupted ({Type}) - Transfer={TransferId}: {Message}", type, _transferId, failure.Message);
@@ -305,6 +312,18 @@ internal class HttpStreamManager : IAsyncDisposable
         EndToEndEncryptionException => TransferFailureCategory.EndToEndEncryptionFailed,
         _ => TransferFailureCategory.ProtocolViolation,
     };
+
+    internal static Exception? UnwrapPublicCause(Exception ex)
+    {
+        for (var current = ex; current is not null; current = current.InnerException)
+        {
+            if (current.GetType().IsVisible)
+            {
+                return current;
+            }
+        }
+        return null;
+    }
 
     private void CountRupture(long openedAt)
     {
@@ -458,7 +477,11 @@ internal class HttpStreamManager : IAsyncDisposable
                 // The peer sent something this version cannot interpret; reconnecting would only
                 // repeat the violation, so this is fatal rather than retryable.
                 _config.Logger.LogError("Protocol violation, session failed: {Message}", ex.Message);
-                return new StreamResult(StreamOutcome.Fatal, ex.Message) { Failure = FailureOf(ex) };
+                return new StreamResult(StreamOutcome.Fatal, ex.Message)
+                {
+                    Failure = FailureOf(ex),
+                    Cause = UnwrapPublicCause(ex)
+                };
             }
             catch (Exception ex)
             {

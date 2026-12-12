@@ -50,7 +50,7 @@ internal class DataSession : IDataSession
     private const string EndedByHub = "The hub ended the transfer before it completed.";
 
     /// <summary>Why a transfer failed, as the calls it ends report it.</summary>
-    private sealed record Failure(TransferFailureCategory Category, string Message);
+    private sealed record Failure(TransferFailureCategory Category, string Message, Exception? Cause = null);
 
     public string TransferId { get; }
     public Guid SenderId => _parties.SenderId;
@@ -101,6 +101,7 @@ internal class DataSession : IDataSession
     // Public properties for GetTransfers()
     public bool IsSender => _isSender;
     public SessionState State => _fsm.CurrentState;
+    public bool IsDisposed => Volatile.Read(ref _disposed) != 0;
     public WriteTransport? WriteTransport => _httpStreamManager.WriteTransport;
     public string? WriteTransportFallback => _httpStreamManager.WriteTransportFallback;
     public bool IsEncrypted => _config.Options.EndToEndEncryption is not null;
@@ -187,7 +188,7 @@ internal class DataSession : IDataSession
         {
             if (IsStopped) return;
 
-            FailTransfer(TransferFailureCategory.UndecodableOrUnserializableBatch, $"A batch could not be serialized: {ex.Message}");
+            FailTransfer(TransferFailureCategory.UndecodableOrUnserializableBatch, $"A batch could not be serialized: {ex.Message}", HttpStreamManager.UnwrapPublicCause(ex));
 
             // The receiver holds every batch up to this one and nothing would tell it the rest is not
             // coming. Abort precedes completing the channel, as on the stall bound.
@@ -381,7 +382,7 @@ internal class DataSession : IDataSession
         }
 
         var failure = _failure!;
-        return new TransferFailedException(TransferId, failure.Category, failure.Message);
+        return new TransferFailedException(TransferId, failure.Category, failure.Message, failure.Cause);
     }
 
     public async Task CompleteAsync(CancellationToken cancellationToken = default)
@@ -518,12 +519,13 @@ internal class DataSession : IDataSession
             {
                 await _fsm.Stopped.WaitAsync(_config.Options.CompleteStallTimeout, _time, cancellationToken);
             }
-            catch (TimeoutException)
+            catch (TimeoutException ex)
             {
                 throw new TransferFailedException(
                     TransferId,
                     TransferFailureCategory.AcknowledgementTimedOut,
-                    "All data was received, but the transfer never finished closing; the sender cannot know it completed.");
+                    "All data was received, but the transfer never finished closing; the sender cannot know it completed.",
+                    ex);
             }
         }
 
@@ -539,21 +541,21 @@ internal class DataSession : IDataSession
     /// on a full window, and the contract has the consumer ask for the outcome only after the
     /// enumeration ends.
     /// </summary>
-    private void FailTransfer(TransferFailureCategory category, string reason)
+    private void FailTransfer(TransferFailureCategory category, string reason, Exception? cause = null)
     {
-        if (RecordFailureAndTransition(category, reason, () => _fsm.TransitionTo(SessionState.Failed)) is { } failure)
+        if (RecordFailureAndTransition(category, reason, () => _fsm.TransitionTo(SessionState.Failed), cause) is { } failure)
         {
-            _batchProcessor.Fail(failure.Category, failure.Message);
+            _batchProcessor.Fail(failure.Category, failure.Message, failure.Cause);
         }
     }
 
-    private Failure? RecordFailureAndTransition(TransferFailureCategory category, string reason, Func<bool> transition)
+    private Failure? RecordFailureAndTransition(TransferFailureCategory category, string reason, Func<bool> transition, Exception? cause = null)
     {
         // A session that already stopped keeps the reason it stopped for. The reason is set before the
         // state moves: whoever polls the state, or is woken by it, reads the reason next.
         if (IsStopped) return null;
 
-        var failure = _failure ??= new Failure(category, reason);
+        var failure = _failure ??= new Failure(category, reason, cause);
         return transition() ? failure : null;
     }
 
@@ -830,7 +832,8 @@ internal class DataSession : IDataSession
                 // answers alike for a transfer it ended or lost and for a client it no longer admits.
                 FailTransfer(
                     result.Outcome == StreamOutcome.Gone ? TransferFailureCategory.EndedByHub : result.Failure,
-                    $"The data stream failed permanently: {result.ErrorMessage}");
+                    $"The data stream failed permanently: {result.ErrorMessage}",
+                    result.Cause);
             }
             else
             {

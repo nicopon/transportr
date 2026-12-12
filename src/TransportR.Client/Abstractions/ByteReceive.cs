@@ -5,7 +5,7 @@ namespace TransportR.Client;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The handler given to <see cref="ByteStreamClient.OnTransferStarted"/> owns the handle and must dispose it; the client
+/// The handler given to <see cref="IByteReceiver.OnTransferStarted(Func{ByteReceive, Task})"/> owns the handle and must dispose it; the client
 /// disposes it in the handler's place only when the handler's task faults or is cancelled after the
 /// handler has returned.
 /// Until it is disposed, the session stays registered with its client, which is what keeps its

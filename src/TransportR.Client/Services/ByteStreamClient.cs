@@ -73,38 +73,21 @@ public sealed class ByteStreamClient : IByteSender, IByteReceiver, IAsyncDisposa
         _signaling.Initialize();
     }
 
-    /// <summary>
-    /// Registers the handler called when a new transfer is initiated targeting this receiver.
-    /// </summary>
-    /// <param name="handler">The handler reading from each transfer handle.</param>
-    /// <remarks>
-    /// Only one handler may be registered per client. Calling this method more than once throws
-    /// <see cref="InvalidOperationException"/>. The handler owns the handle and must dispose it;
-    /// when to attach it, and what a failure of it does, before it returns or after, are as for
-    /// <see cref="IDataReceiver{T}.OnTransferStarted"/>.
-    /// </remarks>
-    /// <exception cref="ArgumentNullException"><paramref name="handler"/> is <c>null</c>.</exception>
-    /// <exception cref="InvalidOperationException">A handler is already registered.</exception>
+    /// <inheritdoc />
     public void OnTransferStarted(Func<ByteReceive, Task> handler) =>
         _signaling.SetTransferStartedHandler(handler);
 
-    /// <summary>
-    /// Registers the handler called when the application hosting the hub opens a transfer from this
-    /// client, rather than this client calling <see cref="InitTransferAsync"/>.
-    /// </summary>
-    /// <param name="handler">The handler sending through each transfer handle.</param>
-    /// <remarks>
-    /// Only one handler may be registered per client. Calling this method more than once throws
-    /// <see cref="InvalidOperationException"/>. The handler owns the handle, as with
-    /// <see cref="OnTransferStarted"/>: it sends through it, completes it and disposes it; what a
-    /// failure of the handler does, before it returns or after, is as for
-    /// <see cref="IDataSender{T}.OnSendRequested"/>. With no handler attached the client refuses such
-    /// transfers, and the host's request fails.
-    /// </remarks>
-    /// <exception cref="ArgumentNullException"><paramref name="handler"/> is <c>null</c>.</exception>
-    /// <exception cref="InvalidOperationException">A handler is already registered.</exception>
+    /// <inheritdoc />
+    public void OnTransferStarted(Func<ByteReceive, Task> handler, bool disposeWhenCompleted) =>
+        _signaling.SetTransferStartedHandler(handler, disposeWhenCompleted);
+
+    /// <inheritdoc />
     public void OnSendRequested(Func<ByteSend, Task> handler) =>
         _signaling.SetSendRequestedHandler(handler);
+
+    /// <inheritdoc />
+    public void OnSendRequested(Func<ByteSend, Task> handler, bool disposeWhenCompleted) =>
+        _signaling.SetSendRequestedHandler(handler, disposeWhenCompleted);
 
     /// <inheritdoc />
     public Task ConnectAsync(IEnumerable<string>? groups = null, CancellationToken cancellationToken = default)

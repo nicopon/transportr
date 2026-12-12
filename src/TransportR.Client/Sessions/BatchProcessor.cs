@@ -593,9 +593,9 @@ internal class BatchProcessor : IAsyncDisposable
     /// once, a consumer once it has taken what was already admitted. Ending the enumeration quietly
     /// instead would tell the consumer it had everything.
     /// </summary>
-    public void Fail(TransferFailureCategory category, string reason)
+    public void Fail(TransferFailureCategory category, string reason, Exception? innerException = null)
     {
-        _sink?.Fail(new TransferFailedException(_transferId, category, reason));
+        _sink?.Fail(new TransferFailedException(_transferId, category, reason, innerException));
         AbandonSender();
     }
 

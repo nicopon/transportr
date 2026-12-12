@@ -750,6 +750,52 @@ public class ByteStreamTransferTests
         Assert.Equal(sender.ClientId, Assert.Single(receiver.GetTransfers()).PeerId);
     }
 
+    [Fact]
+    public async Task OnTransferStarted_And_OnSendRequested_WithDisposeWhenCompleted_ReleaseByteHandlesAutomatically()
+    {
+        using var host = TestHubServerFactory.CreateHost();
+        var handler = host.GetTestServer().CreateHandler();
+        await using var sender = CreateByteClient(handler, batchBytes: 1024);
+        await using var receiver = CreateByteClient(handler, batchBytes: 1024);
+
+        var payload = "auto-disposed-bytes"u8.ToArray();
+        using var received = new MemoryStream();
+        var sentDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var receivedDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        sender.OnSendRequested(async send =>
+        {
+            await send.WriteAsync(payload);
+            await send.CompleteAsync();
+            sentDone.TrySetResult();
+        }, disposeWhenCompleted: true);
+
+        receiver.OnTransferStarted(async receive =>
+        {
+            await receive.CopyToAsync(received);
+            receivedDone.TrySetResult();
+        }, disposeWhenCompleted: true);
+
+        await sender.ConnectAsync();
+        await receiver.ConnectAsync();
+
+        var initiator = host.Services.GetRequiredService<ITransferInitiator>();
+        await initiator.InitTransferAsync(sender.ClientId, receiver.ClientId, TimeSpan.FromSeconds(10));
+
+        await sentDone.Task.WaitAsync(Bound);
+        await receivedDone.Task.WaitAsync(Bound);
+
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while ((sender.GetTransfers().Count > 0 || receiver.GetTransfers().Count > 0) && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+        }
+
+        Assert.Equal(payload, received.ToArray());
+        Assert.Empty(sender.GetTransfers());
+        Assert.Empty(receiver.GetTransfers());
+    }
+
     private sealed class SilentTransferInitHandler(HttpMessageHandler inner) : DelegatingHandler(inner)
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

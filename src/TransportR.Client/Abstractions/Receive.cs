@@ -5,7 +5,7 @@ namespace TransportR.Client;
 /// </summary>
 /// <typeparam name="T">The type of items to receive.</typeparam>
 /// <remarks>
-/// The handler given to <see cref="IDataReceiver{T}.OnTransferStarted"/> owns the handle and must dispose it; the client
+/// The handler given to <see cref="IDataReceiver{T}.OnTransferStarted(Func{Receive{T}, Task})"/> owns the handle and must dispose it; the client
 /// disposes it in the handler's place only when the handler's task faults or is cancelled after the
 /// handler has returned.
 /// Until it is disposed, the session stays registered with its client, which is what keeps its

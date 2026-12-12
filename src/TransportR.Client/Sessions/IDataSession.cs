@@ -51,6 +51,9 @@ internal interface IDataSession : IAsyncDisposable
     /// </summary>
     SessionState State { get; }
 
+    /// <summary>Whether <see cref="IAsyncDisposable.DisposeAsync"/> has been entered on this session.</summary>
+    bool IsDisposed { get; }
+
     /// <summary>What carries this session's write stream; null before it first opens.</summary>
     WriteTransport? WriteTransport { get; }
 

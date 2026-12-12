@@ -529,6 +529,8 @@ public class TransferIntegrationTests
             await send.CompleteAsync();
         }).WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal(TransferFailureCategory.UndecodableOrUnserializableBatch, sent.Category);
+        var innerEx = Assert.IsType<InvalidOperationException>(sent.InnerException);
+        Assert.Equal("Not serializable.", innerEx.Message);
 
         // Told by the Abort, not by a stall bound: well under the 60s default.
         var failure = await Assert.ThrowsAsync<TransferFailedException>(() => consumer.WaitAsync(TimeSpan.FromSeconds(10)));
@@ -1679,12 +1681,13 @@ public class TransferIntegrationTests
     /// <param name="networkHandler">What carries the data streams over the network; the default socket handler if null.</param>
     private TransportRClient<string> CreateClient(
         HttpMessageHandler? handler, string url, Action<ClientOptions>? configure = null,
-        HttpMessageHandler? networkHandler = null, IBatchSerializer<string>? serializer = null)
+        HttpMessageHandler? networkHandler = null, IBatchSerializer<string>? serializer = null,
+        ILogger? logger = null)
     {
         // These transfers run on segments; a WebSocket has its own, in WebSocketTransferTests.
         var options = new ClientOptions { WriteTransportPolicy = TransportR.Client.WriteTransportPolicy.SegmentsOnly };
         configure?.Invoke(options);
-        var logger = NullLogger.Instance; // Can use XunitLogger if needed
+        logger ??= NullLogger.Instance; // Can use XunitLogger if needed
 
         var registry = new SessionRegistry<ClientSession<string>>(logger);
         serializer ??= new TransportR.Serialization.MessagePack.MessagePackBatchSerializer<string>();
@@ -1782,5 +1785,155 @@ public class TransferIntegrationTests
 
         Assert.Empty(host.Services.GetRequiredService<ITransferManager>().GetAllParticipants());
         Assert.Empty(sender.GetTransfers());
+    }
+
+    [Fact]
+    public async Task A_Batch_That_Does_Not_Deserialize_Exposes_Public_InnerException_On_Receiver()
+    {
+        using var host = TestHubServerFactory.CreateHost();
+        var handler = host.GetTestServer().CreateHandler();
+
+        await using var sender = CreateClient(handler, "http://localhost");
+        await using var receiver = CreateClient(handler, "http://localhost", serializer: new ThrowingDeserializer());
+
+        var receiveHandle = new TaskCompletionSource<Receive<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        receiver.OnTransferStarted(receive => { receiveHandle.TrySetResult(receive); return Task.CompletedTask; });
+
+        await sender.ConnectAsync();
+        await receiver.ConnectAsync();
+
+        await using var send = await sender.InitTransferAsync(receiver.ClientId, batchSize: 1);
+        await using var receive = await receiveHandle.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        await send.SendAsync("hello");
+
+        var failure = await Assert.ThrowsAsync<TransferFailedException>(async () =>
+        {
+            await foreach (var _ in receive.ReceiveAsync())
+            {
+            }
+        }).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(TransferFailureCategory.UndecodableOrUnserializableBatch, failure.Category);
+        var innerEx = Assert.IsType<FormatException>(failure.InnerException);
+        Assert.Equal("Bad wire payload.", innerEx.Message);
+    }
+
+    private sealed class ThrowingDeserializer : IBatchSerializer<string>
+    {
+        public Task SerializeBatchAsync(Stream destination, List<string> batch, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+
+        public Task<List<string>?> DeserializeBatchAsync(Stream source, CancellationToken cancellationToken = default)
+            => throw new FormatException("Bad wire payload.");
+    }
+
+    [Fact]
+    public async Task OnTransferStarted_WithoutAwaitUsing_LogsWarning_WhenSessionHasEnded_AndDoesNotWarn_OnHandoff()
+    {
+        using var host = TestHubServerFactory.CreateHost();
+        var handler = host.GetTestServer().CreateHandler();
+
+        var handoffLogs = new LogRecorder();
+        var leakyLogs = new LogRecorder();
+
+        await using var sender = CreateClient(handler, "http://localhost");
+        await using var handoffReceiver = CreateClient(handler, "http://localhost", logger: handoffLogs.Factory.CreateLogger("handoff"));
+        await using var leakyReceiver = CreateClient(handler, "http://localhost", logger: leakyLogs.Factory.CreateLogger("leaky"));
+
+        var handoffHandle = new TaskCompletionSource<Receive<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        handoffReceiver.OnTransferStarted(receive =>
+        {
+            handoffHandle.TrySetResult(receive);
+            return Task.CompletedTask;
+        });
+
+        var leakyDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        leakyReceiver.OnTransferStarted(async receive =>
+        {
+            await foreach (var _ in receive.ReceiveAsync())
+            {
+            }
+            leakyDone.TrySetResult();
+        });
+
+        await sender.ConnectAsync();
+        await handoffReceiver.ConnectAsync();
+        await leakyReceiver.ConnectAsync();
+
+        await using (var send = await sender.InitTransferAsync(handoffReceiver.ClientId, batchSize: 1))
+        {
+            await using var receive = await handoffHandle.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await send.SendAsync("ok");
+            await send.CompleteAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            await foreach (var _ in receive.ReceiveAsync()) { }
+        }
+
+        Assert.False(handoffLogs.Has(LogLevel.Warning, "without disposing its handle"));
+
+        await using (var send = await sender.InitTransferAsync(leakyReceiver.ClientId, batchSize: 1))
+        {
+            await send.SendAsync("ok");
+            await send.CompleteAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        await leakyDone.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var warningDeadline = DateTime.UtcNow.AddSeconds(5);
+        while (!leakyLogs.Has(LogLevel.Warning, "without disposing its handle") && DateTime.UtcNow < warningDeadline)
+        {
+            await Task.Delay(10);
+        }
+
+        Assert.True(leakyLogs.Has(LogLevel.Warning, "without disposing its handle"));
+        Assert.NotEmpty(leakyReceiver.GetTransfers());
+    }
+
+    [Fact]
+    public async Task OnTransferStarted_And_OnSendRequested_WithDisposeWhenCompleted_ReleaseHandlesAutomatically()
+    {
+        using var host = TestHubServerFactory.CreateHost();
+        var handler = host.GetTestServer().CreateHandler();
+
+        await using var sender = CreateClient(handler, "http://localhost");
+        await using var receiver = CreateClient(handler, "http://localhost");
+
+        var sentDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var receivedItems = new List<string>();
+        var receivedDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        sender.OnSendRequested(async send =>
+        {
+            await send.SendAsync(["one", "two"]);
+            await send.CompleteAsync();
+            sentDone.TrySetResult();
+        }, disposeWhenCompleted: true);
+
+        receiver.OnTransferStarted(async receive =>
+        {
+            await foreach (var item in receive.ReceiveAsync())
+            {
+                receivedItems.Add(item);
+            }
+            receivedDone.TrySetResult();
+        }, disposeWhenCompleted: true);
+
+        await sender.ConnectAsync();
+        await receiver.ConnectAsync();
+
+        var initiator = host.Services.GetRequiredService<ITransferInitiator>();
+        await initiator.InitTransferAsync(sender.ClientId, receiver.ClientId, TimeSpan.FromSeconds(10));
+
+        await sentDone.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await receivedDone.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while ((sender.GetTransfers().Count > 0 || receiver.GetTransfers().Count > 0) && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+        }
+
+        Assert.Equal(["one", "two"], receivedItems);
+        Assert.Empty(sender.GetTransfers());
+        Assert.Empty(receiver.GetTransfers());
     }
 }

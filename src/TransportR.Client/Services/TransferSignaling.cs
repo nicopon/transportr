@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using TransportR.Client.Batching;
 using TransportR.Client.Internal;
+using TransportR.Client.Models;
 using TransportR.Client.Sessions;
 using TransportR.Protocol;
 
@@ -30,8 +31,10 @@ internal class TransferSignaling<TSession, TSend, TReceive>
     private readonly Func<TSession, TReceive> _makeReceive;
     private readonly ILogger _logger;
     private readonly int _defaultBatchSize;
-    private Func<TReceive, Task>? _onTransferStarted;
-    private Func<TSend, Task>? _onSendRequested;
+    private sealed record RegisteredHandler<THandler>(THandler Handler, bool DisposeWhenCompleted);
+
+    private RegisteredHandler<Func<TReceive, Task>>? _onTransferStarted;
+    private RegisteredHandler<Func<TSend, Task>>? _onSendRequested;
 
     /// <param name="newSession">
     /// Makes the session of a transfer, given its id, its batch size, the affinity that reached the
@@ -58,17 +61,21 @@ internal class TransferSignaling<TSession, TSend, TReceive>
         _defaultBatchSize = defaultBatchSize;
     }
 
-    public void SetTransferStartedHandler(Func<TReceive, Task> handler) =>
-        SetSingleHandler(ref _onTransferStarted, handler, nameof(IDataReceiver<object>.OnTransferStarted));
+    public void SetTransferStartedHandler(Func<TReceive, Task> handler, bool disposeWhenCompleted = false) =>
+        SetSingleHandler(ref _onTransferStarted, handler, disposeWhenCompleted, nameof(IDataReceiver<object>.OnTransferStarted));
 
-    public void SetSendRequestedHandler(Func<TSend, Task> handler) =>
-        SetSingleHandler(ref _onSendRequested, handler, nameof(IDataSender<object>.OnSendRequested));
+    public void SetSendRequestedHandler(Func<TSend, Task> handler, bool disposeWhenCompleted = false) =>
+        SetSingleHandler(ref _onSendRequested, handler, disposeWhenCompleted, nameof(IDataSender<object>.OnSendRequested));
 
-    private static void SetSingleHandler<THandler>(ref THandler? slot, THandler handler, string methodName)
+    private static void SetSingleHandler<THandler>(
+        ref RegisteredHandler<THandler>? slot,
+        THandler handler,
+        bool disposeWhenCompleted,
+        string methodName)
         where THandler : class
     {
         ArgumentNullException.ThrowIfNull(handler);
-        if (Interlocked.CompareExchange(ref slot, handler, null) is not null)
+        if (Interlocked.CompareExchange(ref slot, new RegisteredHandler<THandler>(handler, disposeWhenCompleted), null) is not null)
         {
             throw new InvalidOperationException($"A handler is already registered for {methodName}.");
         }
@@ -143,8 +150,8 @@ internal class TransferSignaling<TSession, TSend, TReceive>
     {
         // A session acknowledges what it buffers, not what is read: accepted with nobody to read it,
         // the transfer would complete at its sender and its items be lost.
-        var handler = Volatile.Read(ref _onTransferStarted);
-        if (handler == null)
+        var registration = Volatile.Read(ref _onTransferStarted);
+        if (registration == null)
         {
             _logger.LogWarning("Refusing Transfer {TransferId}: no OnTransferStarted handler is attached.", ready.TransferId);
             await ReplyAsync(ready.RequestId, ready.TransferId, CallbackOutcome.Refused, _channel.CookieHeader());
@@ -167,7 +174,7 @@ internal class TransferSignaling<TSession, TSend, TReceive>
             var transfer = _makeReceive(session);
             try
             {
-                Watch(handler(transfer), transfer, ready.TransferId);
+                Watch(registration.Handler(transfer), transfer, session.Session, ready.TransferId, registration.DisposeWhenCompleted);
             }
             catch
             {
@@ -212,8 +219,8 @@ internal class TransferSignaling<TSession, TSend, TReceive>
 
     private async Task HandleRequestSend(RequestSendEvent request)
     {
-        var handler = Volatile.Read(ref _onSendRequested);
-        if (handler == null)
+        var registration = Volatile.Read(ref _onSendRequested);
+        if (registration == null)
         {
             _logger.LogWarning("Refusing Transfer {TransferId}: it was opened by the host, and no OnSendRequested handler is attached.", request.TransferId);
             await ReplyAsync(request.RequestId, request.TransferId, CallbackOutcome.Refused, _channel.CookieHeader());
@@ -225,7 +232,7 @@ internal class TransferSignaling<TSession, TSend, TReceive>
         CallbackOutcome outcome;
         try
         {
-            outcome = await StartHostRequestedSendAsync(request, handler, affinity);
+            outcome = await StartHostRequestedSendAsync(request, registration, affinity);
         }
         catch (Exception ex)
         {
@@ -236,7 +243,10 @@ internal class TransferSignaling<TSession, TSend, TReceive>
         await ReplyAsync(request.RequestId, request.TransferId, outcome, affinity);
     }
 
-    private async Task<CallbackOutcome> StartHostRequestedSendAsync(RequestSendEvent request, Func<TSend, Task> handler, string? affinity)
+    private async Task<CallbackOutcome> StartHostRequestedSendAsync(
+        RequestSendEvent request,
+        RegisteredHandler<Func<TSend, Task>> registration,
+        string? affinity)
     {
         if (_sessionRegistry.ContainsKey(request.TransferId))
         {
@@ -255,7 +265,7 @@ internal class TransferSignaling<TSession, TSend, TReceive>
             var transfer = _makeSend(session);
             try
             {
-                Watch(handler(transfer), transfer, request.TransferId);
+                Watch(registration.Handler(transfer), transfer, session.Session, request.TransferId, registration.DisposeWhenCompleted);
             }
             catch
             {
@@ -289,30 +299,61 @@ internal class TransferSignaling<TSession, TSend, TReceive>
     /// the peer fails on it. A transfer that has ended keeps its outcome, and releasing a handle the
     /// handler had released already does nothing.
     /// </remarks>
-    private void Watch(Task handled, IAsyncDisposable handle, string transferId)
+    private void Watch(
+        Task handled,
+        IAsyncDisposable handle,
+        IDataSession session,
+        string transferId,
+        bool disposeWhenCompleted)
     {
         if (handled.IsCompleted)
         {
             // Raises the fault, or the cancellation as a TaskCanceledException.
             handled.GetAwaiter().GetResult();
+
+            if (disposeWhenCompleted)
+            {
+                _ = DisposeHandleAsync(handle, transferId);
+            }
+            else
+            {
+                WarnIfEndedWithoutDispose(session, transferId);
+            }
             return;
         }
 
-        _ = ReleaseOnFailureAsync(handled, handle, transferId);
+        _ = MonitorHandlerAsync(handled, handle, session, transferId, disposeWhenCompleted);
     }
 
-    private async Task ReleaseOnFailureAsync(Task handled, IAsyncDisposable handle, string transferId)
+    private async Task MonitorHandlerAsync(
+        Task handled,
+        IAsyncDisposable handle,
+        IDataSession session,
+        string transferId,
+        bool disposeWhenCompleted)
     {
+        var failed = false;
         try
         {
             await handled;
-            return;
         }
         catch (Exception ex)
         {
+            failed = true;
             _logger.LogError(ex, "The handler of Transfer {TransferId} failed after it returned; releasing its handle", transferId);
         }
 
+        if (failed || disposeWhenCompleted)
+        {
+            await DisposeHandleAsync(handle, transferId);
+            return;
+        }
+
+        WarnIfEndedWithoutDispose(session, transferId);
+    }
+
+    private async Task DisposeHandleAsync(IAsyncDisposable handle, string transferId)
+    {
         // Nobody awaits this task: what the release raises would go unobserved.
         try
         {
@@ -321,6 +362,16 @@ internal class TransferSignaling<TSession, TSend, TReceive>
         catch (Exception ex)
         {
             _logger.LogError(ex, "Releasing the handle of Transfer {TransferId} failed", transferId);
+        }
+    }
+
+    private void WarnIfEndedWithoutDispose(IDataSession session, string transferId)
+    {
+        if (session.State is SessionState.Completed or SessionState.Failed && !session.IsDisposed)
+        {
+            _logger.LogWarning(
+                "The handler of Transfer {TransferId} finished after the session reached {State} without disposing its handle. Dispose it (await using) or pass disposeWhenCompleted: true.",
+                transferId, session.State);
         }
     }
 

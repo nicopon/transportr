@@ -23,7 +23,14 @@ public sealed class TransferFailedException : Exception
     public TransferFailureCategory Category { get; }
 
     /// <summary>The failure of one transfer, for <paramref name="category"/>.</summary>
-    public TransferFailedException(string transferId, TransferFailureCategory category, string message) : base(message)
+    public TransferFailedException(string transferId, TransferFailureCategory category, string message)
+        : this(transferId, category, message, innerException: null)
+    {
+    }
+
+    /// <summary>The failure of one transfer, for <paramref name="category"/>, caused by <paramref name="innerException"/>.</summary>
+    public TransferFailedException(string transferId, TransferFailureCategory category, string message, Exception? innerException)
+        : base(message, innerException)
     {
         TransferId = transferId;
         Category = category;

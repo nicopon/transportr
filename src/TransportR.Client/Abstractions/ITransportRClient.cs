@@ -140,6 +140,22 @@ public interface IDataReceiver<T> : IDataClient
     /// <exception cref="ArgumentNullException"><paramref name="handler"/> is <c>null</c>.</exception>
     /// <exception cref="InvalidOperationException">A handler is already registered.</exception>
     void OnTransferStarted(Func<Receive<T>, Task> handler);
+
+    /// <summary>
+    /// Registers the handler called when a new transfer is initiated targeting this receiver,
+    /// optionally releasing the handle automatically once the handler's returned task completes.
+    /// </summary>
+    /// <param name="handler">The handler receiving each transfer handle.</param>
+    /// <param name="disposeWhenCompleted">
+    /// When <c>true</c>, the client disposes the handle once the task returned by <paramref name="handler"/>
+    /// completes (do not use with handlers that hand the handle off to background work and return early).
+    /// When <c>false</c>, behaves as <see cref="OnTransferStarted(Func{Receive{T}, Task})"/> and logs a
+    /// warning if the handler finishes after the session has already completed or failed without
+    /// disposing its handle.
+    /// </param>
+    /// <exception cref="ArgumentNullException"><paramref name="handler"/> is <c>null</c>.</exception>
+    /// <exception cref="InvalidOperationException">A handler is already registered.</exception>
+    void OnTransferStarted(Func<Receive<T>, Task> handler, bool disposeWhenCompleted);
 }
 
 /// <summary>
@@ -171,7 +187,7 @@ public interface IDataSender<T> : IDataClient
     /// <remarks>
     /// Only one handler may be registered per client. Calling this method more than once throws
     /// <see cref="InvalidOperationException"/>.
-    /// The handler owns the handle it is given, as with <see cref="IDataReceiver{T}.OnTransferStarted"/>:
+    /// The handler owns the handle it is given, as with <see cref="IDataReceiver{T}.OnTransferStarted(Func{Receive{T}, Task})"/>:
     /// it sends through it, completes it and disposes it. The client answers the hub once the handler has returned
     /// its task, not once that task has ended, so the handshake's timeout bounds only what the
     /// handler does before it returns: it may send in its body, or hand the handle off and return.
@@ -186,6 +202,22 @@ public interface IDataSender<T> : IDataClient
     /// <exception cref="ArgumentNullException"><paramref name="handler"/> is <c>null</c>.</exception>
     /// <exception cref="InvalidOperationException">A handler is already registered.</exception>
     void OnSendRequested(Func<Send<T>, Task> handler);
+
+    /// <summary>
+    /// Registers the handler called when the application hosting the hub opens a transfer from this
+    /// client, optionally releasing the handle automatically once the handler's returned task completes.
+    /// </summary>
+    /// <param name="handler">The handler sending through each transfer handle.</param>
+    /// <param name="disposeWhenCompleted">
+    /// When <c>true</c>, the client disposes the handle once the task returned by <paramref name="handler"/>
+    /// completes (do not use with handlers that hand the handle off to background work and return early).
+    /// When <c>false</c>, behaves as <see cref="OnSendRequested(Func{Send{T}, Task})"/> and logs a
+    /// warning if the handler finishes after the session has already completed or failed without
+    /// disposing its handle.
+    /// </param>
+    /// <exception cref="ArgumentNullException"><paramref name="handler"/> is <c>null</c>.</exception>
+    /// <exception cref="InvalidOperationException">A handler is already registered.</exception>
+    void OnSendRequested(Func<Send<T>, Task> handler, bool disposeWhenCompleted);
 
     /// <summary>
     /// Gets a list of receivers that this client is authorized to send data to.
@@ -231,11 +263,27 @@ public interface IByteReceiver : IDataClient
     /// Only one handler may be registered per client. Calling this method more than once throws
     /// <see cref="InvalidOperationException"/>. The handler owns the handle and must dispose it;
     /// when to attach it, and what a failure of it does, before it returns or after, are as for
-    /// <see cref="IDataReceiver{T}.OnTransferStarted"/>.
+    /// <see cref="IDataReceiver{T}.OnTransferStarted(Func{Receive{T}, Task})"/>.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="handler"/> is <c>null</c>.</exception>
     /// <exception cref="InvalidOperationException">A handler is already registered.</exception>
     void OnTransferStarted(Func<ByteReceive, Task> handler);
+
+    /// <summary>
+    /// Registers the handler called when a new transfer is initiated targeting this receiver,
+    /// optionally releasing the handle automatically once the handler's returned task completes.
+    /// </summary>
+    /// <param name="handler">The handler reading from each transfer handle.</param>
+    /// <param name="disposeWhenCompleted">
+    /// When <c>true</c>, the client disposes the handle once the task returned by <paramref name="handler"/>
+    /// completes (do not use with handlers that hand the handle off to background work and return early).
+    /// When <c>false</c>, behaves as <see cref="OnTransferStarted(Func{ByteReceive, Task})"/> and logs a
+    /// warning if the handler finishes after the session has already completed or failed without
+    /// disposing its handle.
+    /// </param>
+    /// <exception cref="ArgumentNullException"><paramref name="handler"/> is <c>null</c>.</exception>
+    /// <exception cref="InvalidOperationException">A handler is already registered.</exception>
+    void OnTransferStarted(Func<ByteReceive, Task> handler, bool disposeWhenCompleted);
 }
 
 /// <summary>
@@ -265,14 +313,30 @@ public interface IByteSender : IDataClient
     /// <remarks>
     /// Only one handler may be registered per client. Calling this method more than once throws
     /// <see cref="InvalidOperationException"/>. The handler owns the handle, as with
-    /// <see cref="IByteReceiver.OnTransferStarted"/>: it sends through it, completes it and disposes it;
+    /// <see cref="IByteReceiver.OnTransferStarted(Func{ByteReceive, Task})"/>: it sends through it, completes it and disposes it;
     /// what a failure of the handler does, before it returns or after, is as for
-    /// <see cref="IDataSender{T}.OnSendRequested"/>. With no handler attached the client refuses such
+    /// <see cref="IDataSender{T}.OnSendRequested(Func{Send{T}, Task})"/>. With no handler attached the client refuses such
     /// transfers, and the host's request fails.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="handler"/> is <c>null</c>.</exception>
     /// <exception cref="InvalidOperationException">A handler is already registered.</exception>
     void OnSendRequested(Func<ByteSend, Task> handler);
+
+    /// <summary>
+    /// Registers the handler called when the application hosting the hub opens a transfer from this
+    /// client, optionally releasing the handle automatically once the handler's returned task completes.
+    /// </summary>
+    /// <param name="handler">The handler sending through each transfer handle.</param>
+    /// <param name="disposeWhenCompleted">
+    /// When <c>true</c>, the client disposes the handle once the task returned by <paramref name="handler"/>
+    /// completes (do not use with handlers that hand the handle off to background work and return early).
+    /// When <c>false</c>, behaves as <see cref="OnSendRequested(Func{ByteSend, Task})"/> and logs a
+    /// warning if the handler finishes after the session has already completed or failed without
+    /// disposing its handle.
+    /// </param>
+    /// <exception cref="ArgumentNullException"><paramref name="handler"/> is <c>null</c>.</exception>
+    /// <exception cref="InvalidOperationException">A handler is already registered.</exception>
+    void OnSendRequested(Func<ByteSend, Task> handler, bool disposeWhenCompleted);
 
     /// <summary>
     /// Gets a list of receivers that this client is authorized to send data to.

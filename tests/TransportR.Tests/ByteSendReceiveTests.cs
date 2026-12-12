@@ -538,6 +538,7 @@ public class ByteSendReceiveTests
         public string? Affinity => null;
         public bool IsSender => true;
         public SessionState State => SessionState.Streaming;
+        public bool IsDisposed => DisposeCalls > 0;
         public WriteTransport? WriteTransport => null;
         public string? WriteTransportFallback => null;
         public bool IsEncrypted => false;

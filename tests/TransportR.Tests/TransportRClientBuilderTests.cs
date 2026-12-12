@@ -206,6 +206,8 @@ public class TransportRClientBuilderTests
 
         Assert.Throws<InvalidOperationException>(() => client.OnTransferStarted(_ => Task.CompletedTask));
         Assert.Throws<InvalidOperationException>(() => client.OnSendRequested(_ => Task.CompletedTask));
+        Assert.Throws<InvalidOperationException>(() => client.OnTransferStarted(_ => Task.CompletedTask, disposeWhenCompleted: true));
+        Assert.Throws<InvalidOperationException>(() => client.OnSendRequested(_ => Task.CompletedTask, disposeWhenCompleted: true));
     }
 
     [Fact]
