@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.WebSockets;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -52,6 +53,44 @@ public class TerminatedTransferStreamsTests
         Assert.False(
             host.Services.GetRequiredService<UploadEpochs>().TryGet(BridgeManager.KeyFor(TransferId, ConnectionType.Data), epoch, out _),
             "the sender's write stream outlived the transfer");
+    }
+
+    [Fact]
+    public async Task TerminateAsync_WakesControlWebSocketParkedBeforeFirstByte()
+    {
+        await using var host = await AuthenticatedHubServerFactory.StartLoopbackAsync();
+        var store = host.Services.GetRequiredService<IStateStore>();
+        await store.SaveClientAsync(new ClientRegistration(SenderId, "conn-sender", ["test"], null, null, DateTime.UtcNow, Subject: SenderSubject));
+        await store.SaveClientAsync(new ClientRegistration(ReceiverId, "conn-receiver", ["test"], null, null, DateTime.UtcNow, Subject: ReceiverSubject));
+        await host.Services.GetRequiredService<ITransferManager>().RegisterParticipantsAsync(TransferId, SenderId, ReceiverId);
+
+        using var socket = new ClientWebSocket();
+        socket.Options.SetRequestHeader("X-Connection-Type", nameof(ConnectionType.Control));
+        socket.Options.SetRequestHeader("Authorization", $"{AuthenticatedHubServerFactory.Scheme} {ReceiverSubject}");
+
+        var uri = new Uri($"{host.BaseUrl.Replace("http://", "ws://")}{WireRoutes.StreamBase}/{TransferId}/send?{DataPlane.HeartbeatParameter}=15000");
+        await socket.ConnectAsync(uri, CancellationToken.None).WaitAsync(Bound);
+
+        // Complete the text probe, then send no binary byte so the hub parks in WaitForFirstByteAsync.
+        await socket.SendAsync(ReadOnlyMemory<byte>.Empty, WebSocketMessageType.Text, endOfMessage: true, CancellationToken.None).AsTask().WaitAsync(Bound);
+        var probeReply = await socket.ReceiveAsync(new byte[16].AsMemory(), CancellationToken.None).AsTask().WaitAsync(Bound);
+        Assert.Equal(WebSocketMessageType.Text, probeReply.MessageType);
+
+        await host.Services.GetRequiredService<ITransferTerminator>().TerminateAsync(TransferId);
+
+        // Once WaitForFirstByteAsync wakes, SendOverWebSocketAsync exits and disposes the socket.
+        var closed = false;
+        try
+        {
+            var reply = await socket.ReceiveAsync(new byte[16].AsMemory(), CancellationToken.None).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+            closed = reply.MessageType == WebSocketMessageType.Close;
+        }
+        catch (WebSocketException)
+        {
+            closed = true;
+        }
+
+        Assert.True(closed, "the Control WebSocket parked before its first byte stayed open after TerminateAsync");
     }
 
     private static async Task<IHost> CreateHostWithTransferAsync(TimeProvider time)

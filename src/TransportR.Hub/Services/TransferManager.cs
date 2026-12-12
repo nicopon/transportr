@@ -82,7 +82,10 @@ internal class TransferManager : ITransferManager
         // A removal that started after the check above has already cleared the entries just added.
         if (_removing.ContainsKey(transferId))
         {
-            _transfers.TryRemove(new KeyValuePair<string, TransferState>(transferId, tracked));
+            if (_transfers.TryRemove(new KeyValuePair<string, TransferState>(transferId, tracked)))
+            {
+                tracked.SignalEnded();
+            }
             _participants.TryRemove(transferId, out _);
             return null;
         }
@@ -136,7 +139,8 @@ internal class TransferManager : ITransferManager
         _removing[transferId] = 0;
         try
         {
-            var removed = _transfers.TryRemove(transferId, out _);
+            var removed = _transfers.TryRemove(transferId, out var removedState);
+            removedState?.SignalEnded();
             _participants.TryRemove(transferId, out _);
             _lastHeartbeat.TryRemove(transferId, out _);
             await _stateStore.DeleteSessionAsync(transferId).ConfigureAwait(false);
@@ -150,7 +154,8 @@ internal class TransferManager : ITransferManager
 
     public bool Forget(string transferId)
     {
-        var held = _transfers.TryRemove(transferId, out _);
+        var held = _transfers.TryRemove(transferId, out var removedState);
+        removedState?.SignalEnded();
         _participants.TryRemove(transferId, out _);
         _lastHeartbeat.TryRemove(transferId, out _);
         return held;

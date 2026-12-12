@@ -100,6 +100,8 @@ internal record TransferParticipants(Guid SenderId, Guid ReceiverId);
 internal class TransferState
 {
     private readonly TimeProvider _time;
+    private readonly CancellationTokenSource _ended = new();
+    private readonly CancellationToken _endedToken;
 
     public string TransferId { get; }
 
@@ -136,9 +138,27 @@ internal class TransferState
     public TransferState(string transferId, TimeProvider? timeProvider = null)
     {
         _time = timeProvider ?? TimeProvider.System;
+        _endedToken = _ended.Token;
         TransferId = transferId;
         LastActivityUtc = Now;
         LastProgressUtc = LastActivityUtc;
+    }
+
+    /// <summary>
+    /// Fires once the hub drops this transfer (terminated, retired, or reaped), waking any
+    /// stream still waiting for its first byte before joining a bridge.
+    /// </summary>
+    public CancellationToken EndedToken => _endedToken;
+
+    internal void SignalEnded()
+    {
+        try
+        {
+            _ended.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
     }
 
     private DateTime Now => _time.GetUtcNow().UtcDateTime;

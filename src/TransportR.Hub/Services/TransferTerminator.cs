@@ -8,12 +8,15 @@ namespace TransportR.Hub.Services;
 
 internal class TransferTerminator : ITransferTerminator, ITransferRetirer, ITransferReaper
 {
+    private static readonly TimeSpan ControlRetireGrace = TimeSpan.FromSeconds(2);
+
     private readonly ITransferManager _transferManager;
     private readonly BridgeManager _bridgeManager;
     private readonly IStateStore _stateStore;
     private readonly ITransferNotifier _notifier;
     private readonly UploadEpochs _epochs;
     private readonly HubMetrics? _metrics;
+    private readonly TimeProvider _time;
     private readonly ILogger<TransferTerminator> _logger;
 
     public TransferTerminator(
@@ -23,7 +26,8 @@ internal class TransferTerminator : ITransferTerminator, ITransferRetirer, ITran
         ITransferNotifier notifier,
         UploadEpochs epochs,
         ILogger<TransferTerminator> logger,
-        HubMetrics? metrics = null)
+        HubMetrics? metrics = null,
+        TimeProvider? timeProvider = null)
     {
         _transferManager = transferManager;
         _bridgeManager = bridgeManager;
@@ -32,6 +36,7 @@ internal class TransferTerminator : ITransferTerminator, ITransferRetirer, ITran
         _epochs = epochs;
         _logger = logger;
         _metrics = metrics;
+        _time = timeProvider ?? TimeProvider.System;
     }
 
     public Task TerminateAsync(string transferId, CancellationToken cancellationToken = default) =>
@@ -84,10 +89,44 @@ internal class TransferTerminator : ITransferTerminator, ITransferRetirer, ITran
             {
                 _metrics?.RecordTransferEnded(TransferEndReasons.Completed);
             }
+
+            var controlKey = BridgeManager.KeyFor(transferId, ConnectionType.Control);
+            foreach (var bridge in bridges)
+            {
+                if (bridge.BridgeKey != controlKey) continue;
+
+                // Complete first so a parked sender control GET ends cleanly; an active receiver
+                // write stream gets a short grace window to finish Close(4000) or its final segment.
+                var wasActive = bridge.State == BridgeState.Active;
+                bridge.Complete();
+                if (!wasActive)
+                {
+                    bridge.Cancel();
+                    _epochs.Abandon(bridge.BridgeKey);
+                }
+                else
+                {
+                    _ = CancelRetiredControlAfterGraceAsync(bridge);
+                }
+            }
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to retire transfer {TransferId}", transferId);
+        }
+    }
+
+    private async Task CancelRetiredControlAfterGraceAsync(ConnectionBridge control)
+    {
+        try
+        {
+            await Task.Delay(ControlRetireGrace, _time).ConfigureAwait(false);
+            control.Cancel();
+            _epochs.Abandon(control.BridgeKey);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Failed to clean up retired control bridge {BridgeKey}", control.BridgeKey);
         }
     }
 

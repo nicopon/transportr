@@ -81,6 +81,20 @@ public class TransferTerminatorTests
     }
 
     [Fact]
+    public async Task RetireAsync_CompletesParkedControlReceiver_AndCancelsIdleControlBridge()
+    {
+        const string transferId = "transfer-control-retire";
+        await _transferManager.RegisterParticipantsAsync(transferId, Guid.NewGuid(), Guid.NewGuid());
+        var control = _bridgeManager.GetOrCreate(transferId, ConnectionType.Control);
+        var receiverRegistered = control.RegisterReceiverAsync(Stream.Null, Guid.NewGuid());
+
+        await _terminator.RetireAsync(transferId);
+
+        Assert.True(control.CompletionTask.IsCompletedSuccessfully);
+        Assert.False(await receiverRegistered.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
     public async Task RetireAsync_RemovesTheStateBeforeTheBridges()
     {
         // A stream that reopens between the two must find the transfer gone. Were the bridges to go

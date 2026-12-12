@@ -253,7 +253,14 @@ internal sealed class StreamEndpoints
         }
 
         input.JudgeSilence();
-        if (!await input.WaitForFirstByteAsync(context.RequestAborted))
+        var transfer = await _transferManager.TrackAsync(transferId);
+        if (transfer == null)
+        {
+            return;
+        }
+
+        using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, transfer.EndedToken);
+        if (!await input.WaitForFirstByteAsync(waitCts.Token))
         {
             return;
         }
