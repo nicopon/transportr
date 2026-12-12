@@ -164,6 +164,11 @@ public partial class TransportRClient<T> : IDataSender<T>, IDataReceiver<T>, IAs
     /// <inheritdoc />
     public async Task<Send<T>> InitTransferAsync(Guid targetClientId, int? batchSize = null, CancellationToken cancellationToken = default)
     {
+        if (batchSize.HasValue)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(batchSize.Value, 0, nameof(batchSize));
+        }
+
         int size = batchSize ?? _defaultBatchSize;
         _logger.LogInformation("Initiating Transfer to ReceiverId={TargetId} (Size={Size})...", targetClientId, size);
 

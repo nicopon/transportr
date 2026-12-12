@@ -49,7 +49,7 @@ internal class BatchProcessor : IAsyncDisposable
     private SessionEncryption? _encryption;
 
     // Synchronization
-    private TaskCompletionSource? _completeAckReceived;
+    private volatile TaskCompletionSource? _completeAckReceived;
 
     // The receiver's acknowledgement of the Complete it accepted, written again as it is on a reopened
     // stream. Set on the read loop before the closing phase begins, read on a later write loop.
@@ -515,7 +515,13 @@ internal class BatchProcessor : IAsyncDisposable
     {
         // One for the whole closing sequence: the receiver acknowledges once, so a retry that replaced
         // it would lose an acknowledgement landing between two attempts.
-        _completeAckReceived ??= new TaskCompletionSource();
+        if (_completeAckReceived is null)
+        {
+            Interlocked.CompareExchange(
+                ref _completeAckReceived,
+                new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+                null);
+        }
 
         // Send the Last Batch ID so receiver can verify if it missed anything
         var lastBatchId = Volatile.Read(ref _maxBatchIdSent);

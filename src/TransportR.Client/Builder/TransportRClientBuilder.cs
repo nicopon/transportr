@@ -52,6 +52,7 @@ public class TransportRClientBuilder<T>
     /// </summary>
     public TransportRClientBuilder<T> WithBatchSize(int batchSize)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(batchSize, 0, nameof(batchSize));
         _batchSize = batchSize;
         return this;
     }

@@ -1120,6 +1120,7 @@ public class TransferIntegrationTests
             () => sender.InitTransferAsync(receiver.ClientId).WaitAsync(TimeSpan.FromSeconds(20)));
         Assert.Contains("failed to prepare", ex.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(HubRequestFailureCategory.TargetRefusedOrFailedToPrepare, ex.Category);
+        Assert.Empty(receiver.GetTransfers());
     }
 
     [Fact]
@@ -1762,5 +1763,23 @@ public class TransferIntegrationTests
 
             return await base.SendAsync(request, cancellationToken);
         }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public async Task InitTransferAsync_WithNonPositiveBatchSize_ThrowsBeforeContactingHub(int batchSize)
+    {
+        using var host = TestHubServerFactory.CreateHost();
+        var handler = host.GetTestServer().CreateHandler();
+        await using var sender = CreateClient(handler, "http://localhost");
+        await using var receiver = CreateClient(handler, "http://localhost");
+        await sender.ConnectAsync();
+        await receiver.ConnectAsync();
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => sender.InitTransferAsync(receiver.ClientId, batchSize: batchSize));
+
+        Assert.Empty(host.Services.GetRequiredService<ITransferManager>().GetAllParticipants());
+        Assert.Empty(sender.GetTransfers());
     }
 }

@@ -335,4 +335,44 @@ public class BatchAccumulatorTests
         Assert.Equal(1, slots.CurrentCount);
         Assert.Equal(1, releases);
     }
+
+    [Fact]
+    public async Task Abandon_And_Dispose_DisposeUnreadItems_WithoutOverReleasingSlots()
+    {
+        using var slots = new SemaphoreSlim(2, 2);
+        var releases = 0;
+        using var accumulator = new BatchAccumulator<TrackedDisposable>(
+            batchSize: 2,
+            flushIntervalMs: 60000,
+            inFlightSlots: slots,
+            releaseSlot: () =>
+            {
+                Interlocked.Increment(ref releases);
+                slots.Release();
+            });
+
+        var item1 = new TrackedDisposable();
+        var item2 = new TrackedDisposable();
+        var item3 = new TrackedDisposable();
+
+        await accumulator.AddAsync(item1);
+        await accumulator.AddAsync(item2); // Flushed to channel -> takes 1 slot
+        await accumulator.AddAsync(item3); // Remains pending -> takes 0 slots
+        Assert.Equal(1, slots.CurrentCount);
+
+        accumulator.Abandon();
+        accumulator.Dispose();
+
+        Assert.Equal(1, item1.Disposed);
+        Assert.Equal(1, item2.Disposed);
+        Assert.Equal(1, item3.Disposed);
+        Assert.Equal(1, releases);
+        Assert.Equal(2, slots.CurrentCount);
+    }
+
+    private sealed class TrackedDisposable : IDisposable
+    {
+        public int Disposed;
+        public void Dispose() => Interlocked.Increment(ref Disposed);
+    }
 }

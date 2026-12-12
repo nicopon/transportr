@@ -566,6 +566,34 @@ public class BatchProcessorTests
         Assert.Equal(2, processor.UnackedCount);
     }
 
+    [Fact]
+    public async Task WaitForCompleteAckAsync_ContinuationRunsAsynchronously()
+    {
+        await using var processor = CreateProcessor();
+        await processor.StartSenderAsync(CancellationToken.None);
+        await processor.SendCompleteSignalAsync();
+
+        using var blockContinuation = new ManualResetEventSlim(initialState: false);
+        var continuation = processor.WaitForCompleteAckAsync(CancellationToken.None).ContinueWith(
+            _ => blockContinuation.Wait(TimeSpan.FromSeconds(5)),
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+
+        var ack = Task.Run(() => processor.ProcessChunkAsync(ChunkHeader.CreateControl(_transferId, 0, ChunkType.CompleteAck), payload: null));
+        try
+        {
+            Assert.Same(ack, await Task.WhenAny(ack, Task.Delay(TimeSpan.FromMilliseconds(500))));
+            await ack;
+        }
+        finally
+        {
+            blockContinuation.Set();
+        }
+
+        await continuation.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
     // A batch reaches the outgoing channel after it is registered, so reading it is waiting for its
     // registration. Nothing else reads the channel in these tests.
     private static async Task ReadOutgoingAsync(TestBatchProcessor<string> processor, int count)

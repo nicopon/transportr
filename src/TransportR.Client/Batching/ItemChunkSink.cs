@@ -41,9 +41,10 @@ internal sealed class ItemChunkSink<T>(ReceiveBuffer<T> buffer, IBatchSerializer
     public void Fail(Exception error) => buffer.Complete(error);
 
     /// <remarks>
-    /// Nothing to return: decoded items hold no pooled memory, and they stay the consumer's to take.
+    /// Disposes any unread items that hold off-heap resources (such as Arrow record batches) once
+    /// the session has ended.
     /// </remarks>
-    public void DiscardUnread() { }
+    public void DiscardUnread() => buffer.Drain(static item => (item as IDisposable)?.Dispose());
 
     public IAsyncEnumerable<T> ReadItemsAsync(CancellationToken ct) => buffer.ReadAllAsync(ct);
 

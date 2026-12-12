@@ -40,6 +40,16 @@ public class TransportRClientBuilderTests
         Assert.Throws<ArgumentOutOfRangeException>(() => builder.WithBatchTimeout(TimeSpan.FromMilliseconds(milliseconds)));
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-5)]
+    public void WithBatchSize_RefusesAtTheCall_ASizeThatIsNotPositive(int batchSize)
+    {
+        var builder = Builder();
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => builder.WithBatchSize(batchSize));
+    }
+
     // The longest wait the runtime's timers take, which is how the session waits on the delay.
     private static readonly TimeSpan LongestAcknowledgementTimeout = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
 

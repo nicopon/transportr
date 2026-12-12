@@ -6,8 +6,8 @@ namespace TransportR.Client.Batching;
 /// </summary>
 /// <remarks>
 /// A batch's in-flight slot is taken when it is handed off, before the worker serializes it.
-/// Releasing gives nothing back: a batch in the channel is the worker's, which still sends it, and
-/// the batch being filled holds no slot yet.
+/// Releasing gives back any unread batches' slots and disposes any <see cref="IDisposable"/> items
+/// left in them or in the pending batch.
 /// </remarks>
 internal class BatchAccumulator<T> : Accumulator<List<T>>
 {
@@ -40,6 +40,9 @@ internal class BatchAccumulator<T> : Accumulator<List<T>>
         await Lock.WaitAsync(ct);
         try
         {
+            if (IsReleased)
+                throw new OperationCanceledException("The accumulator no longer accepts items.");
+
             if (_items.Count == 0) EnsureBatchIdAvailable();
             _items.Add(item);
             if (_items.Count >= _batchSize)
@@ -63,6 +66,9 @@ internal class BatchAccumulator<T> : Accumulator<List<T>>
         {
             foreach (var item in items)
             {
+                if (IsReleased)
+                    throw new OperationCanceledException("The accumulator no longer accepts items.");
+
                 if (_items.Count == 0) EnsureBatchIdAvailable();
                 _items.Add(item);
                 if (_items.Count >= _batchSize)
@@ -104,8 +110,62 @@ internal class BatchAccumulator<T> : Accumulator<List<T>>
         }
         catch
         {
+            DisposeItems(batchToSend);
             if (HasWindow) _releaseSlot?.Invoke();
             throw;
+        }
+    }
+
+    protected override void OnReleased()
+    {
+        if (Lock.Wait(0))
+        {
+            try
+            {
+                DiscardLocked();
+            }
+            finally
+            {
+                Lock.Release();
+            }
+        }
+        else
+        {
+            _ = DiscardHeldAsync();
+        }
+    }
+
+    private async Task DiscardHeldAsync()
+    {
+        await Lock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            DiscardLocked();
+        }
+        finally
+        {
+            Lock.Release();
+        }
+    }
+
+    private void DiscardLocked()
+    {
+        DisposeItems(_items);
+        _items.Clear();
+
+        // Only batches already flushed to the channel took an in-flight slot; _items did not.
+        while (BatchReader.TryRead(out var unread))
+        {
+            DisposeItems(unread.Batch);
+            if (HasWindow) _releaseSlot?.Invoke();
+        }
+    }
+
+    private static void DisposeItems(List<T> items)
+    {
+        foreach (var item in items)
+        {
+            (item as IDisposable)?.Dispose();
         }
     }
 }

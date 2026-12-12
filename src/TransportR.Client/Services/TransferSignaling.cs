@@ -157,19 +157,32 @@ internal class TransferSignaling<TSession, TSend, TReceive>
         // will be: the session takes the client's own affinity as it is now.
         var affinity = _channel.CookieHeader();
         CallbackOutcome outcome;
+        TSession? session = null;
         try
         {
             var parties = new TransferParties(ready.SenderId, _channel.ClientId);
-            var session = _sessionRegistry.GetOrAdd(ready.TransferId, id => _newSession(id, _defaultBatchSize, affinity, parties));
+            session = _sessionRegistry.GetOrAdd(ready.TransferId, id => _newSession(id, _defaultBatchSize, affinity, parties));
             await session.Session.StartReceiverAsync();
 
             var transfer = _makeReceive(session);
-            Watch(handler(transfer), transfer, ready.TransferId);
+            try
+            {
+                Watch(handler(transfer), transfer, ready.TransferId);
+            }
+            catch
+            {
+                await transfer.DisposeAsync();
+                throw;
+            }
 
             outcome = CallbackOutcome.Accepted;
         }
         catch (Exception ex)
         {
+            if (session != null)
+            {
+                await session.Session.DisposeAsync();
+            }
             _logger.LogError(ex, "Could not take Transfer {TransferId}", ready.TransferId);
             outcome = CallbackOutcome.Failed;
         }
@@ -232,25 +245,37 @@ internal class TransferSignaling<TSession, TSend, TReceive>
 
         _logger.LogDebug("Starting requested send session: TransferId={TransferId}, ReceiverId={ReceiverId}", request.TransferId, request.ReceiverId);
 
-        var parties = new TransferParties(_channel.ClientId, request.ReceiverId);
-        var session = _sessionRegistry.GetOrAdd(request.TransferId, id => _newSession(id, _defaultBatchSize, affinity, parties));
-        await session.Session.StartSenderAsync();
-
-        var transfer = _makeSend(session);
+        TSession? session = null;
         try
         {
-            Watch(handler(transfer), transfer, request.TransferId);
+            var parties = new TransferParties(_channel.ClientId, request.ReceiverId);
+            session = _sessionRegistry.GetOrAdd(request.TransferId, id => _newSession(id, _defaultBatchSize, affinity, parties));
+            await session.Session.StartSenderAsync();
+
+            var transfer = _makeSend(session);
+            try
+            {
+                Watch(handler(transfer), transfer, request.TransferId);
+            }
+            catch
+            {
+                // The hub abandons the transfer on this failure and cancels the receiver. The handle's
+                // owner is the handler that just failed, so nothing else would release this side;
+                // should the handler dispose it later, a second dispose does nothing.
+                await transfer.DisposeAsync();
+                throw;
+            }
+
+            return CallbackOutcome.Accepted;
         }
         catch
         {
-            // The hub abandons the transfer on this failure and cancels the receiver. The handle's
-            // owner is the handler that just failed, so nothing else would release this side;
-            // should the handler dispose it later, a second dispose does nothing.
-            await transfer.DisposeAsync();
+            if (session != null)
+            {
+                await session.Session.DisposeAsync();
+            }
             throw;
         }
-
-        return CallbackOutcome.Accepted;
     }
 
     /// <summary>

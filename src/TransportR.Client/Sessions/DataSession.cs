@@ -176,8 +176,7 @@ internal class DataSession : IDataSession
         };
         _batchProcessor.OnAbortReceived += (reason) =>
         {
-            _failure = new Failure(TransferFailureCategory.AbandonedByPeer, reason.Describe());
-            if (_fsm.OnAborted())
+            if (RecordFailureAndTransition(TransferFailureCategory.AbandonedByPeer, reason.Describe(), _fsm.OnAborted) is not null)
             {
                 _config.Logger.LogWarning(
                     "Received Abort ({Reason}) - transfer failed (Transfer={TransferId})", reason, TransferId);
@@ -192,8 +191,7 @@ internal class DataSession : IDataSession
 
             // The receiver holds every batch up to this one and nothing would tell it the rest is not
             // coming. Abort precedes completing the channel, as on the stall bound.
-            AbortPeer(AbortReason.SerializationFailed);
-            _batchProcessor.CompleteSenderChannel();
+            AbortPeerAndCloseSenderChannel(AbortReason.SerializationFailed);
         };
 
         _heartbeatTask = RunHeartbeatLoopAsync(_cts.Token);
@@ -336,10 +334,11 @@ internal class DataSession : IDataSession
     /// </summary>
     private void FailOnAcknowledgementStall(string message)
     {
-        _failure ??= new Failure(TransferFailureCategory.AcknowledgementTimedOut, message);
-        _fsm.TransitionTo(SessionState.Failed);
-        AbortPeer(AbortReason.AcknowledgementTimeout);
-        _batchProcessor.CompleteSenderChannel();
+        RecordFailureAndTransition(
+            TransferFailureCategory.AcknowledgementTimedOut,
+            message,
+            () => _fsm.TransitionTo(SessionState.Failed));
+        AbortPeerAndCloseSenderChannel(AbortReason.AcknowledgementTimeout);
         _batchProcessor.AbandonSender();
     }
 
@@ -542,15 +541,26 @@ internal class DataSession : IDataSession
     /// </summary>
     private void FailTransfer(TransferFailureCategory category, string reason)
     {
-        // A session that already stopped keeps the reason it stopped for. The reason is set before the
-        // state moves: whoever polls the state, or is woken by it, reads the reason next.
-        if (IsStopped) return;
-
-        var failure = _failure ??= new Failure(category, reason);
-        if (_fsm.TransitionTo(SessionState.Failed))
+        if (RecordFailureAndTransition(category, reason, () => _fsm.TransitionTo(SessionState.Failed)) is { } failure)
         {
             _batchProcessor.Fail(failure.Category, failure.Message);
         }
+    }
+
+    private Failure? RecordFailureAndTransition(TransferFailureCategory category, string reason, Func<bool> transition)
+    {
+        // A session that already stopped keeps the reason it stopped for. The reason is set before the
+        // state moves: whoever polls the state, or is woken by it, reads the reason next.
+        if (IsStopped) return null;
+
+        var failure = _failure ??= new Failure(category, reason);
+        return transition() ? failure : null;
+    }
+
+    private void AbortPeerAndCloseSenderChannel(AbortReason reason)
+    {
+        AbortPeer(reason);
+        _batchProcessor.CompleteSenderChannel();
     }
 
     /// <summary>
@@ -566,15 +576,9 @@ internal class DataSession : IDataSession
 
     public async Task EndByHubAsync()
     {
-        // A session that already stopped keeps the reason it stopped for. The reason is set before the
-        // state moves: whoever polls the state reads the reason next.
-        if (!IsStopped)
+        if (RecordFailureAndTransition(TransferFailureCategory.EndedByHub, EndedByHub, _fsm.OnEndedByHub) is { } failure)
         {
-            var failure = _failure ??= new Failure(TransferFailureCategory.EndedByHub, EndedByHub);
-            if (_fsm.OnEndedByHub())
-            {
-                _batchProcessor.Fail(failure.Category, failure.Message);
-            }
+            _batchProcessor.Fail(failure.Category, failure.Message);
         }
 
         // Failed, the session is past OnReleased: nothing is queued to the peer, which the hub told itself.

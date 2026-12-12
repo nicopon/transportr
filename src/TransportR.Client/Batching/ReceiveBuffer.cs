@@ -114,6 +114,7 @@ internal sealed class ReceiveBuffer<T>
         }
         catch
         {
+            DisposeItems(items);
             Release(items: 0, wireBytes);
             throw;
         }
@@ -141,6 +142,7 @@ internal sealed class ReceiveBuffer<T>
         {
             // Only teardown reaches here, and nothing will be resent into a completed buffer.
             // What made it in is the consumer's to release; what did not is ours.
+            DisposeItems(items, written);
             var published = written == 0 ? 0 : firstShare + (written - 1) * share;
             Release(items.Count - written, wireBytes - published);
             throw;
@@ -276,6 +278,14 @@ internal sealed class ReceiveBuffer<T>
     /// barrier, which is not worth an unattributed few percent on a path where the bound
     /// usually never binds at all.
     /// </remarks>
+    private static void DisposeItems(List<T> items, int startIndex = 0)
+    {
+        for (var i = startIndex; i < items.Count; i++)
+        {
+            (items[i] as IDisposable)?.Dispose();
+        }
+    }
+
     private void Release(int items, long bytes)
     {
         if (_maxItems is null && _maxBytes is null) return;
