@@ -210,7 +210,7 @@ public class SegmentedWriteStreamTests
     {
         public HttpClient HttpClient { get; } = new(hub);
 
-        public Task<string?> GetAccessTokenAsync(bool forceRefresh = false) =>
+        public Task<string?> GetAccessTokenAsync(bool forceRefresh = false, CancellationToken cancellationToken = default) =>
             Task.FromResult<string?>(forceRefresh ? "renewed" : "initial");
     }
 }

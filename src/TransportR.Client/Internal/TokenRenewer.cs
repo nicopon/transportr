@@ -253,13 +253,13 @@ internal sealed class TokenRenewer : IAsyncDisposable
 
         if (token == null && pushCurrent)
         {
-            token = await _tokens.GetAccessTokenAsync();
+            token = await _tokens.GetAccessTokenAsync(cancellationToken: ct);
         }
         else if (token == null)
         {
             try
             {
-                token = await _tokens.AcquireTokenAsync();
+                token = await _tokens.AcquireTokenAsync(ct);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

@@ -184,7 +184,7 @@ internal sealed class WriteTransportProbe : IAsyncDisposable
                 request.Headers.TryAddWithoutValidation("Cookie", cookies);
             }
 
-            if (await _transport.GetAccessTokenAsync(refreshed) is { Length: > 0 } accessToken)
+            if (await _transport.GetAccessTokenAsync(refreshed, token) is { Length: > 0 } accessToken)
             {
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
             }

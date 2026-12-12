@@ -121,7 +121,7 @@ public sealed class ByteStreamClientBuilder
     }
 
     /// <inheritdoc cref="TransportRClientBuilder{T}.WithTokenProvider"/>
-    public ByteStreamClientBuilder WithTokenProvider(Func<Task<string>> provider)
+    public ByteStreamClientBuilder WithTokenProvider(Func<CancellationToken, Task<string>> provider)
     {
         _state.SetTokenProvider(provider);
         return this;
@@ -129,7 +129,7 @@ public sealed class ByteStreamClientBuilder
 
     /// <inheritdoc cref="TransportRClientBuilder{T}.WithTokenProviderFactory"/>
     internal ByteStreamClientBuilder WithTokenProviderFactory(
-        Func<HttpMessageHandler, ILoggerFactory, TimeProvider, (Func<Task<string>> Provider, IDisposable? Lifetime)> factory)
+        Func<HttpMessageHandler, ILoggerFactory, TimeProvider, (Func<CancellationToken, Task<string>> Provider, IDisposable? Lifetime)> factory)
     {
         _state.SetTokenProviderFactory(factory);
         return this;

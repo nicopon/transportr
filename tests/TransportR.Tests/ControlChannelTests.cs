@@ -237,7 +237,7 @@ public class ControlChannelTests
         // Arrange
         var options = new ClientOptions();
         int callCount = 0;
-        Func<Task<string>> provider = () =>
+        Func<CancellationToken, Task<string>> provider = _ =>
         {
             callCount++;
             return Task.FromResult($"token_{callCount}");
@@ -266,7 +266,7 @@ public class ControlChannelTests
         // Arrange
         var options = new ClientOptions();
         int callCount = 0;
-        Func<Task<string>> provider = () =>
+        Func<CancellationToken, Task<string>> provider = _ =>
         {
             callCount++;
             return Task.FromResult($"token_{callCount}");
@@ -310,7 +310,7 @@ public class ControlChannelTests
         await channel.DisposeAsync();
     }
 
-    private static ControlChannel Create(ClientOptions options, Func<Task<string>>? provider = null) =>
+    private static ControlChannel Create(ClientOptions options, Func<CancellationToken, Task<string>>? provider = null) =>
         new("http://hub", Guid.NewGuid(), new HttpClient(), options, NullLogger.Instance, initialAccessToken: null, tokenProvider: provider);
 
     /// <summary>

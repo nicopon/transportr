@@ -36,7 +36,7 @@ internal static class ProvenWebSocket
         var refreshed = false;
         while (true)
         {
-            var accessToken = await transport.GetAccessTokenAsync(refreshed);
+            var accessToken = await transport.GetAccessTokenAsync(refreshed, token);
             var socket = newSocket(accessToken);
             using var opening = new LinkedTimeout(bound, time, token);
 

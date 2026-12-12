@@ -91,7 +91,7 @@ public class ClientTimeProviderTests
 
         var subject = $"client-{Guid.NewGuid()}";
         var issuedCount = 0;
-        var provider = () =>
+        var provider = (CancellationToken _) =>
         {
             var count = Interlocked.Increment(ref issuedCount);
             var expiry = count == 1

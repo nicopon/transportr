@@ -50,7 +50,7 @@ public class FailClosedTests
             if (flowControl != null) hub.Services.AddSingleton<IFlowControlService>(new Rules(flowControl));
         });
 
-    private static async Task<Pair> OpenTransferAsync(LoopbackHost host, TokenSource senderTokens, Func<Task<string>>? senderProvider = null)
+    private static async Task<Pair> OpenTransferAsync(LoopbackHost host, TokenSource senderTokens, Func<CancellationToken, Task<string>>? senderProvider = null)
     {
         var receiverTokens = new TokenSource("fail-closed-receiver", TimeSpan.FromHours(1));
         var sender = TestClients.Create(null, host.BaseUrl, senderProvider ?? senderTokens.GetAsync);
@@ -108,9 +108,9 @@ public class FailClosedTests
         var tokens = new TokenSource("fail-closed-sender", TimeSpan.FromSeconds(4));
         var calls = 0;
         var recovered = false;
-        Task<string> Provider() => Interlocked.Increment(ref calls) > 1 && !Volatile.Read(ref recovered)
+        Task<string> Provider(CancellationToken ct) => Interlocked.Increment(ref calls) > 1 && !Volatile.Read(ref recovered)
             ? throw new InvalidOperationException("The identity provider is down.")
-            : tokens.GetAsync();
+            : tokens.GetAsync(ct);
 
         await using var pair = await OpenTransferAsync(host, tokens, Provider);
         var connection = (await store.GetClientAsync(pair.Sender.ClientId))!.ConnectionId;

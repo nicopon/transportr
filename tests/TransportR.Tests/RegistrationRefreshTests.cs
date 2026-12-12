@@ -466,7 +466,7 @@ public class RegistrationRefreshTests
 
         public bool NextIsExpired { get; set; }
 
-        public Task<string> GetAsync()
+        public Task<string> GetAsync(CancellationToken cancellationToken = default)
         {
             if (Failure is { } failure) throw failure;
 

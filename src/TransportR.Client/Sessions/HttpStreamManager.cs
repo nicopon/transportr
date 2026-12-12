@@ -403,7 +403,7 @@ internal class HttpStreamManager : IAsyncDisposable
                 using var request = NewRequest(HttpMethod.Get, $"{_dataUrl}/{_transferId}/{WireRoutes.ReceiveSegment}", type);
 
                 // Add Authorization Header
-                var tokenStr = await _transport.GetAccessTokenAsync(forceRefresh);
+                var tokenStr = await _transport.GetAccessTokenAsync(forceRefresh, token);
                 if (!string.IsNullOrEmpty(tokenStr))
                 {
                     request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenStr);
@@ -495,7 +495,7 @@ internal class HttpStreamManager : IAsyncDisposable
                 request.VersionPolicy = HttpVersionPolicy.RequestVersionExact;
                 AddAffinity(request);
 
-                var token = await _transport.GetAccessTokenAsync(forceRefresh: refreshed).WaitAsync(cts.Token);
+                var token = await _transport.GetAccessTokenAsync(forceRefresh: refreshed, cancellationToken: cts.Token);
                 if (!string.IsNullOrEmpty(token))
                 {
                     request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);

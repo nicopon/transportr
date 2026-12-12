@@ -136,9 +136,9 @@ public class TokenRenewalTests
 
         // The connection asks once, and the first push presents what it got: the two asks that follow
         // are the renewal's.
-        Task<string> Provider() => Interlocked.Increment(ref calls) is 2 or 3
+        Task<string> Provider(CancellationToken ct) => Interlocked.Increment(ref calls) is 2 or 3
             ? throw new InvalidOperationException("The identity provider is down.")
-            : tokens.GetAsync();
+            : tokens.GetAsync(ct);
 
         await using var client = TestClients.Create(host.GetTestServer().CreateHandler(), "http://localhost", Provider);
         await client.ConnectAsync();
@@ -162,10 +162,10 @@ public class TokenRenewalTests
 
         // The connection asks once, and the first push presents what it got: the fourth call is the third
         // time the renewer asks for a new token.
-        async Task<string> Provider()
+        async Task<string> Provider(CancellationToken ct)
         {
             var n = Interlocked.Increment(ref calls);
-            if (cached == null || n >= 4) cached = await tokens.GetAsync();
+            if (cached == null || n >= 4) cached = await tokens.GetAsync(ct);
             return cached;
         }
 
@@ -243,5 +243,140 @@ public class TokenRenewalTests
         await client.ConnectAsync();
 
         Assert.True(logs.Has(LogLevel.Warning, "The access token is static and expires at"));
+    }
+
+    [Fact]
+    public void WithTokenProvider_RefusesNull_OnBothBuilders()
+    {
+        Assert.Throws<ArgumentNullException>(() => new TransportRClientBuilder<string>().WithTokenProvider(null!));
+        Assert.Throws<ArgumentNullException>(() => new ByteStreamClientBuilder(1024).WithTokenProvider(null!));
+    }
+
+    [Fact]
+    public async Task ConnectAsync_CancelledWhileWaitingForTokenProvider_CancelsProviderImmediately()
+    {
+        using var host = AuthenticatedHubServerFactory.CreateHost();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var observedCancel = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var client = new TransportRClientBuilder<string>()
+            .WithUrl("http://localhost")
+            .WithHttpMessageHandler(host.GetTestServer().CreateHandler())
+            .WithWriteTransport(WriteTransportPolicy.SegmentsOnly)
+            .WithMessagePackSerialization()
+            .WithTokenProvider(async ct =>
+            {
+                entered.TrySetResult();
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    observedCancel.TrySetResult();
+                    throw;
+                }
+                return string.Empty;
+            })
+            .Build();
+
+        using var cts = new CancellationTokenSource();
+        var connectTask = client.ConnectAsync(cancellationToken: cts.Token);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await cts.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => connectTask.WaitAsync(TimeSpan.FromSeconds(5)));
+        await observedCancel.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task RefreshRegistrationAsync_CancelledWhileWaitingForTokenProvider_CancelsProviderImmediately()
+    {
+        using var host = AuthenticatedHubServerFactory.CreateHost();
+        var tokens = new TokenSource("refresh-cancel-principal", TimeSpan.FromHours(1));
+        var calls = 0;
+        var enteredSecond = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var observedCancel = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var client = new TransportRClientBuilder<string>()
+            .WithUrl("http://localhost")
+            .WithHttpMessageHandler(host.GetTestServer().CreateHandler())
+            .WithWriteTransport(WriteTransportPolicy.SegmentsOnly)
+            .WithMessagePackSerialization()
+            .WithTokenProvider(async ct =>
+            {
+                if (Interlocked.Increment(ref calls) == 1)
+                {
+                    return await tokens.GetAsync(ct);
+                }
+
+                enteredSecond.TrySetResult();
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    observedCancel.TrySetResult();
+                    throw;
+                }
+                return string.Empty;
+            })
+            .Build();
+
+        await client.ConnectAsync();
+
+        using var cts = new CancellationTokenSource();
+        var refreshTask = client.RefreshRegistrationAsync(cts.Token);
+        await enteredSecond.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await cts.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => refreshTask.WaitAsync(TimeSpan.FromSeconds(5)));
+        await observedCancel.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task DisposeAsync_WhileTokenRenewerIsWaitingForTokenProvider_CancelsProviderAndCompletesPromptly()
+    {
+        using var host = AuthenticatedHubServerFactory.CreateHost();
+        var tokens = new TokenSource("dispose-cancel-principal", TimeSpan.FromSeconds(2));
+        var calls = 0;
+        var enteredRenewal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var observedCancel = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var client = new TransportRClientBuilder<string>()
+            .WithUrl("http://localhost")
+            .WithHttpMessageHandler(host.GetTestServer().CreateHandler())
+            .WithWriteTransport(WriteTransportPolicy.SegmentsOnly)
+            .WithMessagePackSerialization()
+            .WithTokenRefreshThreshold(TimeSpan.FromSeconds(1))
+            .WithTokenProvider(async ct =>
+            {
+                if (Interlocked.Increment(ref calls) == 1)
+                {
+                    return await tokens.GetAsync(ct);
+                }
+
+                enteredRenewal.TrySetResult();
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    observedCancel.TrySetResult();
+                    throw;
+                }
+                return string.Empty;
+            })
+            .Build();
+
+        await client.ConnectAsync();
+        await enteredRenewal.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        await client.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        await observedCancel.Task.WaitAsync(TimeSpan.FromSeconds(5));
     }
 }

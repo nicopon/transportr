@@ -431,7 +431,7 @@ public class BatchProcessorTests
         public ClientOptions Options { get; } = new ClientOptions { BatchFlushIntervalMs = 50 };
         public void RemoveSession(string transferId) { }
 
-        public Task<string?> GetAccessTokenAsync(bool forceRefresh = false) => Task.FromResult<string?>(null);
+        public Task<string?> GetAccessTokenAsync(bool forceRefresh = false, CancellationToken cancellationToken = default) => Task.FromResult<string?>(null);
 
         public Task ReportTransferAsync(string transferId, string? affinity, long items, long acks, CancellationToken cancellationToken) => Task.CompletedTask;
 

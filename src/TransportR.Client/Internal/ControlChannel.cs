@@ -53,7 +53,7 @@ internal sealed class ControlChannel : IAsyncDisposable
     private readonly Uri _cookieScope;
     private readonly ClientOptions _options;
     private readonly ILogger _logger;
-    private readonly Func<Task<string>>? _tokenProvider;
+    private readonly Func<CancellationToken, Task<string>>? _tokenProvider;
     private readonly TimeProvider _time;
     private readonly CookieContainer _cookies = new();
 
@@ -78,7 +78,7 @@ internal sealed class ControlChannel : IAsyncDisposable
         ClientOptions options,
         ILogger logger,
         string? initialAccessToken = null,
-        Func<Task<string>>? tokenProvider = null)
+        Func<CancellationToken, Task<string>>? tokenProvider = null)
     {
         var root = hubUrl.TrimEnd('/');
         ClientId = clientId;
@@ -117,7 +117,7 @@ internal sealed class ControlChannel : IAsyncDisposable
 
     public bool HasTokenProvider => _tokenProvider != null;
 
-    public Func<Task<string>>? TokenProvider => _tokenProvider;
+    public Func<CancellationToken, Task<string>>? TokenProvider => _tokenProvider;
 
     /// <summary>The expiry the current token declares, when this client can read it.</summary>
     public DateTime? TokenExpiry => _token?.Expiry;
@@ -156,7 +156,7 @@ internal sealed class ControlChannel : IAsyncDisposable
         {
             try
             {
-                var stream = await OpenStreamAsync(await GetAccessTokenAsync(), cancellationToken);
+                var stream = await OpenStreamAsync(await GetAccessTokenAsync(cancellationToken: cancellationToken), cancellationToken);
                 if (!Install(stream, expected: null))
                 {
                     await stream.DisposeAsync();
@@ -185,7 +185,7 @@ internal sealed class ControlChannel : IAsyncDisposable
         var old = _current;
         if (old is not { Ended: false }) throw new InvalidOperationException("The client holds no stream to replace.");
 
-        var stream = await OpenStreamAsync(token ?? await GetAccessTokenAsync(), cancellationToken);
+        var stream = await OpenStreamAsync(token ?? await GetAccessTokenAsync(cancellationToken: cancellationToken), cancellationToken);
         if (!Install(stream, old))
         {
             await stream.DisposeAsync();
@@ -255,7 +255,7 @@ internal sealed class ControlChannel : IAsyncDisposable
     {
         using (request)
         {
-            await PrepareAsync(request, affinity ?? CookieHeader());
+            await PrepareAsync(request, affinity ?? CookieHeader(), cancellationToken);
 
             var response = await _http.SendAsync(request, cancellationToken);
             if (affinity == null) Absorb(response);
@@ -328,7 +328,7 @@ internal sealed class ControlChannel : IAsyncDisposable
         }
     }
 
-    public async Task<string?> GetAccessTokenAsync(bool forceRefresh = false)
+    public async Task<string?> GetAccessTokenAsync(bool forceRefresh = false, CancellationToken cancellationToken = default)
     {
         var held = _token;
         if (_tokenProvider == null) return held?.Value;
@@ -338,9 +338,9 @@ internal sealed class ControlChannel : IAsyncDisposable
             try
             {
                 _logger.LogDebug("Acquiring token (Force={Force})...", forceRefresh);
-                await AcquireTokenAsync();
+                await AcquireTokenAsync(cancellationToken);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
                 _logger.LogWarning(ex, "Failed to acquire token, using existing token");
             }
@@ -353,11 +353,11 @@ internal sealed class ControlChannel : IAsyncDisposable
     /// cannot. A request that needs a token takes the old one on failure
     /// (<see cref="GetAccessTokenAsync"/>); renewal must know that it did not get a new one.
     /// </summary>
-    public async Task<string> AcquireTokenAsync()
+    public async Task<string> AcquireTokenAsync(CancellationToken cancellationToken = default)
     {
         if (_tokenProvider == null) throw new InvalidOperationException("No token provider is configured.");
 
-        var token = await _tokenProvider();
+        var token = await _tokenProvider(cancellationToken);
 
         // Handed back by a provider that caches longer, the same token stays due: the next request asks again.
         if (_token?.Value != token) _token = new HeldToken(token, _options.TokenRefreshThreshold, _time);
@@ -511,7 +511,7 @@ internal sealed class ControlChannel : IAsyncDisposable
 
             // Without a token of the caller's, one from the provider: the stream comes back with the
             // token the old stream lacked.
-            var stream = await OpenStreamAsync(token ?? await GetAccessTokenAsync(), cancellationToken);
+            var stream = await OpenStreamAsync(token ?? await GetAccessTokenAsync(cancellationToken: cancellationToken), cancellationToken);
             if (!Install(stream, lost))
             {
                 await stream.DisposeAsync();
@@ -588,7 +588,7 @@ internal sealed class ControlChannel : IAsyncDisposable
         HttpResponseMessage? response = null;
         try
         {
-            await PrepareAsync(request, cookies);
+            await PrepareAsync(request, cookies, cancel.Token);
             cancel.CancelAfter(StreamSilenceLimit);
 
             response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancel.Token);
@@ -623,14 +623,14 @@ internal sealed class ControlChannel : IAsyncDisposable
         }
     }
 
-    private async Task PrepareAsync(HttpRequestMessage request, string? cookies)
+    private async Task PrepareAsync(HttpRequestMessage request, string? cookies, CancellationToken cancellationToken)
     {
         // HTTP/1.1, as on the data plane: a proxy that buffers or multiplexes HTTP/2 has not been tried
         // with the stream.
         request.Version = HttpVersion.Version11;
         request.VersionPolicy = HttpVersionPolicy.RequestVersionExact;
 
-        if (request.Headers.Authorization == null && await GetAccessTokenAsync() is { Length: > 0 } token)
+        if (request.Headers.Authorization == null && await GetAccessTokenAsync(cancellationToken: cancellationToken) is { Length: > 0 } token)
         {
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         }

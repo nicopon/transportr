@@ -89,7 +89,7 @@ internal class ClientCredentialsTokenProvider : IDisposable
     /// <summary>
     /// Gets the token provider delegate for use with TransportRClient.
     /// </summary>
-    public Func<Task<string>> AsTokenProvider() => () => GetTokenAsync();
+    public Func<CancellationToken, Task<string>> AsTokenProvider() => GetTokenAsync;
 
     private async Task<string> AcquireTokenAsync(CancellationToken cancellationToken)
     {

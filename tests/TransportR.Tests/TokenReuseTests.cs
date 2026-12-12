@@ -77,7 +77,7 @@ public class TokenReuseTests
 
     private static ControlChannel ChannelOver(TimeProvider clock, Func<string> issue) =>
         new("http://hub", Guid.NewGuid(), new HttpClient(), new ClientOptions { TimeProvider = clock }, NullLogger.Instance,
-            tokenProvider: () => Task.FromResult(issue()));
+            tokenProvider: _ => Task.FromResult(issue()));
 
     private sealed class IdentityProvider(Func<string> issue) : HttpMessageHandler
     {

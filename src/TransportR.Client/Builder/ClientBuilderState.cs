@@ -35,8 +35,8 @@ internal sealed class ClientBuilderState
     private ILoggerFactory? _loggerFactory;
     private TimeProvider? _timeProvider;
     private string? _accessToken;
-    private Func<Task<string>>? _tokenProvider;
-    private Func<HttpMessageHandler, ILoggerFactory, TimeProvider, (Func<Task<string>> Provider, IDisposable? Lifetime)>? _tokenProviderFactory;
+    private Func<CancellationToken, Task<string>>? _tokenProvider;
+    private Func<HttpMessageHandler, ILoggerFactory, TimeProvider, (Func<CancellationToken, Task<string>> Provider, IDisposable? Lifetime)>? _tokenProviderFactory;
     private Action<SocketsHttpHandler>? _configureHttpHandler;
     private HttpMessageHandler? _customHttpHandler;
     private bool _disposeHttpHandler;
@@ -113,13 +113,14 @@ internal sealed class ClientBuilderState
 
     public void SetAccessToken(string token) => _accessToken = token;
 
-    public void SetTokenProvider(Func<Task<string>> provider)
+    public void SetTokenProvider(Func<CancellationToken, Task<string>> provider)
     {
+        ArgumentNullException.ThrowIfNull(provider);
         _tokenProvider = provider;
         _tokenProviderFactory = null;
     }
 
-    public void SetTokenProviderFactory(Func<HttpMessageHandler, ILoggerFactory, TimeProvider, (Func<Task<string>> Provider, IDisposable? Lifetime)> factory)
+    public void SetTokenProviderFactory(Func<HttpMessageHandler, ILoggerFactory, TimeProvider, (Func<CancellationToken, Task<string>> Provider, IDisposable? Lifetime)> factory)
     {
         _tokenProviderFactory = factory;
         _tokenProvider = null;

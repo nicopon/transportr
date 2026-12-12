@@ -260,7 +260,7 @@ public sealed class TransportRClientBuilder<T>
     /// <summary>
     /// Sets the authentication token provider (dynamic).
     /// </summary>
-    public TransportRClientBuilder<T> WithTokenProvider(Func<Task<string>> provider)
+    public TransportRClientBuilder<T> WithTokenProvider(Func<CancellationToken, Task<string>> provider)
     {
         _state.SetTokenProvider(provider);
         return this;
@@ -271,7 +271,7 @@ public sealed class TransportRClientBuilder<T>
     /// the builder's logger factory, and its time provider.
     /// </summary>
     internal TransportRClientBuilder<T> WithTokenProviderFactory(
-        Func<HttpMessageHandler, ILoggerFactory, TimeProvider, (Func<Task<string>> Provider, IDisposable? Lifetime)> factory)
+        Func<HttpMessageHandler, ILoggerFactory, TimeProvider, (Func<CancellationToken, Task<string>> Provider, IDisposable? Lifetime)> factory)
     {
         _state.SetTokenProviderFactory(factory);
         return this;

@@ -54,8 +54,7 @@ public interface IDataClient : IAsyncDisposable
     /// <see cref="HubRequestFailedException"/> here too. The client goes on starting the connection
     /// again whatever the outcome. That start first waits for an attempt the client is already making,
     /// and gives a hub that does not answer the stream's silence limit (30 s):
-    /// <paramref name="cancellationToken"/> cuts both sooner, but not the token provider, which the
-    /// refresh asks first.
+    /// <paramref name="cancellationToken"/> cuts both sooner, as well as the token provider request.
     /// </para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">

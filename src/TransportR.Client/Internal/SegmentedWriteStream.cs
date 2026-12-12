@@ -90,7 +90,7 @@ internal sealed class SegmentedWriteStream : WriteStream
             using var request = _newRequest(Query(offset, final));
             request.Content = new ReadOnlyMemoryContent(buffer.AsMemory(relayed, _count - relayed));
 
-            var token = await _transport.GetAccessTokenAsync(refreshed).ConfigureAwait(false);
+            var token = await _transport.GetAccessTokenAsync(refreshed, cancellationToken).ConfigureAwait(false);
             if (!string.IsNullOrEmpty(token))
             {
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);

@@ -64,7 +64,7 @@ public static class TransportRClientBuilderAuthExtensions
     // own timeout, since the hub's has none. The hub's client owns the handler.
     private static HttpClient OnTheHubsHandler(HttpMessageHandler handler) => new(handler, disposeHandler: false);
 
-    private static (Func<Task<string>> Provider, IDisposable? Lifetime) CreateProvider(
+    private static (Func<CancellationToken, Task<string>> Provider, IDisposable? Lifetime) CreateProvider(
         ClientCredentialsOptions options,
         ILoggerFactory? loggerFactory,
         HttpClient? callerClient,

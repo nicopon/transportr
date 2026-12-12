@@ -100,7 +100,8 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
 
     public ClientOptions Options => _options;
 
-    public Task<string?> GetAccessTokenAsync(bool forceRefresh = false) => _channel.GetAccessTokenAsync(forceRefresh);
+    public Task<string?> GetAccessTokenAsync(bool forceRefresh = false, CancellationToken cancellationToken = default) =>
+        _channel.GetAccessTokenAsync(forceRefresh, cancellationToken);
 
     public void RemoveSession(string transferId) => _removeSession(transferId);
 
@@ -183,7 +184,7 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
 
             // Asked of the provider first, so that a provider that is down costs nothing, and so that
             // the new stream registers the identity this token attests.
-            var token = renewer != null ? await _channel.AcquireTokenAsync() : null;
+            var token = renewer != null ? await _channel.AcquireTokenAsync(cancellationToken) : null;
             if (IsStopping) throw new InvalidOperationException(notConnected);
 
             _logger.LogInformation("Refreshing the registration of Client (ClientId={ClientId})...", ClientId);

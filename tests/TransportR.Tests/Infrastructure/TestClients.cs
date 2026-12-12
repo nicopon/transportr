@@ -17,7 +17,7 @@ internal static class TestClients
     public static TransportRClient<string> Create(
         HttpMessageHandler? handler,
         string baseUrl,
-        Func<Task<string>>? tokenProvider = null,
+        Func<CancellationToken, Task<string>>? tokenProvider = null,
         Action<ClientOptions>? configure = null,
         ILogger? logger = null,
         string? accessToken = null)
@@ -79,7 +79,7 @@ public sealed class TokenSource
 
     public int Calls => Volatile.Read(ref _calls);
 
-    public Task<string> GetAsync()
+    public Task<string> GetAsync(CancellationToken cancellationToken = default)
     {
         Interlocked.Increment(ref _calls);
         var expiry = DateTime.UtcNow + _lifetime;
