@@ -278,4 +278,48 @@ public class ConnectionBridgeTests
         // Task.WhenAll surfaces the first exception any of them threw.
         await Task.WhenAll(readers.Append(resetter));
     }
+
+    [Fact]
+    public async Task SenderReplacedWhileWaitingForReceiver_ReturnsFalseImmediately_AndOnlyReplacementPairsWithReceiver()
+    {
+        var bridge = NewBridge();
+        var firstStream = new MemoryStream();
+        var secondStream = new MemoryStream();
+        var sender1 = Guid.NewGuid();
+        var sender2 = Guid.NewGuid();
+
+        var first = bridge.RegisterSenderAsync(firstStream, sender1);
+        Assert.Equal(BridgeState.WaitingForReceiver, bridge.State);
+
+        var second = bridge.RegisterSenderAsync(secondStream, sender2);
+
+        Assert.False(await first.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(bridge.SenderTokenOf(sender1).IsCancellationRequested);
+        Assert.False(bridge.SenderTokenOf(sender2).IsCancellationRequested);
+
+        var receiver = bridge.RegisterReceiverAsync(Stream.Null, Guid.NewGuid());
+        Assert.True(await second.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(await receiver.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Same(secondStream, await bridge.WaitForSenderStream());
+    }
+
+    [Fact]
+    public async Task ReceiverReplacedWhileWaitingForSender_ReturnsFalseImmediately_AndOnlyReplacementPairsWithSender()
+    {
+        var bridge = NewBridge();
+        var firstStream = new MemoryStream();
+        var secondStream = new MemoryStream();
+
+        var first = bridge.RegisterReceiverAsync(firstStream, Guid.NewGuid());
+        Assert.Equal(BridgeState.WaitingForSender, bridge.State);
+
+        var second = bridge.RegisterReceiverAsync(secondStream, Guid.NewGuid());
+
+        Assert.False(await first.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        var sender = bridge.RegisterSenderAsync(Stream.Null, Guid.NewGuid());
+        Assert.True(await second.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(await sender.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Same(secondStream, await bridge.WaitForReceiverStream());
+    }
 }

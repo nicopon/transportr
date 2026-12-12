@@ -40,6 +40,18 @@ internal class ConnectionBridge
     }
 
     /// <summary>
+    /// The token of the generation <paramref name="connectionId"/> registered as the sender, already
+    /// cancelled when that sender is no longer the current one.
+    /// </summary>
+    public CancellationToken SenderTokenOf(Guid connectionId)
+    {
+        lock (_lock)
+        {
+            return _currentSenderId == connectionId ? _senderCts.Token : new CancellationToken(canceled: true);
+        }
+    }
+
+    /// <summary>
     /// The token of the receiver's current stream generation. See <see cref="SenderToken"/>.
     /// </summary>
     public CancellationToken ReceiverToken
@@ -86,6 +98,8 @@ internal class ConnectionBridge
     /// </summary>
     public async Task<bool> RegisterReceiverAsync(Stream receiverOutput, Guid connectionId, CancellationToken cancellationToken = default)
     {
+        CancellationTokenSource waitCts;
+        Task<Stream> peerTask;
         lock (_lock)
         {
             if (_fsm.IsEnded) return false;
@@ -99,13 +113,18 @@ internal class ConnectionBridge
             _currentReceiverId = connectionId;
             LastActivity = Now;
             _receiverStreamTcs.TrySetResult(receiverOutput);
+
+            waitCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _receiverCts.Token);
+            peerTask = _senderStreamTcs.Task;
         }
 
-        // Wait for sender input to arrive (or cancellation)
+        // Wait for sender input to arrive, cancellation, or replacement
         try
         {
-            await _senderStreamTcs.Task.WaitAsync(cancellationToken);
-            return true;
+            using (waitCts)
+            {
+                await peerTask.WaitAsync(waitCts.Token);
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -115,6 +134,11 @@ internal class ConnectionBridge
         catch (OperationCanceledException)
         {
             return false;
+        }
+
+        lock (_lock)
+        {
+            return !_fsm.IsEnded && _currentReceiverId == connectionId;
         }
     }
 
@@ -126,6 +150,8 @@ internal class ConnectionBridge
     /// </summary>
     public async Task<bool> RegisterSenderAsync(Stream senderInput, Guid connectionId, CancellationToken cancellationToken = default)
     {
+        CancellationTokenSource waitCts;
+        Task<Stream> peerTask;
         lock (_lock)
         {
             if (_fsm.IsEnded) return false;
@@ -139,13 +165,18 @@ internal class ConnectionBridge
             _currentSenderId = connectionId;
             LastActivity = Now;
             _senderStreamTcs.TrySetResult(senderInput);
+
+            waitCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _senderCts.Token);
+            peerTask = _receiverStreamTcs.Task;
         }
 
-        // Wait for receiver output to arrive (or cancellation)
+        // Wait for receiver output to arrive, cancellation, or replacement
         try
         {
-            await _receiverStreamTcs.Task.WaitAsync(cancellationToken);
-            return true;
+            using (waitCts)
+            {
+                await peerTask.WaitAsync(waitCts.Token);
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -155,6 +186,11 @@ internal class ConnectionBridge
         catch (OperationCanceledException)
         {
             return false;
+        }
+
+        lock (_lock)
+        {
+            return !_fsm.IsEnded && _currentSenderId == connectionId;
         }
     }
 
@@ -219,6 +255,8 @@ internal class ConnectionBridge
         {
             ResetReceiver();
         }
+
+        _currentSenderId = Guid.Empty;
     }
 
     private void ResetReceiver()

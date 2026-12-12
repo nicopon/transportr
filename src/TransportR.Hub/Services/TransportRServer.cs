@@ -69,13 +69,20 @@ internal class TransportRServer : ITransportRServer
                 throw new OperationCanceledException($"Transfer {transferId} was cancelled during connection");
             }
 
+            var senderToken = bridge.SenderTokenOf(connectionId);
+            if (senderToken.IsCancellationRequested)
+            {
+                throw new OperationCanceledException($"Transfer {transferId} was cancelled during connection");
+            }
+
             // Taken before the stream: a reset landing between the two reads then cuts this source
             // instead of leaving it writing to a stream that nobody reads.
             var receiverToken = bridge.ReceiverToken;
             Stream receiverOutput;
             try
             {
-                receiverOutput = await bridge.WaitForReceiverStream().WaitAsync(cancellationToken).ConfigureAwait(false);
+                using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, senderToken);
+                receiverOutput = await bridge.WaitForReceiverStream().WaitAsync(waitCts.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -112,7 +119,6 @@ internal class TransportRServer : ITransportRServer
 
             // The bridge does not reach across to the source when its destination leaves; a source
             // parked on an input that stays silent learns of it only through this token.
-            var senderToken = bridge.SenderToken;
             using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, senderToken, receiverToken);
 
             try

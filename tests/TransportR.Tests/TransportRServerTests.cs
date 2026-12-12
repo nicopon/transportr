@@ -621,6 +621,34 @@ public class TransportRServerTests
     }
 
     [Fact]
+    public async Task SenderReplacedWhileWaitingForReceiver_EndsImmediately_AndOnlyReplacementCopiesToReceiver()
+    {
+        var hub = new Harness();
+        var bridge = hub.BridgeFor(ConnectionType.Data);
+
+        using var firstInput = new PushedStream();
+        var first = hub.Server.HandleSendAsync(TransferId, ConnectionType.Data, firstInput, CancellationToken.None);
+        await UntilAsync(() => bridge.State == BridgeState.WaitingForReceiver);
+
+        using var secondInput = new PushedStream();
+        var second = hub.Server.HandleSendAsync(TransferId, ConnectionType.Data, secondInput, CancellationToken.None);
+        await EndsAsync(first);
+
+        var sink = new MemoryStream();
+        var receive = hub.Server.HandleReceiveAsync(TransferId, ConnectionType.Data, sink, CancellationToken.None);
+        await UntilAsync(() => bridge.State == BridgeState.Active);
+
+        firstInput.Push([1, 2, 3]);
+        secondInput.Push([4, 5, 6]);
+        secondInput.End();
+
+        await EndsAsync(second);
+        await EndsAsync(receive);
+
+        Assert.Equal([4, 5, 6], sink.ToArray());
+    }
+
+    [Fact]
     public Task SourceWritingToAResetDestination_EndsAbnormally() =>
         AssertSourceEndsWhenItsDestinationFailsAsync(new IOException("destination reset"));
 
