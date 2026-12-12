@@ -116,6 +116,36 @@ public class OutOfBandAbortTests
         Assert.Empty(hub.AbortRequests);
     }
 
+    [Theory]
+    [InlineData(HttpStatusCode.NoContent, true)]
+    [InlineData(HttpStatusCode.Unauthorized, false)]
+    public async Task RequestAbortAsync_On401_RefreshesTokenOnceAndRetries(HttpStatusCode secondAnswer, bool expectedResult)
+    {
+        var answers = new Queue<HttpStatusCode>([HttpStatusCode.Unauthorized, secondAnswer]);
+        var authorizations = new List<string?>();
+        var hub = new ScriptedAbortHandler(req =>
+        {
+            authorizations.Add(req.Headers.Authorization?.ToString());
+            return new HttpResponseMessage(answers.Dequeue());
+        });
+        var refreshFlags = new List<bool>();
+        var context = new StubSessionContext(new HttpClient(hub))
+        {
+            TokenProvider = forceRefresh =>
+            {
+                refreshFlags.Add(forceRefresh);
+                return Task.FromResult<string?>(forceRefresh ? "renewed-token" : "initial-token");
+            }
+        };
+        await using var manager = new HttpStreamManager(context, context, Guid.NewGuid().ToString(), "http://test/data", affinity: null);
+
+        var aborted = await manager.RequestAbortAsync(TimeSpan.FromSeconds(2));
+
+        Assert.Equal(expectedResult, aborted);
+        Assert.Equal([false, true], refreshFlags);
+        Assert.Equal(["Bearer initial-token", "Bearer renewed-token"], authorizations);
+    }
+
     private static async Task<TestSession> StartedSenderAsync(Hub hub, Action<ClientOptions>? configure = null)
     {
         var context = new StubSessionContext(new HttpClient(hub));
@@ -253,5 +283,11 @@ public class OutOfBandAbortTests
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private sealed class ScriptedAbortHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(respond(request));
     }
 }

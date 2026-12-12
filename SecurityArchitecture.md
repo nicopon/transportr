@@ -172,7 +172,7 @@ A client keeps the hub holding a token that has not run out, and the hub closes 
     the same whatever the reason.
   - A 404 without it came from no TransportR route: a proxy that does not route the path, or a wrong base URL. On the
     control plane and in the probe before a reconnection, the client raises `HttpRequestException` for it rather than
-    report a refusal.
+    report a refusal; on the data plane, the client treats it as retryable rather than `Gone`.
 - **A token without a group scope is not a refusal.** A valid token of the registered subject that carries no
   `transportr:group:*` scope withdraws every right, and is applied.
 - **Fail closed.** `AccessSweepService` judges again, every `AccessSweepIntervalSeconds` (5 s), each client whose events

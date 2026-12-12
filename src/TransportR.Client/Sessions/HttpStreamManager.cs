@@ -411,10 +411,19 @@ internal class HttpStreamManager : IAsyncDisposable
 
                 using var response = await _transport.HttpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
 
-                // 1. Handle Gone/NotFound (Fatal)
-                if (response.StatusCode == HttpStatusCode.Gone || response.StatusCode == HttpStatusCode.NotFound)
+                // 1. Handle Gone / marked NotFound (Fatal)
+                if (response.StatusCode == HttpStatusCode.Gone
+                    || (response.StatusCode == HttpStatusCode.NotFound && DataPlaneResponses.IsHubRefusal(response)))
                 {
                     return new StreamResult(StreamOutcome.Gone, $"Transfer Gone ({response.StatusCode})");
+                }
+
+                if (response.StatusCode == HttpStatusCode.NotFound)
+                {
+                    _config.Logger.LogWarning(
+                        "Stream NotFound (404) without {RefusedHeader} header for Transfer={TransferId}; treating as retryable",
+                        WireRoutes.RefusedHeader, _transferId);
+                    return new StreamResult(StreamOutcome.Retryable, $"Unexpected 404 NotFound without {WireRoutes.RefusedHeader} header");
                 }
 
                 // 2. Handle Unauthorized (401) - Token expired
@@ -478,25 +487,37 @@ internal class HttpStreamManager : IAsyncDisposable
         using var cts = new CancellationTokenSource(timeout, _config.Options.TimeProvider);
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Post, $"{_dataUrl}/{_transferId}/{WireRoutes.AbortSegment}");
-            request.Version = HttpVersion.Version11;
-            request.VersionPolicy = HttpVersionPolicy.RequestVersionExact;
-            AddAffinity(request);
-
-            var token = await _transport.GetAccessTokenAsync(forceRefresh: false).WaitAsync(cts.Token);
-            if (!string.IsNullOrEmpty(token))
+            var refreshed = false;
+            while (true)
             {
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            }
+                using var request = new HttpRequestMessage(HttpMethod.Post, $"{_dataUrl}/{_transferId}/{WireRoutes.AbortSegment}");
+                request.Version = HttpVersion.Version11;
+                request.VersionPolicy = HttpVersionPolicy.RequestVersionExact;
+                AddAffinity(request);
 
-            using var response = await _transport.HttpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token);
-            if (response.IsSuccessStatusCode)
-            {
-                _config.Logger.LogInformation("Asked the hub to end Transfer={TransferId}: the Abort could not be written to the data stream", _transferId);
-                return true;
-            }
+                var token = await _transport.GetAccessTokenAsync(forceRefresh: refreshed).WaitAsync(cts.Token);
+                if (!string.IsNullOrEmpty(token))
+                {
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                }
 
-            _config.Logger.LogDebug("The hub did not end Transfer={TransferId}: {Status}", _transferId, response.StatusCode);
+                using var response = await _transport.HttpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+                if (response.IsSuccessStatusCode)
+                {
+                    _config.Logger.LogInformation("Asked the hub to end Transfer={TransferId}: the Abort could not be written to the data stream", _transferId);
+                    return true;
+                }
+
+                if (response.StatusCode == HttpStatusCode.Unauthorized && !refreshed)
+                {
+                    _config.Logger.LogWarning("Abort request Unauthorized (401) for Transfer={TransferId}. Refreshing token and retrying...", _transferId);
+                    refreshed = true;
+                    continue;
+                }
+
+                _config.Logger.LogDebug("The hub did not end Transfer={TransferId}: {Status}", _transferId, response.StatusCode);
+                break;
+            }
         }
         catch (Exception ex)
         {

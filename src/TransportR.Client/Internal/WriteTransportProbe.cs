@@ -211,7 +211,7 @@ internal sealed class WriteTransportProbe : IAsyncDisposable
                         refreshed = true;
                         continue;
 
-                    case HttpStatusCode.NotFound when response.Headers.Contains(WireRoutes.RefusedHeader):
+                    case HttpStatusCode.NotFound when DataPlaneResponses.IsHubRefusal(response):
                         return "the hub refused the probe";
 
                     default:

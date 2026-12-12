@@ -128,6 +128,19 @@ public class SegmentedWriteStreamTests
     }
 
     [Fact]
+    public async Task AnUnmarked404_IsNotReadAsGone_AndThrowsHttpRequestException()
+    {
+        var hub = new ScriptedHub();
+        hub.Answers.Enqueue(_ => new HttpResponseMessage(HttpStatusCode.NotFound));
+        var stream = Open(hub);
+
+        await WriteAsync(stream, "abc");
+        var ex = await Assert.ThrowsAsync<HttpRequestException>(() => stream.FlushAsync());
+
+        Assert.Equal(HttpStatusCode.NotFound, ex.StatusCode);
+    }
+
+    [Fact]
     public async Task AnAnswerThatDoesNotSayWhatWasRelayed_IsAProtocolViolation()
     {
         // What a hub that takes the request for a whole stream answers.

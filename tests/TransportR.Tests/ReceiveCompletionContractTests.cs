@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -218,6 +219,100 @@ public class ReceiveCompletionContractTests
         clock.Stop();
 
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(1), $"A break took {clock.Elapsed} to release the enumerator.");
+    }
+
+    [Fact]
+    public async Task ReceiverInCompletingPhase_MeetingAnUnmarked404_RetriesInsteadOfCompleting()
+    {
+        var hub = new Unmarked404CompletingHub();
+        var context = new StubSessionContext(new HttpClient(hub));
+        context.Options.CompleteStallTimeout = TimeSpan.FromSeconds(10);
+        await using var session = new TestSession(context, Guid.NewGuid().ToString(), batchSize: 10, dataUrl: "http://test/data", affinity: null);
+        await session.StartReceiverAsync();
+
+        var wait = session.WaitForCompletionAsync(CancellationToken.None);
+        await hub.FirstAckSawUnmarked404.Task.WaitAsync(Bound);
+
+        await Task.Delay(300);
+        Assert.False(wait.IsCompleted, "an unmarked 404 in ReceiverCompleteReceived must not complete the transfer");
+
+        await hub.SecondAckArrived.Task.WaitAsync(Bound);
+        hub.AllowSecondAck();
+        await wait.WaitAsync(Bound);
+    }
+
+    /// <summary>
+    /// Delivers Complete on the data GET, answers the first Control POST (CompleteAck) with a raw
+    /// 404 without TransportR-Refused and ends the first data GET, then holds the retry until released.
+    /// </summary>
+    private sealed class Unmarked404CompletingHub : HttpMessageHandler
+    {
+        private int _controlPosts;
+        private readonly TaskCompletionSource _endFirstDataGet = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _allowSecond = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource FirstAckSawUnmarked404 { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource SecondAckArrived { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void AllowSecondAck() => _allowSecond.TrySetResult();
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.Method == HttpMethod.Post)
+            {
+                if (Interlocked.Increment(ref _controlPosts) == 1)
+                {
+                    FirstAckSawUnmarked404.TrySetResult();
+                    _endFirstDataGet.TrySetResult();
+                    return new HttpResponseMessage(HttpStatusCode.NotFound);
+                }
+
+                SecondAckArrived.TrySetResult();
+                await _allowSecond.Task.WaitAsync(cancellationToken);
+                return await Segments.RelayAsync(request, Stream.Null, cancellationToken);
+            }
+
+            var transferId = Guid.Parse(request.RequestUri!.Segments[^2].TrimEnd('/'));
+            using var wire = new MemoryStream();
+            await TransportR.Client.Protocol.ChunkIO.WriteControlAsync(wire, transferId, -1, TransportR.Client.Protocol.ChunkType.Complete, cancellationToken);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StreamContent(new EndWhenSignalledStream(wire.ToArray(), _endFirstDataGet.Task)),
+            };
+        }
+    }
+
+    private sealed class EndWhenSignalledStream(byte[] bytes, Task end) : Stream
+    {
+        private int _offset;
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_offset >= bytes.Length)
+            {
+                await end.WaitAsync(cancellationToken);
+                return 0;
+            }
+
+            var count = Math.Min(buffer.Length, bytes.Length - _offset);
+            bytes.AsMemory(_offset, count).CopyTo(buffer);
+            _offset += count;
+            return count;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     /// <summary>

@@ -40,7 +40,10 @@ internal class StubSessionContext : ISessionContext
         RemoveSessionCount++;
     }
 
-    public Task<string?> GetAccessTokenAsync(bool forceRefresh = false) => Task.FromResult<string?>(null);
+    public Func<bool, Task<string?>>? TokenProvider { get; init; }
+
+    public Task<string?> GetAccessTokenAsync(bool forceRefresh = false) =>
+        TokenProvider?.Invoke(forceRefresh) ?? Task.FromResult<string?>(null);
 
     /// <summary>Whether the probe of a reconnecting session finds the hub answering; nobody answers by default.</summary>
     public bool ProbeAnswers { get; init; }

@@ -106,8 +106,14 @@ internal sealed class SegmentedWriteStream : WriteStream
                     continue;
                 case HttpStatusCode.Unauthorized:
                     throw new StreamRefusedException(StreamOutcome.Retryable, "Unauthorized (401) - Check credentials");
-                case HttpStatusCode.NotFound or HttpStatusCode.Gone:
+                case HttpStatusCode.Gone:
+                case HttpStatusCode.NotFound when DataPlaneResponses.IsHubRefusal(response):
                     throw new StreamRefusedException(StreamOutcome.Gone, $"Transfer Gone ({response.StatusCode})");
+                case HttpStatusCode.NotFound:
+                    _logger.LogWarning(
+                        "Stream NotFound (404) without {RefusedHeader} header; treating as retryable",
+                        WireRoutes.RefusedHeader);
+                    break;
                 case HttpStatusCode.Conflict:
                     throw new StreamRefusedException(StreamOutcome.Retryable, "The hub holds this stream no longer (409)");
             }

@@ -63,6 +63,30 @@ public class HttpStreamManagerTests
         Assert.Equal(StreamOutcome.Gone, result.Outcome);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StartStreams_Unmarked404_ReturnsRetryableFailure(bool isSender)
+    {
+        var client = new HttpClient(new RawHandler(HttpStatusCode.NotFound)) { BaseAddress = new Uri("http://test/") };
+        var context = new StubSessionContext(client);
+        await using var manager = new HttpStreamManager(context, context, _transferId, "http://test/data", affinity: null);
+
+        manager.StartStreams(
+            isSender,
+            writeAction: async (s, t) =>
+            {
+                await s.WriteAsync(new byte[] { 1 }, t);
+                await s.FlushAsync(t);
+            },
+            readAction: (s, t) => Task.CompletedTask,
+            sessionToken: CancellationToken.None);
+
+        var result = await (isSender ? manager.SenderTask! : manager.ReceiverTask!);
+
+        Assert.Equal(StreamOutcome.Retryable, result.Outcome);
+    }
+
     [Fact]
     public async Task StartStreams_500_ReturnsRetryableFailure()
     {
@@ -208,6 +232,12 @@ public class HttpStreamManagerTests
             response.Content = new ByteArrayContent(Array.Empty<byte>());
             return response;
         }
+    }
+
+    private sealed class RawHandler(HttpStatusCode statusCode) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(statusCode) { Content = new ByteArrayContent([]) });
     }
 
     private class StubSessionContext : ISessionContext
