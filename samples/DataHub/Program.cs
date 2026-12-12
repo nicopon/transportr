@@ -2,7 +2,6 @@ using DataHub.Adapters;
 using DataHub.Middleware;
 using DataHub.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
-using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.IdentityModel.Tokens;
 using OpenTelemetry.Metrics;
 using Serilog;
@@ -12,14 +11,11 @@ using TransportR.Storage.Redis;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Disable Kestrel Limits to prevent stalls on slow connections (e.g. Control Stream ACKs)
+// StreamEndpoints.DisableKestrelLimits clears body-size and rate limits per streaming route;
+// only KeepAliveTimeout is raised globally for long-lived connections.
 builder.WebHost.ConfigureKestrel(options =>
 {
-    options.Limits.MinRequestBodyDataRate = null;
-    options.Limits.MinResponseDataRate = null;
-    options.Limits.MaxRequestBodySize = null;
     options.Limits.KeepAliveTimeout = TimeSpan.FromMinutes(10);
-    options.Limits.RequestHeadersTimeout = TimeSpan.FromMinutes(10);
 });
 
 // OIDC authentication configuration (optional, disabled by default)
@@ -168,12 +164,6 @@ builder.Services.AddOpenTelemetry()
 builder.Services.AddHealthChecks()
     .AddDataHub();
 
-// Response compression (Gzip)
-builder.Services.AddResponseCompression(opts =>
-{
-    opts.MimeTypes = ResponseCompressionDefaults.MimeTypes;
-});
-
 // Serilog configuration
 var outputDir = Environment.GetEnvironmentVariable("OUTPUT_DIR") ?? "output";
 Directory.CreateDirectory(outputDir);
@@ -187,9 +177,6 @@ Log.Logger = new LoggerConfiguration()
 builder.Host.UseSerilog();
 
 var app = builder.Build();
-
-// Use response compression
-app.UseResponseCompression();
 
 // Middleware for operation identifiers
 app.UseMiddleware<TransferIdMiddleware>();

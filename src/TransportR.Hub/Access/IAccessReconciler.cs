@@ -1,9 +1,9 @@
 namespace TransportR.Hub.Access;
 
 /// <summary>
-/// Makes what is running agree with the policy now in force. The same pass runs on a schedule, after
-/// a renewal, and when the host calls it, so that a right withdrawn by the host applies without
-/// waiting for anyone to renew.
+/// Makes what is running agree with the policy now in force. The same pass runs on a schedule
+/// (<c>AccessSweepService</c>) and after a renewal, so that a right withdrawn by
+/// the host through <see cref="IStateStore.RenewClientAsync"/> applies by the next sweep.
 /// </summary>
 /// <remarks>
 /// For a client whose token has run out or that holds no group, it ends the transfers the client

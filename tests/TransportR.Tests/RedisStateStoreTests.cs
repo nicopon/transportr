@@ -6,32 +6,36 @@ using TransportR.Storage.Redis;
 
 namespace TransportR.Tests;
 
-/// <summary>
-/// Integration tests for RedisStateStore, on a container or a local redis-server (see <see cref="RedisServer"/>).
-/// Tests are automatically skipped if neither is available.
-/// </summary>
-[Trait("Category", "Integration")]
-public class RedisStateStoreTests : IAsyncLifetime
+public sealed class RedisFixture : IAsyncLifetime
 {
-    private RedisServer _redis = null!;
-    private RedisStateStore _store = null!;
-    private IConnectionMultiplexer _multiplexer = null!;
+    private RedisServer? _redis;
+
+    public IConnectionMultiplexer Multiplexer { get; private set; } = null!;
+    public string ConnectionString => _redis!.ConnectionString;
 
     public async Task InitializeAsync()
     {
+        var isCi = string.Equals(Environment.GetEnvironmentVariable("CI"), "true", StringComparison.OrdinalIgnoreCase);
+        if (!RedisServer.IsAvailable && !isCi) return;
+
         _redis = await RedisServer.StartAsync();
         try
         {
-            _multiplexer = await ConnectWhenPublishedAsync(_redis.ConnectionString);
+            Multiplexer = await ConnectWhenPublishedAsync(_redis.ConnectionString);
         }
         catch
         {
-            // xUnit does not dispose a test whose initialization failed, and the server would outlive the run.
+            // xUnit does not dispose a fixture whose initialization failed, and the server would outlive the run.
             await _redis.DisposeAsync();
+            _redis = null;
             throw;
         }
+    }
 
-        _store = new RedisStateStore(_multiplexer);
+    public async Task DisposeAsync()
+    {
+        Multiplexer?.Dispose();
+        if (_redis != null) await _redis.DisposeAsync();
     }
 
     // A container answers from the inside before the port it publishes on the host does, and a
@@ -51,11 +55,24 @@ public class RedisStateStoreTests : IAsyncLifetime
             }
         }
     }
+}
 
-    public async Task DisposeAsync()
+/// <summary>
+/// Integration tests for RedisStateStore, on a shared container, endpoint, or local redis-server (see <see cref="RedisServer"/>).
+/// Tests are automatically skipped locally if none is available.
+/// </summary>
+[Trait("Category", "Integration")]
+public class RedisStateStoreTests : IClassFixture<RedisFixture>
+{
+    private readonly RedisFixture _fixture;
+    private readonly RedisStateStore _store;
+    private readonly IConnectionMultiplexer _multiplexer;
+
+    public RedisStateStoreTests(RedisFixture fixture)
     {
-        _multiplexer?.Dispose();
-        if (_redis != null) await _redis.DisposeAsync();
+        _fixture = fixture;
+        _multiplexer = fixture.Multiplexer;
+        _store = fixture.Multiplexer is { } multiplexer ? new RedisStateStore(multiplexer) : null!;
     }
 
     // ========== Client Tests ==========
@@ -64,14 +81,15 @@ public class RedisStateStoreTests : IAsyncLifetime
     public async Task SaveClient_ThenGetClient_ReturnsClient()
     {
         var clientId = Guid.NewGuid();
-        var client = CreateClient(clientId, "conn-1");
+        var connectionId = $"conn-{Guid.NewGuid()}";
+        var client = CreateClient(clientId, connectionId);
 
         await _store.SaveClientAsync(client);
         var result = await _store.GetClientAsync(clientId);
 
         Assert.NotNull(result);
         Assert.Equal(clientId, result.ClientId);
-        Assert.Equal("conn-1", result.ConnectionId);
+        Assert.Equal(connectionId, result.ConnectionId);
     }
 
     [RedisAvailableFact]
@@ -348,7 +366,7 @@ public class RedisStateStoreTests : IAsyncLifetime
 
         // Act
         await store.SaveClientAsync(
-            new ClientRegistration(clientId, "conn-1", ["senders"], null, null, DateTime.UtcNow));
+            new ClientRegistration(clientId, $"conn-{Guid.NewGuid()}", ["senders"], null, null, DateTime.UtcNow));
 
         // Assert: a connected client must not be evicted on a short timer - idling between
         // transfers is not the same as being gone.
@@ -366,7 +384,7 @@ public class RedisStateStoreTests : IAsyncLifetime
 
         // Act: what OnDisconnectedAsync writes.
         await store.SaveClientAsync(
-            new ClientRegistration(clientId, "conn-1", ["senders"], null, null, DateTime.UtcNow, DateTime.UtcNow));
+            new ClientRegistration(clientId, $"conn-{Guid.NewGuid()}", ["senders"], null, null, DateTime.UtcNow, DateTime.UtcNow));
 
         // Assert: kept long enough for a reconnect to claim it back, then evicted by Redis.
         var ttl = await _multiplexer.GetDatabase().KeyTimeToLiveAsync($"transportr:clients:{clientId}");
@@ -380,15 +398,16 @@ public class RedisStateStoreTests : IAsyncLifetime
         // Arrange: a registration already close to expiring.
         var store = StoreWith(connectedTtlSeconds: 3600, graceSeconds: 60);
         var clientId = Guid.NewGuid();
+        var connectionId = $"conn-{Guid.NewGuid()}";
         await store.SaveClientAsync(
-            new ClientRegistration(clientId, "conn-1", ["senders"], null, null, DateTime.UtcNow));
+            new ClientRegistration(clientId, connectionId, ["senders"], null, null, DateTime.UtcNow));
 
         var db = _multiplexer.GetDatabase();
         await db.KeyExpireAsync($"transportr:clients:{clientId}", TimeSpan.FromSeconds(30));
-        await db.KeyExpireAsync("transportr:conn:conn-1", TimeSpan.FromSeconds(30));
+        await db.KeyExpireAsync($"transportr:conn:{connectionId}", TimeSpan.FromSeconds(30));
 
         // Act: the hub resolves the client by connection on every call it makes.
-        var found = await store.GetClientByConnectionIdAsync("conn-1");
+        var found = await store.GetClientByConnectionIdAsync(connectionId);
 
         // Assert
         Assert.NotNull(found);
@@ -436,7 +455,7 @@ public class RedisStateStoreTests : IAsyncLifetime
         var storeB = new RedisStateStore(_multiplexer, storeOptions: Options.Create(new RedisStateStoreOptions { KeyPrefix = "appB:" }));
 
         var clientId = Guid.NewGuid();
-        await storeA.SaveClientAsync(CreateClient(clientId, "conn-a"));
+        await storeA.SaveClientAsync(CreateClient(clientId, $"conn-a-{Guid.NewGuid()}"));
 
         Assert.NotNull(await storeA.GetClientAsync(clientId));
         Assert.Null(await storeB.GetClientAsync(clientId));
@@ -467,13 +486,13 @@ public class RedisStateStoreTests : IAsyncLifetime
             Assert.Same(hostMultiplexer, sp.GetRequiredService<IConnectionMultiplexer>());
             var store = Assert.IsType<RedisStateStore>(sp.GetRequiredService<IStateStore>());
             var probeId = Guid.NewGuid();
-            await store.SaveClientAsync(CreateClient(probeId, "conn-inst"));
+            await store.SaveClientAsync(CreateClient(probeId, $"conn-inst-{Guid.NewGuid()}"));
             Assert.NotNull(await store.GetClientAsync(probeId));
             Assert.Equal("inst:", sp.GetRequiredService<IOptions<RedisStateStoreOptions>>().Value.KeyPrefix);
         }
 
         // ConfigurationOptions overload must not overwrite a pre-existing DI multiplexer
-        var configOptions = ConfigurationOptions.Parse(_redis.ConnectionString);
+        var configOptions = ConfigurationOptions.Parse(_fixture.ConnectionString);
         var servicesConfig = new ServiceCollection();
         servicesConfig.AddSingleton(hostMultiplexer);
         servicesConfig.AddDataHub().UseRedisStore(configOptions, o => o.KeyPrefix = "cfg:");
@@ -492,13 +511,13 @@ public class RedisStateStoreTests : IAsyncLifetime
 
         // ConnectionString overload with empty KeyPrefix stores unprefixed keys and disposes its private multiplexer on shutdown
         var servicesConnStr = new ServiceCollection();
-        servicesConnStr.AddDataHub().UseRedisStore(_redis.ConnectionString, o => o.KeyPrefix = "");
+        servicesConnStr.AddDataHub().UseRedisStore(_fixture.ConnectionString, o => o.KeyPrefix = "");
         var unprefixedId = Guid.NewGuid();
         await using (var sp = servicesConnStr.BuildServiceProvider())
         {
             Assert.Null(sp.GetService<IConnectionMultiplexer>());
             var store = Assert.IsType<RedisStateStore>(sp.GetRequiredService<IStateStore>());
-            await store.SaveClientAsync(CreateClient(unprefixedId, "conn-empty-prefix"));
+            await store.SaveClientAsync(CreateClient(unprefixedId, $"conn-empty-{Guid.NewGuid()}"));
             Assert.True(await _multiplexer.GetDatabase().KeyExistsAsync($"clients:{unprefixedId}"));
         }
 

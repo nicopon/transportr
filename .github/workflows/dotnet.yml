@@ -22,6 +22,16 @@ jobs:
   build:
 
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
 
     steps:
     - uses: actions/checkout@v4
@@ -37,7 +47,7 @@ jobs:
     - name: Extract tag version
       id: version
       run: |
-        if [[ "${{ github.ref }}" =~ ^refs/tags/v[0-9] ]]; then
+        if [[ "$GITHUB_REF" =~ ^refs/tags/v[0-9] ]]; then
           TAG="${GITHUB_REF#refs/tags/v}"
           echo "tag_arg=/p:Version=$TAG" >> $GITHUB_OUTPUT
         else
@@ -46,6 +56,8 @@ jobs:
     - name: Build
       run: dotnet build --no-restore --configuration Release ${{ steps.version.outputs.tag_arg }}
     - name: Test
+      env:
+        TRANSPORTR_TEST_REDIS: localhost:6379
       run: dotnet test --no-build --configuration Release --verbosity normal
     - name: Pack NuGet packages
       run: dotnet pack TransportR.sln --configuration Release --no-build --output ./artifacts ${{ steps.version.outputs.tag_arg }}

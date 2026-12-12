@@ -215,8 +215,7 @@ public static class TransportRHubExtensions
         // The event streams of the clients this instance holds: how the hub reaches a client.
         services.AddSingleton<ClientStreams>();
 
-        // Applies the policy to what is running: on the schedule below, after a renewal, and whenever
-        // the host calls it.
+        // Applies the policy to what is running: on the schedule below and after a renewal.
         services.AddSingleton<IAccessReconciler, AccessReconciler>();
         services.AddHostedService<AccessSweepService>();
 

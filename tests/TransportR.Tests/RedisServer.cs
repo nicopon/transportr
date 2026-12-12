@@ -36,10 +36,18 @@ internal sealed class RedisServer : IAsyncDisposable
 
     public string ConnectionString { get; }
 
-    public static bool IsAvailable => DockerAnswers.Value || NativeBinary.Value != null;
+    private static string? ExternalEndpoint =>
+        Environment.GetEnvironmentVariable("TRANSPORTR_TEST_REDIS") is { Length: > 0 } endpoint ? endpoint : null;
+
+    public static bool IsAvailable => ExternalEndpoint != null || DockerAnswers.Value || NativeBinary.Value != null;
 
     public static async Task<RedisServer> StartAsync()
     {
+        if (ExternalEndpoint is { } endpoint)
+        {
+            return new RedisServer(endpoint, null, null, null);
+        }
+
         if (DockerAnswers.Value)
         {
             var container = new RedisBuilder(Image).Build();
@@ -177,12 +185,18 @@ internal sealed class RedisServer : IAsyncDisposable
     }
 }
 
-/// <summary>Skips the test when there is neither a Docker daemon nor a <c>redis-server</c> to run it on.</summary>
+/// <summary>
+/// Skips the test locally when there is neither a Redis endpoint, Docker daemon, nor a
+/// <c>redis-server</c> binary; fails in CI instead of skipping silently.
+/// </summary>
 public class RedisAvailableFactAttribute : FactAttribute
 {
+    private static bool IsCi =>
+        string.Equals(Environment.GetEnvironmentVariable("CI"), "true", StringComparison.OrdinalIgnoreCase);
+
     public RedisAvailableFactAttribute()
     {
-        if (!RedisServer.IsAvailable)
+        if (!RedisServer.IsAvailable && !IsCi)
         {
             Skip = "Neither Docker nor a redis-server binary is available";
         }

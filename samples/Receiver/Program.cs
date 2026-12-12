@@ -103,8 +103,6 @@ var clientBuilder = new TransportRClientBuilder<Order>()
     .WithUrl(hubBaseUrl)
     .WithBatchSize(receiverOptions.BatchSize)
     .WithBatchTimeout(TimeSpan.FromMilliseconds(batchTimeoutMs))
-    .WithLoggerFactory(loggerFactory)
-    .WithBatchTimeout(TimeSpan.FromMilliseconds(batchTimeoutMs))
     .WithLoggerFactory(loggerFactory);
 
 // Receive capacity: unbounded unless a scenario asks for one.

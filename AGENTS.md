@@ -96,10 +96,11 @@ Each is described where its pointer leads. A change that undoes one is the owner
 - **Registrations outlive their stream**, so a reconnect reclaims them, and `GetReceivers` never filters on
   `DisconnectedAtUtc`. The presence heartbeat keeps them, not a transfer's heartbeat (§1b, §1c in
   `ResilienceArchitecture.md`).
-- **The state machines take events, not target states** (`BridgeStateMachine`, `DataSessionStateMachine`), and derive
-  flags such as `SenderConnected` from the state. A change to transfer lifecycle belongs there, not in ad-hoc flags in
-  `ConnectionBridge`/`TransferManager`; their tests drive them directly ("Client State Machine" in
-  `ResilienceArchitecture.md`).
+- **State machines govern transitions, never ad-hoc flags** (`BridgeStateMachine` takes events only;
+  `DataSessionStateMachine` takes `On*` event methods for endings/loss alongside `TransitionTo` for phases) and derive
+  flags such as `SenderConnected` or `IsCompleting` from the state. A change to transfer lifecycle belongs there, not in
+  ad-hoc flags in `ConnectionBridge`/`TransferManager`/`DataSession`; their tests drive them directly ("Client State
+  Machine" in `ResilienceArchitecture.md`).
 - **Only a clean end of the sender's data stream retires a transfer** (its final segment, or `Close(4000)`); a rupture
   may resume ("Transfer Completion: EOF Domino Sequence" in `ResilienceArchitecture.md`).
 - **Liveness and rights are judged apart.** The reapers judge
