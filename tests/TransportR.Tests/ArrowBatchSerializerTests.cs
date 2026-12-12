@@ -377,6 +377,27 @@ public class ArrowBatchSerializerTests
 
         Assert.Equal(pool.Allocated, pool.Released);
     }
+
+    [Fact]
+    public async Task A_Completed_Buffer_Under_ItemChunkSink_Write_Releases_Decoded_Batches_And_Wire_Owner_Once()
+    {
+        var pool = new CountingAllocator();
+        var serializer = new ArrowBatchSerializer(pool);
+        var bytes = await WriteAsync(new ArrowBatchSerializer(), [Batch(0, 100)]);
+
+        var buffer = new ReceiveBuffer<RecordBatch>(capacity: null);
+        var sink = new ItemChunkSink<RecordBatch>(buffer, serializer);
+        var state = new ReceiverState(sink);
+        buffer.Complete();
+
+        var owner = new CountingOwner(bytes);
+        await Assert.ThrowsAsync<System.Threading.Channels.ChannelClosedException>(
+            () => state.ProcessBatchAsync(0, owner, owner.Memory));
+
+        Assert.True(pool.Allocated > 0, "the test allocated nothing, so it proves nothing");
+        Assert.Equal(pool.Allocated, pool.Released);
+        Assert.Equal(1, owner.Disposals);
+    }
 }
 
 /// <summary>Counts what Arrow takes and gives back, so a missing dispose is visible.</summary>

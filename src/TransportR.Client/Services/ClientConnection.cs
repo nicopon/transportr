@@ -113,14 +113,28 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
         get { lock (_lifecycleLock) return _disconnecting || _disposed; }
     }
 
+    private void ThrowIfDisposed()
+    {
+        lock (_lifecycleLock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+        }
+    }
+
     public async Task ConnectAsync(IEnumerable<string>? groups, CancellationToken cancellationToken)
     {
+        ThrowIfDisposed();
+
         await _registration.WaitAsync(cancellationToken);
         try
         {
-            if (IsStopping)
+            lock (_lifecycleLock)
             {
-                throw new InvalidOperationException("The client has disconnected.");
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                if (_disconnecting)
+                {
+                    throw new InvalidOperationException("The client has disconnected.");
+                }
             }
 
             // A refusal leaves the client as it was, for the caller to try again.
@@ -131,7 +145,8 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
 
             lock (_lifecycleLock)
             {
-                if (_disconnecting || _disposed)
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                if (_disconnecting)
                 {
                     throw new InvalidOperationException("The client disconnected while connecting.");
                 }

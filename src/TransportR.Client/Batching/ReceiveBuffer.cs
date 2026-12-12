@@ -84,8 +84,15 @@ internal sealed class ReceiveBuffer<T>
     /// Cancels a wait for capacity, which is the only waiting this method does. It does not reach
     /// the hand-off: once the first item of a chunk is published the rest follow unconditionally.
     /// </param>
+    /// <param name="discardUnpublished">
+    /// Optional cleanup invoked on any decoded item that fails to enter the channel.
+    /// </param>
     /// <returns>The number of items written to the buffer.</returns>
-    public async Task<int> WriteChunkAsync(long wireBytes, Func<Task<List<T>?>> decode, CancellationToken ct)
+    public async Task<int> WriteChunkAsync(
+        long wireBytes,
+        Func<Task<List<T>?>> decode,
+        CancellationToken ct,
+        Action<T>? discardUnpublished = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(wireBytes, nameof(wireBytes));
 
@@ -114,7 +121,7 @@ internal sealed class ReceiveBuffer<T>
         }
         catch
         {
-            DisposeItems(items);
+            DiscardRange(items, 0, discardUnpublished);
             Release(items: 0, wireBytes);
             throw;
         }
@@ -142,7 +149,7 @@ internal sealed class ReceiveBuffer<T>
         {
             // Only teardown reaches here, and nothing will be resent into a completed buffer.
             // What made it in is the consumer's to release; what did not is ours.
-            DisposeItems(items, written);
+            DiscardRange(items, written, discardUnpublished);
             var published = written == 0 ? 0 : firstShare + (written - 1) * share;
             Release(items.Count - written, wireBytes - published);
             throw;
@@ -278,11 +285,13 @@ internal sealed class ReceiveBuffer<T>
     /// barrier, which is not worth an unattributed few percent on a path where the bound
     /// usually never binds at all.
     /// </remarks>
-    private static void DisposeItems(List<T> items, int startIndex = 0)
+    private static void DiscardRange(List<T> items, int startIndex, Action<T>? discard)
     {
+        if (discard is null) return;
+
         for (var i = startIndex; i < items.Count; i++)
         {
-            (items[i] as IDisposable)?.Dispose();
+            discard(items[i]);
         }
     }
 

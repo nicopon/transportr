@@ -32,7 +32,8 @@ internal sealed class ItemChunkSink<T>(ReceiveBuffer<T> buffer, IBatchSerializer
         await buffer.WriteChunkAsync(
             body.Length,
             () => ReadBatchBodyFromMemoryAsync(serializer, body),
-            ct).ConfigureAwait(false);
+            ct,
+            static item => (item as IDisposable)?.Dispose()).ConfigureAwait(false);
         return false;
     }
 
