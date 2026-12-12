@@ -250,7 +250,8 @@ public class TransportRClientBuilder<T>
     /// Sets a token provider made at <see cref="Build"/> from the handler the client's requests go through,
     /// the builder's logger factory, and its time provider.
     /// </summary>
-    internal TransportRClientBuilder<T> WithTokenProviderFactory(Func<HttpMessageHandler, ILoggerFactory, TimeProvider, Func<Task<string>>> factory)
+    internal TransportRClientBuilder<T> WithTokenProviderFactory(
+        Func<HttpMessageHandler, ILoggerFactory, TimeProvider, (Func<Task<string>> Provider, IDisposable? Lifetime)> factory)
     {
         _state.SetTokenProviderFactory(factory);
         return this;
@@ -412,7 +413,8 @@ public class TransportRClientBuilder<T>
             _batchSize,
             wiring.Options,
             wiring.DataUrl,
-            wiring.HttpClient
+            wiring.HttpClient,
+            wiring.TokenProviderLifetime
         );
     }
 }

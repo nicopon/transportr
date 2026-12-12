@@ -350,6 +350,32 @@ public class RegistrationRefreshTests
     }
 
     [Fact]
+    public async Task Refresh_RacingDisconnectAsync_NeverThrowsNullReferenceOrObjectDisposed()
+    {
+        using var host = AuthenticatedHubServerFactory.CreateHost();
+        var handler = host.GetTestServer().CreateHandler();
+        var tokens = new Tokens(Sender);
+
+        for (var round = 0; round < 30; round++)
+        {
+            await using var client = TestClients.Create(handler, "http://localhost", tokens.GetAsync);
+            await client.ConnectAsync();
+
+            var refresh = Task.Run(() => client.RefreshRegistrationAsync());
+            var disconnect = Task.Run(() => client.DisconnectAsync());
+
+            await disconnect.WaitAsync(TimeSpan.FromSeconds(5));
+            try
+            {
+                await refresh.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or OperationCanceledException)
+            {
+            }
+        }
+    }
+
+    [Fact]
     public async Task Refresh_WithoutATokenProvider_RegistersTheClientAgain()
     {
         // Dev mode, or a static token: nothing to renew, and a hub that forgot the client is told again.

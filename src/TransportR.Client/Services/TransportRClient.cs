@@ -43,10 +43,11 @@ public partial class TransportRClient<T> : IDataSender<T>, IDataReceiver<T>, IAs
         int defaultBatchSize,
         ClientOptions options,
         string dataUrl,
-        HttpClient httpClient)
+        HttpClient httpClient,
+        IDisposable? tokenProviderLifetime = null)
     {
         _connection = new ClientConnection(channel, logger, options, httpClient, dataUrl, sessionRegistry, () => sessionRegistry.Sessions,
-            transferId => sessionRegistry.TryRemove(transferId, out _));
+            transferId => sessionRegistry.TryRemove(transferId, out _), tokenProviderLifetime);
         _serializer = serializer;
         _logger = logger;
         _defaultBatchSize = defaultBatchSize;

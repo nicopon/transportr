@@ -28,7 +28,7 @@ public static class TransportRClientBuilderAuthExtensions
     {
         var options = OptionsOf(tokenEndpoint, clientId, clientSecret, scope);
         return builder.WithTokenProviderFactory((handler, loggerFactory, timeProvider) =>
-            CreateProvider(options, loggerFactory, httpClient ?? OnTheHubsHandler(handler), timeProvider));
+            CreateProvider(options, loggerFactory, httpClient, handler, timeProvider));
     }
 
     /// <inheritdoc cref="WithClientCredentials{T}(TransportRClientBuilder{T}, string, string, string, string?, HttpClient?)"/>
@@ -42,7 +42,7 @@ public static class TransportRClientBuilderAuthExtensions
     {
         var options = OptionsOf(tokenEndpoint, clientId, clientSecret, scope);
         return builder.WithTokenProviderFactory((handler, loggerFactory, timeProvider) =>
-            CreateProvider(options, loggerFactory, httpClient ?? OnTheHubsHandler(handler), timeProvider));
+            CreateProvider(options, loggerFactory, httpClient, handler, timeProvider));
     }
 
     private static ClientCredentialsOptions OptionsOf(string tokenEndpoint, string clientId, string clientSecret, string? scope)
@@ -64,15 +64,21 @@ public static class TransportRClientBuilderAuthExtensions
     // own timeout, since the hub's has none. The hub's client owns the handler.
     private static HttpClient OnTheHubsHandler(HttpMessageHandler handler) => new(handler, disposeHandler: false);
 
-    private static Func<Task<string>> CreateProvider(
-        ClientCredentialsOptions options, ILoggerFactory? loggerFactory, HttpClient httpClient, TimeProvider timeProvider)
+    private static (Func<Task<string>> Provider, IDisposable? Lifetime) CreateProvider(
+        ClientCredentialsOptions options,
+        ILoggerFactory? loggerFactory,
+        HttpClient? callerClient,
+        HttpMessageHandler hubHandler,
+        TimeProvider timeProvider)
     {
+        var owned = callerClient is null;
         var provider = new ClientCredentialsTokenProvider(
             options,
             loggerFactory?.CreateLogger<ClientCredentialsTokenProvider>() ?? NullLogger<ClientCredentialsTokenProvider>.Instance,
-            httpClient,
-            timeProvider);
+            callerClient ?? OnTheHubsHandler(hubHandler),
+            timeProvider,
+            ownsHttpClient: owned);
 
-        return provider.AsTokenProvider();
+        return (provider.AsTokenProvider(), provider);
     }
 }

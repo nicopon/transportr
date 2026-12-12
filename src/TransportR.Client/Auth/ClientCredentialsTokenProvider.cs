@@ -13,12 +13,13 @@ internal class ClientCredentialsTokenProvider : IDisposable
 {
     private readonly ClientCredentialsOptions _options;
     private readonly HttpClient _httpClient;
+    private readonly bool _ownsHttpClient;
     private readonly ILogger<ClientCredentialsTokenProvider>? _logger;
     private readonly TimeProvider _time;
     private readonly SemaphoreSlim _tokenLock = new(1, 1);
 
     private volatile HeldToken? _cached;
-    private bool _disposed;
+    private int _disposed;
 
     /// <summary>
     /// Creates a new token provider with the specified options.
@@ -27,16 +28,19 @@ internal class ClientCredentialsTokenProvider : IDisposable
     /// <param name="logger">Optional logger.</param>
     /// <param name="httpClient">What the token requests go through; a client of its own when null.</param>
     /// <param name="timeProvider">Clock used for cache expiry checks.</param>
+    /// <param name="ownsHttpClient">True when this provider owns <paramref name="httpClient"/> and should dispose it.</param>
     public ClientCredentialsTokenProvider(
         ClientCredentialsOptions options,
         ILogger<ClientCredentialsTokenProvider>? logger = null,
         HttpClient? httpClient = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        bool ownsHttpClient = false)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         EnsureConfigured(options);
 
         _logger = logger;
+        _ownsHttpClient = httpClient is null || ownsHttpClient;
         _httpClient = httpClient ?? new HttpClient();
         _time = timeProvider ?? TimeProvider.System;
     }
@@ -89,7 +93,7 @@ internal class ClientCredentialsTokenProvider : IDisposable
 
     private async Task<string> AcquireTokenAsync(CancellationToken cancellationToken)
     {
-        var content = new FormUrlEncodedContent(new Dictionary<string, string>
+        using var content = new FormUrlEncodedContent(new Dictionary<string, string>
         {
             ["grant_type"] = "client_credentials",
             ["client_id"] = _options.ClientId,
@@ -97,7 +101,7 @@ internal class ClientCredentialsTokenProvider : IDisposable
             ["scope"] = _options.Scope ?? string.Empty
         });
 
-        var response = await _httpClient.PostAsync(_options.TokenEndpoint, content, cancellationToken);
+        using var response = await _httpClient.PostAsync(_options.TokenEndpoint, content, cancellationToken);
 
         if (!response.IsSuccessStatusCode)
         {
@@ -120,9 +124,8 @@ internal class ClientCredentialsTokenProvider : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _tokenLock.Dispose();
-        _httpClient.Dispose();
+        if (_ownsHttpClient) _httpClient.Dispose();
     }
 }

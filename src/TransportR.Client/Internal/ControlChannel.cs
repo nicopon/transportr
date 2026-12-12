@@ -566,6 +566,11 @@ internal sealed class ControlChannel : IAsyncDisposable
             _logger.LogWarning("Could not open the stream again with the cookies the hub's proxy set, keeping the first one: {Message}", ex.Message);
             return stream;
         }
+        catch
+        {
+            await stream.DisposeAsync();
+            throw;
+        }
     }
 
     private async Task<EventStream> OpenStreamOnceAsync(string? token, string? cookies, CancellationToken cancellationToken)

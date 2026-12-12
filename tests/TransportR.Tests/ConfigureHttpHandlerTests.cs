@@ -443,14 +443,69 @@ public class ConfigureHttpHandlerTests
         Assert.True(recorder.Has(LogLevel.Information, "Acquiring token from"));
     }
 
+    [Fact]
+    public async Task ClientCredentialsTokenProvider_DisposesResponseContent_AndLeavesCallerHttpClientUsable()
+    {
+        var responseContent = new TrackingContent("{\"access_token\":\"tok\"}");
+        using var callerHandler = new DisposalTrackingHandler(responseContent);
+        using var callerClient = new HttpClient(callerHandler);
+
+        var options = new ClientCredentialsOptions
+        {
+            TokenEndpoint = TokenEndpoint.ToString(),
+            ClientId = "id",
+            ClientSecret = "secret",
+        };
+        var provider = new ClientCredentialsTokenProvider(options, httpClient: callerClient);
+
+        Assert.Equal("tok", await provider.GetTokenAsync());
+        Assert.True(responseContent.Disposed);
+
+        provider.Dispose();
+        Assert.False(callerHandler.Disposed);
+    }
+
+    [Theory]
+    [InlineData("items")]
+    [InlineData("bytes")]
+    public async Task WithClientCredentials_WithCallerHttpClient_LeavesCallerClientUsableOnClientDisposeAsync(string client)
+    {
+        var responseContent = new TrackingContent("{\"access_token\":\"tok\"}");
+        using var callerHandler = new DisposalTrackingHandler(responseContent);
+        using var callerClient = new HttpClient(callerHandler);
+
+        await using (var built = client == "items"
+            ? Built.Of(ItemsBuilder().WithClientCredentials(TokenEndpoint.ToString(), "id", "secret", httpClient: callerClient).Build())
+            : Built.Of(BytesBuilder().WithClientCredentials(TokenEndpoint.ToString(), "id", "secret", httpClient: callerClient).Build()))
+        {
+            Assert.Equal("tok", await built.Channel.AcquireTokenAsync());
+        }
+
+        Assert.False(callerHandler.Disposed);
+        Assert.True(responseContent.Disposed);
+    }
+
     private sealed class PassThroughHandler(HttpMessageHandler inner) : DelegatingHandler(inner);
 
-    private sealed class DisposalTrackingHandler : HttpMessageHandler
+    private sealed class DisposalTrackingHandler(HttpContent? responseContent = null) : HttpMessageHandler
     {
         public bool Disposed { get; private set; }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            throw new NotSupportedException();
+            responseContent is null
+                ? throw new NotSupportedException()
+                : Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = responseContent });
+
+        protected override void Dispose(bool disposing)
+        {
+            Disposed = true;
+            base.Dispose(disposing);
+        }
+    }
+
+    private sealed class TrackingContent(string body) : StringContent(body, Encoding.UTF8, "application/json")
+    {
+        public bool Disposed { get; private set; }
 
         protected override void Dispose(bool disposing)
         {

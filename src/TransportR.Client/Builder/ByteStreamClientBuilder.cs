@@ -128,7 +128,8 @@ public sealed class ByteStreamClientBuilder
     }
 
     /// <inheritdoc cref="TransportRClientBuilder{T}.WithTokenProviderFactory"/>
-    internal ByteStreamClientBuilder WithTokenProviderFactory(Func<HttpMessageHandler, ILoggerFactory, TimeProvider, Func<Task<string>>> factory)
+    internal ByteStreamClientBuilder WithTokenProviderFactory(
+        Func<HttpMessageHandler, ILoggerFactory, TimeProvider, (Func<Task<string>> Provider, IDisposable? Lifetime)> factory)
     {
         _state.SetTokenProviderFactory(factory);
         return this;
@@ -206,6 +207,7 @@ public sealed class ByteStreamClientBuilder
             _batchBytes,
             wiring.Options,
             wiring.DataUrl,
-            wiring.HttpClient);
+            wiring.HttpClient,
+            wiring.TokenProviderLifetime);
     }
 }

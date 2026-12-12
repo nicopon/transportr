@@ -35,9 +35,15 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
     private readonly IAsyncDisposable _sessions;
     private readonly Func<IEnumerable<IDataSession>> _listSessions;
     private readonly Action<string> _removeSession;
+    private readonly IDisposable? _tokenProviderLifetime;
     private readonly WriteTransportProbe? _probe;
 
+    private readonly object _lifecycleLock = new();
     private bool _registered;
+    private bool _disconnecting;
+    private bool _disposed;
+    private Task? _disconnectTask;
+    private Task? _disposeTask;
     private int _unboundedSendWarned;
     private int _unboundedReceiveWarned;
     private CancellationTokenSource? _presenceCts;
@@ -65,7 +71,8 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
         string dataUrl,
         IAsyncDisposable sessions,
         Func<IEnumerable<IDataSession>> listSessions,
-        Action<string> removeSession)
+        Action<string> removeSession,
+        IDisposable? tokenProviderLifetime = null)
     {
         _channel = channel;
         _logger = logger;
@@ -74,6 +81,7 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
         _sessions = sessions;
         _listSessions = listSessions;
         _removeSession = removeSession;
+        _tokenProviderLifetime = tokenProviderLifetime;
 
         if (options.ProbeWriteTransport)
         {
@@ -100,20 +108,38 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
 
     public bool TryClaimUnboundedReceiveWarning() => Interlocked.Exchange(ref _unboundedReceiveWarned, 1) == 0;
 
+    private bool IsStopping
+    {
+        get { lock (_lifecycleLock) return _disconnecting || _disposed; }
+    }
+
     public async Task ConnectAsync(IEnumerable<string>? groups, CancellationToken cancellationToken)
     {
         await _registration.WaitAsync(cancellationToken);
         try
         {
+            if (IsStopping)
+            {
+                throw new InvalidOperationException("The client has disconnected.");
+            }
+
             // A refusal leaves the client as it was, for the caller to try again.
             var groupsList = groups?.ToList();
             _logger.LogInformation("Registering Client (ClientId={ClientId}, Groups=[{Groups}])...",
                 ClientId, groupsList != null ? string.Join(", ", groupsList) : "none");
             await _channel.OpenAsync(groupsList, cancellationToken);
-            _registered = true;
 
-            StartPresenceHeartbeat();
-            StartTokenRenewal();
+            lock (_lifecycleLock)
+            {
+                if (_disconnecting || _disposed)
+                {
+                    throw new InvalidOperationException("The client disconnected while connecting.");
+                }
+
+                _registered = true;
+                StartPresenceHeartbeat();
+                StartTokenRenewal();
+            }
         }
         finally
         {
@@ -128,17 +154,34 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
         await _registration.WaitAsync(cancellationToken);
         try
         {
-            // Read once the turn is ours: the one before it may have disconnected the client.
-            if (!_registered) throw new InvalidOperationException(notConnected);
+            TokenRenewer? renewer;
+            lock (_lifecycleLock)
+            {
+                // Read once the turn is ours: the one before it may have disconnected the client.
+                if (!_registered || _disconnecting || _disposed)
+                {
+                    throw new InvalidOperationException(notConnected);
+                }
+
+                renewer = _renewer;
+            }
 
             // Asked of the provider first, so that a provider that is down costs nothing, and so that
             // the new stream registers the identity this token attests.
-            var token = _renewer != null ? await _channel.AcquireTokenAsync() : null;
+            var token = renewer != null ? await _channel.AcquireTokenAsync() : null;
+            if (IsStopping) throw new InvalidOperationException(notConnected);
 
             _logger.LogInformation("Refreshing the registration of Client (ClientId={ClientId})...", ClientId);
             if (_channel.IsOpen)
             {
-                await _channel.ReplaceAsync(token, cancellationToken);
+                try
+                {
+                    await _channel.ReplaceAsync(token, cancellationToken);
+                }
+                catch (Exception ex) when ((ex is ObjectDisposedException || IsStopping) && !cancellationToken.IsCancellationRequested)
+                {
+                    throw new InvalidOperationException(notConnected, ex);
+                }
             }
             else
             {
@@ -155,7 +198,16 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
             // The renewer arms its next renewal on the expiry the hub answers with.
             if (token != null)
             {
-                await _renewer!.PushNowAsync(token, cancellationToken);
+                if (IsStopping || renewer == null) throw new InvalidOperationException(notConnected);
+
+                try
+                {
+                    await renewer.PushNowAsync(token, cancellationToken);
+                }
+                catch (ObjectDisposedException ex)
+                {
+                    throw new InvalidOperationException(notConnected, ex);
+                }
             }
         }
         finally
@@ -280,27 +332,48 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
         }
     }
 
-    public async Task DisconnectAsync()
+    public Task DisconnectAsync()
+    {
+        lock (_lifecycleLock)
+        {
+            _disconnecting = true;
+            _registered = false;
+            _disconnectTask ??= DisconnectCoreAsync();
+            return _disconnectTask;
+        }
+    }
+
+    private async Task DisconnectCoreAsync()
     {
         _logger.LogInformation("Disconnecting Client {ClientId}...", ClientId);
 
-        _registered = false;
-        if (_presenceCts != null)
+        CancellationTokenSource? presenceCts;
+        Task? presenceTask;
+        TokenRenewer? renewer;
+        lock (_lifecycleLock)
         {
-            _presenceCts.Cancel();
-            if (_presenceTask != null)
-            {
-                try { await _presenceTask; } catch (OperationCanceledException) { }
-                _presenceTask = null;
-            }
-            _presenceCts.Dispose();
+            _registered = false;
+            presenceCts = _presenceCts;
+            presenceTask = _presenceTask;
             _presenceCts = null;
+            _presenceTask = null;
+            renewer = _renewer;
+            _renewer = null;
         }
 
-        if (_renewer != null)
+        if (presenceCts != null)
         {
-            await _renewer.DisposeAsync();
-            _renewer = null;
+            presenceCts.Cancel();
+            if (presenceTask != null)
+            {
+                try { await presenceTask; } catch (OperationCanceledException) { }
+            }
+            presenceCts.Dispose();
+        }
+
+        if (renewer != null)
+        {
+            await renewer.DisposeAsync();
         }
 
         if (_probe != null)
@@ -459,9 +532,20 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
         return response.IsSuccessStatusCode || response.StatusCode == HttpStatusCode.NotFound;
     }
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
+    {
+        lock (_lifecycleLock)
+        {
+            _disposed = true;
+            _disposeTask ??= DisposeCoreAsync();
+            return new ValueTask(_disposeTask);
+        }
+    }
+
+    private async Task DisposeCoreAsync()
     {
         await DisconnectAsync();
+        _tokenProviderLifetime?.Dispose();
         _httpClient.Dispose();
     }
 }

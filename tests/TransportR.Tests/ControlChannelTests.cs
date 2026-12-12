@@ -370,4 +370,83 @@ public class ControlChannelTests
 
         return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(pipe.Reader.AsStream()) };
     }
+
+    [Fact]
+    public async Task OpenAsync_CancelledDuringCookieReopen_DisposesFirstStream()
+    {
+        var hub = new CookieReopenCancelledHub();
+        await using var channel = new ControlChannel("http://hub", Guid.NewGuid(), new HttpClient(hub), new ClientOptions(), NullLogger.Instance);
+        using var cts = new CancellationTokenSource();
+
+        var open = channel.OpenAsync(groups: null, cts.Token);
+        await hub.SecondOpenStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => open);
+        Assert.True(hub.FirstStreamDisposed);
+    }
+
+    private sealed class CookieReopenCancelledHub : HttpMessageHandler
+    {
+        private int _openings;
+        public TaskCompletionSource SecondOpenStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public volatile bool FirstStreamDisposed;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var n = Interlocked.Increment(ref _openings);
+            if (n == 1)
+            {
+                var payload = Encoding.UTF8.GetBytes($"event: {ControlPlane.Registered}\ndata: {{\"connectionId\":\"c-1\"}}\n\n");
+                var response = new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StreamContent(new TrackingStream(payload, () => FirstStreamDisposed = true))
+                };
+                response.Headers.Add("Set-Cookie", "affinity=instance-a; path=/");
+                return response;
+            }
+
+            SecondOpenStarted.TrySetResult();
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            throw new OperationCanceledException(cancellationToken);
+        }
+
+        private sealed class TrackingStream(byte[] prefix, Action onDispose) : Stream
+        {
+            private int _offset;
+            public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            {
+                if (_offset >= prefix.Length)
+                {
+                    await Task.Delay(Timeout.Infinite, cancellationToken);
+                    return 0;
+                }
+
+                var count = Math.Min(buffer.Length, prefix.Length - _offset);
+                prefix.AsMemory(_offset, count).CopyTo(buffer);
+                _offset += count;
+                return count;
+            }
+
+            public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+                ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing) onDispose();
+                base.Dispose(disposing);
+            }
+
+            public override bool CanRead => true;
+            public override bool CanSeek => false;
+            public override bool CanWrite => false;
+            public override long Length => throw new NotSupportedException();
+            public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+            public override void Flush() { }
+            public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+            public override void SetLength(long value) => throw new NotSupportedException();
+            public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        }
+    }
 }
