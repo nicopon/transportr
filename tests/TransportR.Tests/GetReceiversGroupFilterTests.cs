@@ -110,6 +110,43 @@ public class GetReceiversGroupFilterTests
         Assert.Equal(0, handler.Requests);
     }
 
+    [Fact]
+    public async Task Unconnected_Disconnected_AndDisposed_Clients_RefuseControlQueriesLocally_WithoutSendingRequests()
+    {
+        var handler = new RefusingHandler();
+        await using var items = TestClients.Create(handler, Url);
+        await using var bytes = CreateByteClient(handler);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => items.GetReceiversAsync());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => items.GetReceiversAsync("receivers"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => items.InitTransferAsync(Guid.NewGuid()));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => bytes.GetReceiversAsync());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => bytes.GetReceiversAsync("receivers"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => bytes.InitTransferAsync(Guid.NewGuid()));
+        Assert.Equal(0, handler.Requests);
+
+        using var host = TestHubServerFactory.CreateHost();
+        var serverHandler = host.GetTestServer().CreateHandler();
+        await using var connectedItems = TestClients.Create(serverHandler, Url);
+        await using var connectedBytes = CreateByteClient(serverHandler);
+        await connectedItems.ConnectAsync();
+        await connectedBytes.ConnectAsync();
+
+        await connectedItems.DisconnectAsync();
+        await connectedBytes.DisconnectAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => connectedItems.GetReceiversAsync());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => connectedItems.InitTransferAsync(Guid.NewGuid()));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => connectedBytes.GetReceiversAsync());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => connectedBytes.InitTransferAsync(Guid.NewGuid()));
+
+        await connectedItems.DisposeAsync();
+        await connectedBytes.DisposeAsync();
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => connectedItems.GetReceiversAsync());
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => connectedItems.InitTransferAsync(Guid.NewGuid()));
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => connectedBytes.GetReceiversAsync());
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => connectedBytes.InitTransferAsync(Guid.NewGuid()));
+    }
+
     private static ByteStreamClient CreateByteClient(HttpMessageHandler handler)
     {
         var options = new ClientOptions

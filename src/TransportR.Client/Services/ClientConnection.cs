@@ -122,6 +122,22 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
         }
     }
 
+    private void EnsureRegistered()
+    {
+        lock (_lifecycleLock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_disconnecting)
+            {
+                throw new InvalidOperationException("The client has disconnected.");
+            }
+            if (!_registered)
+            {
+                throw new InvalidOperationException("The client is not connected. Call ConnectAsync() first.");
+            }
+        }
+    }
+
     public async Task ConnectAsync(IEnumerable<string>? groups, CancellationToken cancellationToken)
     {
         ThrowIfDisposed();
@@ -406,6 +422,7 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
 
     public async Task<List<ClientInfo>> GetReceiversAsync(CancellationToken cancellationToken)
     {
+        EnsureRegistered();
         using var response = await _channel.SendAsync(HttpMethod.Get, WireRoutes.ReceiversSegment, body: null, affinity: null, cancellationToken);
         await ControlChannel.EnsureAcceptedAsync(response, cancellationToken);
         return await response.Content.ReadFromJsonAsync<List<ClientInfo>>(ControlPlane.Json, cancellationToken) ?? [];
@@ -431,6 +448,7 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
     /// </summary>
     public async Task<(string TransferId, string? Affinity)> OpenTransferAsync(Guid targetClientId, CancellationToken cancellationToken = default)
     {
+        EnsureRegistered();
         using var activity = TransportRClientDiagnostics.ActivitySource.StartActivity("transportr.client.init_transfer", ActivityKind.Client);
         activity?.SetTag("transportr.sender.id", ClientId.ToString("D"));
         activity?.SetTag("transportr.receiver.id", targetClientId.ToString("D"));

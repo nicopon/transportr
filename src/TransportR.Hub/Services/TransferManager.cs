@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using TransportR.Hub.Interfaces;
+using TransportR.Protocol;
 
 
 namespace TransportR.Hub.Services;
@@ -14,7 +15,7 @@ internal class TransferManager : ITransferManager
     /// How long a transfer's session lives in the shared store without a keep-alive, and so the
     /// longest a handshake may be given to complete.
     /// </summary>
-    public static readonly TimeSpan SessionTtl = TimeSpan.FromMinutes(5);
+    public static readonly TimeSpan SessionTtl = ControlPlane.MaxHandshakeTimeout;
 
     private readonly ConcurrentDictionary<string, TransferState> _transfers = new();
     private readonly ConcurrentDictionary<string, TransferParticipants> _participants = new();

@@ -70,6 +70,13 @@ public sealed class ByteStreamClientBuilder
         return this;
     }
 
+    /// <inheritdoc cref="TransportRClientBuilder{T}.WithHandshakeTimeout"/>
+    public ByteStreamClientBuilder WithHandshakeTimeout(TimeSpan timeout)
+    {
+        _state.SetHandshakeTimeout(timeout);
+        return this;
+    }
+
     /// <inheritdoc cref="TransportRClientBuilder{T}.WithMaxInFlightBatches"/>
     public ByteStreamClientBuilder WithMaxInFlightBatches(int max)
     {

@@ -155,6 +155,8 @@ public interface IDataSender<T> : IDataClient
     /// <param name="batchSize">Optional batch size override. Uses default if not specified.</param>
     /// <param name="cancellationToken">Token to cancel the transfer initiation.</param>
     /// <returns>A Send handle to transmit items through.</returns>
+    /// <exception cref="InvalidOperationException">The client is not connected or has disconnected.</exception>
+    /// <exception cref="ObjectDisposedException">The client has been disposed.</exception>
     /// <exception cref="HubRequestFailedException">
     /// The hub refused the transfer, or the handshake failed: the receiver is unknown, unreachable or
     /// refused it, or it timed out.
@@ -190,6 +192,8 @@ public interface IDataSender<T> : IDataClient
     /// </summary>
     /// <param name="cancellationToken">Token to cancel the request.</param>
     /// <returns>List of authorized receiver clients.</returns>
+    /// <exception cref="InvalidOperationException">The client is not connected or has disconnected.</exception>
+    /// <exception cref="ObjectDisposedException">The client has been disposed.</exception>
     /// <exception cref="HubRequestFailedException">The hub refused the request.</exception>
     Task<List<ClientInfo>> GetReceiversAsync(CancellationToken cancellationToken = default);
 
@@ -208,6 +212,8 @@ public interface IDataSender<T> : IDataClient
     /// <exception cref="ArgumentException">
     /// <paramref name="group"/> is null, empty or whitespace. Raised by the call, before any request.
     /// </exception>
+    /// <exception cref="InvalidOperationException">The client is not connected or has disconnected.</exception>
+    /// <exception cref="ObjectDisposedException">The client has been disposed.</exception>
     /// <exception cref="HubRequestFailedException">The hub refused the request.</exception>
     Task<List<ClientInfo>> GetReceiversAsync(string group, CancellationToken cancellationToken = default);
 }
@@ -243,6 +249,8 @@ public interface IByteSender : IDataClient
     /// <param name="targetClientId">The ID of the receiver client.</param>
     /// <param name="cancellationToken">Token to cancel the transfer initiation.</param>
     /// <returns>A handle to write the bytes through.</returns>
+    /// <exception cref="InvalidOperationException">The client is not connected or has disconnected.</exception>
+    /// <exception cref="ObjectDisposedException">The client has been disposed.</exception>
     /// <exception cref="HubRequestFailedException">
     /// The hub refused the transfer, or the handshake failed: the receiver is unknown, unreachable or
     /// refused it, or it timed out.
@@ -271,6 +279,8 @@ public interface IByteSender : IDataClient
     /// </summary>
     /// <param name="cancellationToken">Token to cancel the request.</param>
     /// <returns>List of authorized receiver clients.</returns>
+    /// <exception cref="InvalidOperationException">The client is not connected or has disconnected.</exception>
+    /// <exception cref="ObjectDisposedException">The client has been disposed.</exception>
     /// <exception cref="HubRequestFailedException">The hub refused the request.</exception>
     Task<List<ClientInfo>> GetReceiversAsync(CancellationToken cancellationToken = default);
 

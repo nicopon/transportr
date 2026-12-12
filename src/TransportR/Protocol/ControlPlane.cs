@@ -37,6 +37,12 @@ internal static class ControlPlane
 
     /// <summary>Web defaults on both ends, for the bodies and for the data of the events.</summary>
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    /// <summary>
+    /// Longest handshake timeout accepted from a client or host: matches the hub's initial transfer
+    /// session TTL so a handshake cannot outlive the session it opened.
+    /// </summary>
+    public static readonly TimeSpan MaxHandshakeTimeout = TimeSpan.FromMinutes(5);
 }
 
 internal sealed record RegisteredEvent(string ConnectionId);

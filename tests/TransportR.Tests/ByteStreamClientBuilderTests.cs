@@ -220,4 +220,21 @@ public class ByteStreamClientBuilderTests
         Assert.Throws<InvalidOperationException>(() => client.OnTransferStarted(_ => Task.CompletedTask));
         Assert.Throws<InvalidOperationException>(() => client.OnSendRequested(_ => Task.CompletedTask));
     }
+
+    [Theory]
+    [MemberData(nameof(TransportRClientBuilderTests.RefusedHandshakeTimeouts), MemberType = typeof(TransportRClientBuilderTests))]
+    public void WithHandshakeTimeout_RefusesInvalidDurationsAtTheCall(TimeSpan timeout)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => Builder().WithHandshakeTimeout(timeout));
+    }
+
+    [Fact]
+    public async Task WithHandshakeTimeout_AcceptsBoundaryDurations_AndCarriesToClient()
+    {
+        await using var minClient = Builder().WithHandshakeTimeout(TimeSpan.FromMilliseconds(1)).Build();
+        await using var maxClient = Builder().WithHandshakeTimeout(TimeSpan.FromMinutes(5)).Build();
+
+        Assert.Equal(TimeSpan.FromMilliseconds(1), minClient.Connection.Options.HandshakeTimeout);
+        Assert.Equal(TimeSpan.FromMinutes(5), maxClient.Connection.Options.HandshakeTimeout);
+    }
 }

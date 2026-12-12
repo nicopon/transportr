@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using TransportR.Client.Configuration;
 using TransportR.Client.Internal;
+using TransportR.Protocol;
 
 namespace TransportR.Client.Builder;
 
@@ -42,6 +43,7 @@ internal sealed class ClientBuilderState
     private bool _disposeHttpHandler;
     private TimeSpan? _tokenRefreshThreshold;
     private TimeSpan? _acknowledgementTimeout;
+    private TimeSpan? _handshakeTimeout;
     private WriteTransportPolicy _writeTransportPolicy = WriteTransportPolicy.PreferWebSocket;
     private bool _probeWriteTransport;
     private EndToEndEncryption? _endToEndEncryption;
@@ -79,6 +81,18 @@ internal sealed class ClientBuilderState
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero, nameof(timeout));
         ArgumentOutOfRangeException.ThrowIfGreaterThan(timeout, LongestAcknowledgementTimeout, nameof(timeout));
         _acknowledgementTimeout = timeout;
+    }
+
+    public void SetHandshakeTimeout(TimeSpan timeout)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero, nameof(timeout));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(timeout, ControlPlane.MaxHandshakeTimeout, nameof(timeout));
+        if (timeout.Ticks % TimeSpan.TicksPerMillisecond != 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(timeout), timeout, "The handshake timeout must be a whole number of milliseconds.");
+        }
+
+        _handshakeTimeout = timeout;
     }
 
     public void SetMaxInFlightBatches(int max)
@@ -221,6 +235,7 @@ internal sealed class ClientBuilderState
         options.MaxBatchBytes = MaxBatchBytes;
         if (_tokenRefreshThreshold is { } threshold) options.TokenRefreshThreshold = threshold;
         if (_acknowledgementTimeout is { } acknowledgementTimeout) options.CompleteStallTimeout = acknowledgementTimeout;
+        if (_handshakeTimeout is { } handshakeTimeout) options.HandshakeTimeout = handshakeTimeout;
 
         // Neither end bounded is a supported configuration and the right one for a consumer that
         // keeps up, so this is a warning and not a refusal. It is loud because the failure it

@@ -110,6 +110,23 @@ public sealed class TransportRClientBuilder<T>
     }
 
     /// <summary>
+    /// Sets how long the hub waits on the receiver's answer when this client opens a transfer.
+    /// Default: 20 seconds.
+    /// </summary>
+    /// <param name="timeout">
+    /// A whole number of milliseconds, greater than zero and at most 5 minutes (the hub's transfer
+    /// session TTL).
+    /// </param>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="timeout"/> is zero or negative, has sub-millisecond ticks, or exceeds 5 minutes.
+    /// </exception>
+    public TransportRClientBuilder<T> WithHandshakeTimeout(TimeSpan timeout)
+    {
+        _state.SetHandshakeTimeout(timeout);
+        return this;
+    }
+
+    /// <summary>
     /// Bounds how many batches may be in flight — flushed but not yet acknowledged — before the
     /// producer is made to wait. Unbounded by default.
     /// </summary>

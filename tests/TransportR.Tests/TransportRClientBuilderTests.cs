@@ -376,4 +376,73 @@ public class TransportRClientBuilderTests
         Assert.Equal(4, explicitAfter.DefaultBatchSize);
         Assert.Equal(1000, overriddenSerializer.DefaultBatchSize);
     }
+
+    public static TheoryData<TimeSpan> RefusedHandshakeTimeouts => new()
+    {
+        TimeSpan.Zero,
+        TimeSpan.FromMilliseconds(-5),
+        TimeSpan.FromTicks(1),
+        TimeSpan.FromMilliseconds(1.5),
+        TimeSpan.FromMinutes(5) + TimeSpan.FromMilliseconds(1),
+    };
+
+    [Theory]
+    [MemberData(nameof(RefusedHandshakeTimeouts))]
+    public void WithHandshakeTimeout_RefusesInvalidDurationsAtTheCall(TimeSpan timeout)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => Builder().WithHandshakeTimeout(timeout));
+    }
+
+    [Fact]
+    public async Task WithHandshakeTimeout_CarriesTheTimeoutToTheClient_AndExpiresSilentHandshakeAtConfiguredBound()
+    {
+        using var host = TestHubServerFactory.CreateHost();
+        var releaseReply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var receiverHandler = new DelayRepliesHandler(host.GetTestServer().CreateHandler(), releaseReply.Task);
+
+        await using var sender = new TransportRClientBuilder<string>()
+            .WithUrl("http://localhost")
+            .WithHttpMessageHandler(host.GetTestServer().CreateHandler())
+            .WithWriteTransport(WriteTransportPolicy.SegmentsOnly)
+            .WithMessagePackSerialization()
+            .WithMaxInFlightBatches(4)
+            .WithHandshakeTimeout(TimeSpan.FromMilliseconds(300))
+            .Build();
+
+        await using var receiver = new TransportRClientBuilder<string>()
+            .WithUrl("http://localhost")
+            .WithHttpMessageHandler(receiverHandler)
+            .WithWriteTransport(WriteTransportPolicy.SegmentsOnly)
+            .WithMessagePackSerialization()
+            .WithReceiveCapacity(maxItems: 10)
+            .Build();
+
+        receiver.OnTransferStarted(_ => Task.CompletedTask);
+
+        Assert.Equal(TimeSpan.FromMilliseconds(300), sender.Connection.Options.HandshakeTimeout);
+
+        await sender.ConnectAsync();
+        await receiver.ConnectAsync();
+
+        var stopwatch = Stopwatch.StartNew();
+        var failure = await Assert.ThrowsAsync<HubRequestFailedException>(
+            () => sender.InitTransferAsync(receiver.ClientId).WaitAsync(TimeSpan.FromSeconds(10)));
+        stopwatch.Stop();
+
+        Assert.Equal(HubRequestFailureCategory.HandshakeTimedOut, failure.Category);
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(5), $"Elapsed {stopwatch.Elapsed} exceeded configured 300ms bound");
+        releaseReply.TrySetResult();
+    }
+
+    private sealed class DelayRepliesHandler(HttpMessageHandler inner, Task release) : DelegatingHandler(inner)
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.RequestUri?.AbsolutePath.Contains("/replies/", StringComparison.Ordinal) == true)
+            {
+                await release.WaitAsync(cancellationToken);
+            }
+            return await base.SendAsync(request, cancellationToken);
+        }
+    }
 }
