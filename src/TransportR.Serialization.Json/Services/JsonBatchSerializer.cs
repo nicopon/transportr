@@ -55,32 +55,34 @@ public sealed class JsonBatchSerializer<T> : IBatchSerializer<T>
     }
 
     /// <inheritdoc />
-    public async Task SerializeBatchAsync(Stream destination, List<T> batch)
+    public async Task SerializeBatchAsync(Stream destination, List<T> batch, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (!_compress)
         {
-            await JsonSerializer.SerializeAsync(destination, batch, _options);
+            await JsonSerializer.SerializeAsync(destination, batch, _options, cancellationToken);
             return;
         }
 
         using var compressionStream = new CompressionStream(destination, level: _compressionLevel, leaveOpen: true);
         using var bounded = new BoundedWriteStream(compressionStream, _maxDecompressedBytes);
-        await JsonSerializer.SerializeAsync(bounded, batch, _options);
+        await JsonSerializer.SerializeAsync(bounded, batch, _options, cancellationToken);
         // Implicit Dispose flushes the Zstd frame
     }
 
     // A body that does not decode throws rather than returning null: the receive path drops a null
     // batch as empty, so a swallowed error here would acknowledge items nobody ever received.
     /// <inheritdoc />
-    public async Task<List<T>?> DeserializeBatchAsync(Stream source)
+    public async Task<List<T>?> DeserializeBatchAsync(Stream source, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (!_compress)
         {
-            return await JsonSerializer.DeserializeAsync<List<T>>(source, _options);
+            return await JsonSerializer.DeserializeAsync<List<T>>(source, _options, cancellationToken);
         }
 
         using var decompressionStream = new DecompressionStream(source, leaveOpen: true);
         using var bounded = new BoundedReadStream(decompressionStream, _maxDecompressedBytes);
-        return await JsonSerializer.DeserializeAsync<List<T>>(bounded, _options);
+        return await JsonSerializer.DeserializeAsync<List<T>>(bounded, _options, cancellationToken);
     }
 }

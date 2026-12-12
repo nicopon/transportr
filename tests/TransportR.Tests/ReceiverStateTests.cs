@@ -158,7 +158,7 @@ public class ReceiverStateTests
     /// </summary>
     private class MockBatchSerializer : IBatchSerializer<int>
     {
-        public Task SerializeBatchAsync(Stream destination, List<int> batch)
+        public Task SerializeBatchAsync(Stream destination, List<int> batch, CancellationToken cancellationToken = default)
         {
             using var writer = new BinaryWriter(destination, System.Text.Encoding.UTF8, leaveOpen: true);
             writer.Write(batch.Count);
@@ -169,7 +169,7 @@ public class ReceiverStateTests
             return Task.CompletedTask;
         }
 
-        public Task<List<int>?> DeserializeBatchAsync(Stream source)
+        public Task<List<int>?> DeserializeBatchAsync(Stream source, CancellationToken cancellationToken = default)
         {
             using var reader = new BinaryReader(source, System.Text.Encoding.UTF8, leaveOpen: true);
             var count = reader.ReadInt32();

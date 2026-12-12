@@ -452,7 +452,7 @@ public class BatchProcessorTests
 
     private class StubBatchSerializer : IBatchSerializer<string>
     {
-        public Task SerializeBatchAsync(Stream destination, List<string> batch)
+        public Task SerializeBatchAsync(Stream destination, List<string> batch, CancellationToken cancellationToken = default)
         {
             // Simple string serialization: Count + Items
             // 4 bytes count, then just placeholder bytes for items
@@ -463,7 +463,7 @@ public class BatchProcessorTests
             return Task.CompletedTask;
         }
 
-        public Task<List<string>?> DeserializeBatchAsync(Stream source)
+        public Task<List<string>?> DeserializeBatchAsync(Stream source, CancellationToken cancellationToken = default)
         {
             using var reader = new BinaryReader(source, Encoding.UTF8, leaveOpen: true);
             var count = reader.ReadInt32();

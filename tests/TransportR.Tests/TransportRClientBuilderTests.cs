@@ -1,8 +1,10 @@
 using System.Diagnostics;
+using Apache.Arrow;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Logging;
 using TransportR.Client;
 using TransportR.Client.Sessions;
+using TransportR.Serialization.Arrow;
 using TransportR.Serialization.MessagePack;
 using TransportR.Tests.Infrastructure;
 using TransportR.Tests.TestHelpers;
@@ -300,5 +302,78 @@ public class TransportRClientBuilderTests
 
         Assert.Single(unboundedSenderLogs.MessagesFrom(LogLevel.Warning), m => m.Contains("without WithMaxInFlightBatches", StringComparison.Ordinal));
         Assert.Single(unboundedReceiverLogs.MessagesFrom(LogLevel.Warning), m => m.Contains("without WithReceiveCapacity", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task WithSerializerFactory_ReceivesConfiguredMaxBatchBytes_InAnyCallOrder()
+    {
+        var seenBefore = 0;
+        await using var before = new TransportRClientBuilder<string>()
+            .WithUrl("http://localhost:1")
+            .WithMaxInFlightBatches(4)
+            .WithSerializer(maxBytes => { seenBefore = maxBytes; return new StubBatchSerializer(); })
+            .WithMaxBatchBytes(123_456)
+            .Build();
+
+        var seenAfter = 0;
+        await using var after = new TransportRClientBuilder<string>()
+            .WithUrl("http://localhost:1")
+            .WithMaxInFlightBatches(4)
+            .WithMaxBatchBytes(654_321)
+            .WithSerializer(maxBytes => { seenAfter = maxBytes; return new StubBatchSerializer(); })
+            .Build();
+
+        Assert.Equal(123_456, seenBefore);
+        Assert.Equal(654_321, seenAfter);
+    }
+
+    [Fact]
+    public void WithSerializerFactory_RefusesNullFactory_AndNullResultOnBuild()
+    {
+        var builder = new TransportRClientBuilder<string>().WithUrl("http://localhost:1");
+        Assert.Throws<ArgumentNullException>(() => builder.WithSerializer((Func<int, IBatchSerializer<string>>)null!));
+        Assert.Throws<ArgumentNullException>(() => builder.WithSerializer((IBatchSerializer<string>)null!));
+
+        var nullReturning = new TransportRClientBuilder<string>()
+            .WithUrl("http://localhost:1")
+            .WithMaxInFlightBatches(4)
+            .WithSerializer(_ => null!);
+        Assert.Throws<InvalidOperationException>(() => nullReturning.Build());
+    }
+
+    [Fact]
+    public async Task WithArrowSerialization_DefaultsBatchSizeToOne_WithoutOverridingExplicitBatchSize()
+    {
+        await using var defaultArrow = new TransportRClientBuilder<RecordBatch>()
+            .WithUrl("http://localhost:1")
+            .WithMaxInFlightBatches(4)
+            .WithArrowSerialization()
+            .Build();
+
+        await using var explicitBefore = new TransportRClientBuilder<RecordBatch>()
+            .WithUrl("http://localhost:1")
+            .WithMaxInFlightBatches(4)
+            .WithBatchSize(4)
+            .WithArrowSerialization()
+            .Build();
+
+        await using var explicitAfter = new TransportRClientBuilder<RecordBatch>()
+            .WithUrl("http://localhost:1")
+            .WithMaxInFlightBatches(4)
+            .WithArrowSerialization()
+            .WithBatchSize(4)
+            .Build();
+
+        await using var overriddenSerializer = new TransportRClientBuilder<RecordBatch>()
+            .WithUrl("http://localhost:1")
+            .WithMaxInFlightBatches(4)
+            .WithArrowSerialization()
+            .WithMessagePackSerialization()
+            .Build();
+
+        Assert.Equal(1, defaultArrow.DefaultBatchSize);
+        Assert.Equal(4, explicitBefore.DefaultBatchSize);
+        Assert.Equal(4, explicitAfter.DefaultBatchSize);
+        Assert.Equal(1000, overriddenSerializer.DefaultBatchSize);
     }
 }

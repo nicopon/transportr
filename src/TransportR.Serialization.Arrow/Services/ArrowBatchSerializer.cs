@@ -97,22 +97,23 @@ public sealed class ArrowBatchSerializer : IBatchSerializer<RecordBatch>
     }
 
     /// <inheritdoc />
-    public async Task SerializeBatchAsync(Stream destination, List<RecordBatch> batches)
+    public async Task SerializeBatchAsync(Stream destination, List<RecordBatch> batches, CancellationToken cancellationToken = default)
     {
         if (batches.Count == 0) return;
 
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             RequireOneSchema(batches);
             RequireOneSetOfDictionaries(batches);
 
             using var writer = new ArrowStreamWriter(destination, batches[0].Schema, leaveOpen: true, _options);
             foreach (var recordBatch in batches)
-                await writer.WriteRecordBatchAsync(recordBatch).ConfigureAwait(false);
+                await writer.WriteRecordBatchAsync(recordBatch, cancellationToken).ConfigureAwait(false);
 
             // Not optional: this is the marker that tells a reader the stream ended because it was
             // finished, rather than because the bytes stopped arriving.
-            await writer.WriteEndAsync().ConfigureAwait(false);
+            await writer.WriteEndAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -123,15 +124,16 @@ public sealed class ArrowBatchSerializer : IBatchSerializer<RecordBatch>
     }
 
     /// <inheritdoc />
-    public async Task<List<RecordBatch>?> DeserializeBatchAsync(Stream source)
+    public async Task<List<RecordBatch>?> DeserializeBatchAsync(Stream source, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var batches = new List<RecordBatch>();
         var probe = new ArrowStreamTerminationProbe(source);
         var reader = new ArrowStreamReader(probe, new BoundedAllocator(_allocator, _maxDecompressedBytes), _codecs, leaveOpen: true);
 
         try
         {
-            while (await reader.ReadNextRecordBatchAsync().ConfigureAwait(false) is { } recordBatch)
+            while (await reader.ReadNextRecordBatchAsync(cancellationToken).ConfigureAwait(false) is { } recordBatch)
                 batches.Add(recordBatch);
         }
         catch

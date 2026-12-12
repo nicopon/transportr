@@ -17,8 +17,11 @@ namespace TransportR.Client;
 /// <typeparam name="T">The type of items transfers built by this builder will carry.</typeparam>
 public sealed class TransportRClientBuilder<T>
 {
+    private const int DefaultBatchSize = 1000;
+
     private readonly ClientBuilderState _state = new();
-    private int _batchSize = 1000;
+    private int? _batchSize;
+    private int _defaultBatchSize = DefaultBatchSize;
     private IBatchSerializer<T>? _serializer;
     private Func<int, IBatchSerializer<T>>? _serializerFactory;
 
@@ -54,6 +57,13 @@ public sealed class TransportRClientBuilder<T>
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(batchSize, 0, nameof(batchSize));
         _batchSize = batchSize;
+        return this;
+    }
+
+    internal TransportRClientBuilder<T> WithDefaultBatchSize(int batchSize)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(batchSize, 0, nameof(batchSize));
+        _defaultBatchSize = batchSize;
         return this;
     }
 
@@ -161,11 +171,12 @@ public sealed class TransportRClientBuilder<T>
     /// serialized batch above its own bound; a byte client's <c>Build</c> refuses a batch size above it.
     /// </para>
     /// <para>
-    /// With the <c>With*Serialization</c> extensions it also bounds a batch once decompressed: the
-    /// receiver refuses one that expands past it, without decompressing the rest. The Json serializer
-    /// checks this when it serializes; the MessagePack and Arrow serializers do not, so their sender
-    /// must cut batches the receiver accepts (for Arrow, the compressed body plus every buffer once
-    /// decompressed). A serializer passed to <see cref="WithSerializer"/> is not given this figure.
+    /// With the <c>With*Serialization</c> extensions or <see cref="WithSerializer(Func{int, IBatchSerializer{T}})"/>,
+    /// it also bounds a batch once decompressed: the receiver refuses one that expands past it, without
+    /// decompressing the rest. The Json serializer checks this when it serializes; the MessagePack and
+    /// Arrow serializers do not, so their sender must cut batches the receiver accepts (for Arrow, the
+    /// compressed body plus every buffer once decompressed). A serializer instance passed to
+    /// <see cref="WithSerializer(IBatchSerializer{T})"/> is not given this figure.
     /// </para>
     /// </remarks>
     /// <param name="maxBytes">The largest batch payload accepted, in bytes.</param>
@@ -199,24 +210,29 @@ public sealed class TransportRClientBuilder<T>
     /// </summary>
     /// <remarks>
     /// A serializer built by the caller keeps its own bounds: the size a compressed batch may expand
-    /// to is not the figure given to <see cref="WithMaxBatchBytes"/> but the 256 MiB default of the
-    /// serialization packages' own constructors. The <c>With*Serialization</c> extensions build their
-    /// serializer with the figure of <see cref="WithMaxBatchBytes"/>.
+    /// to is not the figure given to <see cref="WithMaxBatchBytes"/> unless you use
+    /// <see cref="WithSerializer(Func{int, IBatchSerializer{T}})"/> or the <c>With*Serialization</c>
+    /// extensions.
     /// </remarks>
     public TransportRClientBuilder<T> WithSerializer(IBatchSerializer<T> serializer)
     {
+        ArgumentNullException.ThrowIfNull(serializer);
         _serializer = serializer;
         _serializerFactory = null;
+        _defaultBatchSize = DefaultBatchSize;
         return this;
     }
 
     /// <summary>
-    /// Sets a serializer built at <see cref="Build"/> from the bound of <see cref="WithMaxBatchBytes"/>.
+    /// Sets a serializer factory invoked at <see cref="Build"/> with the bound configured via
+    /// <see cref="WithMaxBatchBytes"/> (256 MiB by default).
     /// </summary>
-    internal TransportRClientBuilder<T> WithSerializerFactory(Func<int, IBatchSerializer<T>> factory)
+    public TransportRClientBuilder<T> WithSerializer(Func<int, IBatchSerializer<T>> factory)
     {
+        ArgumentNullException.ThrowIfNull(factory);
         _serializerFactory = factory;
         _serializer = null;
+        _defaultBatchSize = DefaultBatchSize;
         return this;
     }
 
@@ -224,7 +240,11 @@ public sealed class TransportRClientBuilder<T>
     {
         // There is no default: picking a serializer for the caller would pick their wire format, and
         // the serialization packages are separate on purpose.
-        if (_serializerFactory is { } factory) return factory(_state.MaxBatchBytes);
+        if (_serializerFactory is { } factory)
+        {
+            return factory(_state.MaxBatchBytes)
+                ?? throw new InvalidOperationException("The serializer factory returned null.");
+        }
         return _serializer ?? throw new InvalidOperationException("Serializer must be configured using WithSerializer().");
     }
 
@@ -410,7 +430,7 @@ public sealed class TransportRClientBuilder<T>
             new SessionRegistry<ClientSession<T>>(logger),
             serializer,
             logger,
-            _batchSize,
+            _batchSize ?? _defaultBatchSize,
             wiring.Options,
             wiring.DataUrl,
             wiring.HttpClient,

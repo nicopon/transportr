@@ -22,16 +22,15 @@ internal sealed class ItemChunkSink<T>(ReceiveBuffer<T> buffer, IBatchSerializer
     /// strips the item-count prefix before writing, so this is already the serialized body alone.
     /// </para>
     /// <para>
-    /// The token cancels the wait for capacity and the hand-off, not the decoding between them:
-    /// nothing under the serializer interface takes one. Always <c>false</c>: the items are
-    /// decoded out of the body, so the memory is the caller's to return.
+    /// The token cancels the wait for capacity, decoding, and the hand-off. Always <c>false</c>:
+    /// the items are decoded out of the body, so the memory is the caller's to return.
     /// </para>
     /// </remarks>
     public async Task<bool> WriteAsync(IMemoryOwner<byte> owner, ReadOnlyMemory<byte> body, CancellationToken ct)
     {
         await buffer.WriteChunkAsync(
             body.Length,
-            () => ReadBatchBodyFromMemoryAsync(serializer, body),
+            () => ReadBatchBodyFromMemoryAsync(serializer, body, ct),
             ct,
             static item => (item as IDisposable)?.Dispose()).ConfigureAwait(false);
         return false;
@@ -53,20 +52,12 @@ internal sealed class ItemChunkSink<T>(ReceiveBuffer<T> buffer, IBatchSerializer
     /// Decodes a batch body straight out of the memory it was read into.
     /// </summary>
     /// <remarks>
-    /// <para>
     /// Internal rather than private because the serializer tests enter through here: how the body
     /// reaches the serializer is part of what they check — the stream wraps the received memory
     /// instead of copying it, which is what lets a reader allocate through a pool.
-    /// </para>
-    /// <para>
-    /// Takes no cancellation token, because there is nowhere to honour one:
-    /// <see cref="IBatchSerializer{T}.DeserializeBatchAsync"/> does not accept one, and the source
-    /// is memory already read off the wire. A token accepted here and passed nowhere would tell a
-    /// caller that decoding is interruptible when it is not.
-    /// </para>
     /// </remarks>
     internal static async Task<List<T>?> ReadBatchBodyFromMemoryAsync(
-        IBatchSerializer<T> serializer, ReadOnlyMemory<byte> bodyBytes)
+        IBatchSerializer<T> serializer, ReadOnlyMemory<byte> bodyBytes, CancellationToken ct = default)
     {
         // An array-backed body is wrapped rather than copied; only a body that is not can force
         // the copy in the other branch, which does not happen on the read path.
@@ -78,9 +69,9 @@ internal sealed class ItemChunkSink<T>(ReceiveBuffer<T> buffer, IBatchSerializer
         {
             try
             {
-                return await serializer.DeserializeBatchAsync(source);
+                return await serializer.DeserializeBatchAsync(source, ct);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
                 // The body arrived whole, framed by its header, so a resend after a reconnection
                 // decodes no better: left retryable, this reconnects forever on the same batch.

@@ -538,12 +538,13 @@ public class EndToEndSessionTests
         private readonly StubBatchSerializer _inner = new();
         private int _calls;
 
-        public Task SerializeBatchAsync(Stream destination, List<string> batch) =>
+        public Task SerializeBatchAsync(Stream destination, List<string> batch, CancellationToken cancellationToken = default) =>
             Interlocked.Increment(ref _calls) == failingCall
                 ? throw new OperationCanceledException("The serializer gave up on its own.")
-                : _inner.SerializeBatchAsync(destination, batch);
+                : _inner.SerializeBatchAsync(destination, batch, cancellationToken);
 
-        public Task<List<string>?> DeserializeBatchAsync(Stream source) => _inner.DeserializeBatchAsync(source);
+        public Task<List<string>?> DeserializeBatchAsync(Stream source, CancellationToken cancellationToken = default) =>
+            _inner.DeserializeBatchAsync(source, cancellationToken);
     }
 
     /// <summary>

@@ -48,18 +48,20 @@ public sealed class MessagePackBatchSerializer<T> : IBatchSerializer<T>
     }
 
     /// <inheritdoc />
-    public async Task SerializeBatchAsync(Stream destination, List<T> batch)
+    public async Task SerializeBatchAsync(Stream destination, List<T> batch, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         // Async serialization directly to the stream with compression
-        await MessagePackSerializer.SerializeAsync(destination, batch, _options);
+        await MessagePackSerializer.SerializeAsync(destination, batch, _options, cancellationToken);
     }
 
     /// <inheritdoc />
-    public async Task<List<T>?> DeserializeBatchAsync(Stream source)
+    public async Task<List<T>?> DeserializeBatchAsync(Stream source, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
-            return await MessagePackSerializer.DeserializeAsync<List<T>>(source, _options);
+            return await MessagePackSerializer.DeserializeAsync<List<T>>(source, _options, cancellationToken);
         }
         catch (MessagePackSerializationException ex) when (ExceedsDecompressedBound(ex))
         {

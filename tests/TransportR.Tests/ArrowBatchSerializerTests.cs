@@ -5,6 +5,8 @@ using Apache.Arrow.Types;
 using TransportR.Client;
 using TransportR.Client.Batching;
 using TransportR.Serialization.Arrow;
+using TransportR.Serialization.Json;
+using TransportR.Serialization.MessagePack;
 
 namespace TransportR.Tests;
 
@@ -397,6 +399,48 @@ public class ArrowBatchSerializerTests
         Assert.True(pool.Allocated > 0, "the test allocated nothing, so it proves nothing");
         Assert.Equal(pool.Allocated, pool.Released);
         Assert.Equal(1, owner.Disposals);
+    }
+
+    [Fact]
+    public async Task Serializers_PropagateCancellationToken_AndUnrequestedDecoderCancellationStillWrapsAsUndecodable()
+    {
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+
+        var arrow = new ArrowBatchSerializer();
+        var arrowBytes = await WriteAsync(arrow, [Batch(0, 2)]);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => arrow.SerializeBatchAsync(new MemoryStream(), [Batch(0, 1)], cancelled.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => ItemChunkSink<RecordBatch>.ReadBatchBodyFromMemoryAsync(arrow, arrowBytes, cancelled.Token));
+
+        var json = new JsonBatchSerializer<string>();
+        using var jsonWire = new MemoryStream();
+        await json.SerializeBatchAsync(jsonWire, ["a", "b"]);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => json.SerializeBatchAsync(new MemoryStream(), ["a"], cancelled.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => ItemChunkSink<string>.ReadBatchBodyFromMemoryAsync(json, jsonWire.ToArray(), cancelled.Token));
+
+        var msgpack = new MessagePackBatchSerializer<string>();
+        using var msgpackWire = new MemoryStream();
+        await msgpack.SerializeBatchAsync(msgpackWire, ["a", "b"]);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => msgpack.SerializeBatchAsync(new MemoryStream(), ["a"], cancelled.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => ItemChunkSink<string>.ReadBatchBodyFromMemoryAsync(msgpack, msgpackWire.ToArray(), cancelled.Token));
+
+        await Assert.ThrowsAsync<UndecodableBatchException>(
+            () => ItemChunkSink<string>.ReadBatchBodyFromMemoryAsync(new SelfCancellingDecoder(), new byte[] { 1, 2, 3 }, CancellationToken.None));
+    }
+
+    private sealed class SelfCancellingDecoder : IBatchSerializer<string>
+    {
+        public Task SerializeBatchAsync(Stream destination, List<string> batch, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+
+        public Task<List<string>?> DeserializeBatchAsync(Stream source, CancellationToken cancellationToken = default)
+            => throw new OperationCanceledException("Decoder threw OCE on its own.");
     }
 }
 

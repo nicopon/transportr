@@ -140,4 +140,6 @@ public sealed class TransportRClient<T> : IDataSender<T>, IDataReceiver<T>, IAsy
     }
 
     internal IBatchSerializer<T> Serializer => _serializer;
+
+    internal int DefaultBatchSize => _defaultBatchSize;
 }

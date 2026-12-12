@@ -56,7 +56,7 @@ internal sealed class ItemBatchSource<T>(
         try
         {
             body = _streams!.GetStream();
-            await serializer.SerializeBatchAsync(body, items);
+            await serializer.SerializeBatchAsync(body, items, ct);
         }
         catch
         {

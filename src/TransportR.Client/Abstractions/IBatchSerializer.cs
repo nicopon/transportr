@@ -53,15 +53,17 @@ public interface IBatchSerializer<T>
     /// <param name="batch">
     /// The list of items to serialize. Owned by the implementation once passed.
     /// </param>
+    /// <param name="cancellationToken">Token to cancel serialization.</param>
     /// <returns>A task representing the asynchronous operation.</returns>
-    Task SerializeBatchAsync(Stream destination, List<T> batch);
+    Task SerializeBatchAsync(Stream destination, List<T> batch, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Deserializes a batch of items from the source stream.
     /// </summary>
     /// <param name="source">The stream to read the serialized data from.</param>
+    /// <param name="cancellationToken">Token to cancel deserialization.</param>
     /// <returns>
     /// A task containing the deserialized list of items, or null if the stream is empty.
     /// </returns>
-    Task<List<T>?> DeserializeBatchAsync(Stream source);
+    Task<List<T>?> DeserializeBatchAsync(Stream source, CancellationToken cancellationToken = default);
 }

@@ -17,6 +17,6 @@ public static class TransportRClientBuilderMessagePackExtensions
     /// <returns>The builder instance.</returns>
     public static TransportRClientBuilder<T> WithMessagePackSerialization<T>(this TransportRClientBuilder<T> builder, bool useAnnotations = false)
     {
-        return builder.WithSerializerFactory(maxBatchBytes => new MessagePackBatchSerializer<T>(useAnnotations, maxBatchBytes));
+        return builder.WithSerializer(maxBatchBytes => new MessagePackBatchSerializer<T>(useAnnotations, maxBatchBytes));
     }
 }

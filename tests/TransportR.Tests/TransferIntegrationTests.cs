@@ -538,10 +538,11 @@ public class TransferIntegrationTests
 
     private sealed class FailingOn(IBatchSerializer<string> inner, string poison) : IBatchSerializer<string>
     {
-        public Task SerializeBatchAsync(Stream destination, List<string> batch)
-            => batch.Contains(poison) ? throw new InvalidOperationException("Not serializable.") : inner.SerializeBatchAsync(destination, batch);
+        public Task SerializeBatchAsync(Stream destination, List<string> batch, CancellationToken cancellationToken = default)
+            => batch.Contains(poison) ? throw new InvalidOperationException("Not serializable.") : inner.SerializeBatchAsync(destination, batch, cancellationToken);
 
-        public Task<List<string>?> DeserializeBatchAsync(Stream source) => inner.DeserializeBatchAsync(source);
+        public Task<List<string>?> DeserializeBatchAsync(Stream source, CancellationToken cancellationToken = default)
+            => inner.DeserializeBatchAsync(source, cancellationToken);
     }
 
     private static IHost CreateHost(Action<IServiceCollection> addHub)

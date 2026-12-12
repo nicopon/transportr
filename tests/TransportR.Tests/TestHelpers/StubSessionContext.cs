@@ -71,7 +71,7 @@ public class StubLogger : ILogger, IDisposable
 
 public class StubBatchSerializer : IBatchSerializer<string>
 {
-    public Task SerializeBatchAsync(Stream destination, List<string> batch)
+    public Task SerializeBatchAsync(Stream destination, List<string> batch, CancellationToken cancellationToken = default)
     {
         // Simple serialization
         using var writer = new BinaryWriter(destination, Encoding.UTF8, leaveOpen: true);
@@ -80,7 +80,7 @@ public class StubBatchSerializer : IBatchSerializer<string>
         return Task.CompletedTask;
     }
 
-    public Task<List<string>?> DeserializeBatchAsync(Stream source)
+    public Task<List<string>?> DeserializeBatchAsync(Stream source, CancellationToken cancellationToken = default)
     {
         using var reader = new BinaryReader(source, Encoding.UTF8, leaveOpen: true);
         try
