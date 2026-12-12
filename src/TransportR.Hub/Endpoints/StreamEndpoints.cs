@@ -84,10 +84,29 @@ internal sealed class StreamEndpoints
             return null;
         }
 
-        // Dev mode arms no authorization on this route, so there is no attested identity to compare
-        // and the data plane stays open. SecurityArchitecture.md states that of dev mode.
+        var expectedIds = role switch
+        {
+            Role.Sender => new[] { participants.SenderId },
+            Role.Receiver => new[] { participants.ReceiverId },
+            _ => new[] { participants.SenderId, participants.ReceiverId }
+        };
+
+        // Dev mode arms no authorization on this route, so an unauthenticated caller is admitted
+        // only when no participant slot it could claim carries an attested subject.
         if (user?.Identity?.IsAuthenticated != true)
         {
+            foreach (var expectedId in expectedIds)
+            {
+                var expected = await _stateStore.GetClientAsync(expectedId);
+                if (expected?.Subject != null)
+                {
+                    _logger.LogWarning(
+                        "Security: Stream access denied - unauthenticated caller cannot access transfer {TransferId} whose participant {ExpectedId} is attested",
+                        transferId, expectedId);
+                    return null;
+                }
+            }
+
             return participants;
         }
 
@@ -115,13 +134,6 @@ internal sealed class StreamEndpoints
                 callerSubject, roleName, transferId);
             return null;
         }
-
-        var expectedIds = role switch
-        {
-            Role.Sender => new[] { participants.SenderId },
-            Role.Receiver => new[] { participants.ReceiverId },
-            _ => new[] { participants.SenderId, participants.ReceiverId }
-        };
 
         var expectedSubjects = new List<string>();
         foreach (var expectedId in expectedIds)

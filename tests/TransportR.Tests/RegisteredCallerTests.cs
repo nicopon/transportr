@@ -24,6 +24,23 @@ public class RegisteredCallerTests
         Assert.NotNull(await RegisteredCaller.OfStreamAsync(store, identities, user: null, "conn-new", clientId));
     }
 
+    [Fact]
+    public async Task UnauthenticatedCaller_TargetingAttestedRegistration_IsRefused_WhileDevRegistrationIsAdmitted()
+    {
+        var store = new InMemoryStateStore();
+        var identities = new JwtIdentityProvider();
+        var attested = new ClientRegistration(Guid.NewGuid(), "conn-attested", ["senders"], null, null, DateTime.UtcNow, Subject: "owner-principal");
+        var dev = new ClientRegistration(Guid.NewGuid(), "conn-dev", ["dev"], null, null, DateTime.UtcNow, Subject: null);
+        await store.SaveClientAsync(attested);
+        await store.SaveClientAsync(dev);
+
+        Assert.False(RegisteredCaller.Attests(identities, user: null, attested));
+        Assert.Null(await RegisteredCaller.OfStreamAsync(store, identities, user: null, "conn-attested", attested.ClientId));
+
+        Assert.True(RegisteredCaller.Attests(identities, user: null, dev));
+        Assert.NotNull(await RegisteredCaller.OfStreamAsync(store, identities, user: null, "conn-dev", dev.ClientId));
+    }
+
     /// <summary>
     /// A store that keeps every connection id it was given and resolves it to the current registration,
     /// the way the Redis store did before it evicted the old index.

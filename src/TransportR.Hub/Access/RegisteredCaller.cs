@@ -37,12 +37,13 @@ internal static class RegisteredCaller
     /// its token attests has the registration's client id and subject.
     /// </summary>
     /// <remarks>
-    /// Dev mode arms no authorization, and an unauthenticated caller attests nothing to compare. Past that,
-    /// an authenticated caller must have been attested, as on the data plane.
+    /// Dev mode arms no authorization, so an unauthenticated caller is admitted only when the
+    /// registration itself carries no attested subject. Past that, an authenticated caller must
+    /// attest the registration's subject, as on the data plane.
     /// </remarks>
     public static bool Attests(IClientIdentityProvider identities, ClaimsPrincipal? user, ClientRegistration client)
     {
-        if (user?.Identity?.IsAuthenticated != true) return true;
+        if (user?.Identity?.IsAuthenticated != true) return client.Subject is null;
 
         var caller = identities.ResolveIdentity(user, client.ClientId, providedGroups: null);
         return caller?.Subject != null

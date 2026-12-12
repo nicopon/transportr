@@ -209,6 +209,12 @@ internal class TransferInitiator : ITransferInitiator
 
     internal void ValidateTransferRequest(ClientRegistration sourceClient, ClientRegistration targetClient)
     {
+        if (sourceClient.ClientId == targetClient.ClientId)
+        {
+            _logger.LogWarning("InitTransfer denied (SelfTransfer): Client {ClientId} cannot transfer to itself", sourceClient.ClientId);
+            throw new HubRequestFailedException(HubRequestFailureCategory.Refused, TargetUnavailable);
+        }
+
         var verdict = _policy.Evaluate(sourceClient, targetClient);
         if (verdict == AccessVerdict.Allowed)
         {

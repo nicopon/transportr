@@ -1,10 +1,20 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Security.Claims;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using TransportR.Hub;
+using TransportR.Hub.Access;
+using TransportR.Hub.Endpoints;
+using TransportR.Hub.Identity;
 using TransportR.Hub.Interfaces;
+using TransportR.Hub.Services;
+using TransportR.Hub.Streams;
 using TransportR.Protocol;
 using TransportR.Tests.Infrastructure;
 
@@ -111,6 +121,52 @@ public class AccessDecisionTests
         await store.SaveClientAsync(registered with { TokenExpiry = DateTime.UtcNow.AddMinutes(-1) });
 
         Assert.Empty(await ReceiversAsync(host, callerId, token));
+    }
+
+    [Fact]
+    public async Task Connect_OfATokenAlreadyExpiredOnHubClock_IsRefusedWithoutWritingToStore()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2030, 1, 1, 0, 5, 0, TimeSpan.Zero));
+        var store = new InMemoryStateStore(timeProvider: clock);
+        var logs = new LogRecorder();
+        var policy = new AccessPolicy(Options.Create(new AccessOptions()), clock);
+        var streams = new ClientStreams(clock);
+        var transfers = new TransferManager(store, clock);
+        var affinity = Options.Create(new AffinityOptions());
+        var endpoints = new ClientEndpoints(
+            store,
+            new JwtIdentityProvider(),
+            policy,
+            new AccessReconciler(store, transfers, new TransferTerminator(transfers, new BridgeManager(logs.Factory), store, new ClientStreamNotifier(streams), new UploadEpochs(clock, logs.Factory.CreateLogger<UploadEpochs>()), logs.Factory.CreateLogger<TransferTerminator>()), policy, streams, logs.Factory.CreateLogger<AccessReconciler>()),
+            streams,
+            new TransferInitiator(streams, store, transfers, policy, affinity, Options.Create(new AccessOptions()), logs.Factory.CreateLogger<TransferInitiator>(), clock, new HubDrainState()),
+            transfers,
+            affinity,
+            Options.Create(new DataPlaneConfiguration()),
+            clock,
+            logs.Factory.CreateLogger<ClientEndpoints>(),
+            Options.Create(new ClientRegistryConfiguration()));
+
+        var clientId = Guid.NewGuid();
+        var expired = clock.GetUtcNow().UtcDateTime.AddMinutes(-1);
+        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+        var httpContext = new DefaultHttpContext
+        {
+            RequestAborted = cancel.Token,
+            User = new ClaimsPrincipal(new ClaimsIdentity(
+            [
+                new Claim("sub", Subject),
+                new Claim("scope", "transportr:group:" + AuthenticatedHubServerFactory.DefaultGroup),
+                new Claim("exp", new DateTimeOffset(expired, TimeSpan.Zero).ToUnixTimeSeconds().ToString())
+            ], "test"))
+        };
+
+        await endpoints.EventsAsync(httpContext, clientId, heartbeatMs: 15_000);
+
+        Assert.Equal(StatusCodes.Status404NotFound, httpContext.Response.StatusCode);
+        Assert.True(httpContext.Response.Headers.ContainsKey(WireRoutes.RefusedHeader));
+        Assert.Null(await store.GetClientAsync(clientId));
+        Assert.Contains(logs.MessagesFrom(LogLevel.Warning), m => m.Contains("expired", StringComparison.OrdinalIgnoreCase));
     }
 
     private static ClientRegistration Registration(Guid clientId, string connectionId, string subject) =>

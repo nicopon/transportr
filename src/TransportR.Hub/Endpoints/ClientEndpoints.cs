@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Net.ServerSentEvents;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
@@ -28,6 +29,8 @@ namespace TransportR.Hub.Endpoints;
 /// </remarks>
 internal sealed class ClientEndpoints
 {
+    private const int MaxControlJsonBodyBytes = 64 * 1024;
+
     private readonly IStateStore _stateStore;
     private readonly IClientIdentityProvider _identityProvider;
     private readonly AccessPolicy _policy;
@@ -102,9 +105,11 @@ internal sealed class ClientEndpoints
 
         // A token that grants nothing is a valid token and no registration. Renewal is the one place
         // it means something else: there it withdraws what the client had.
-        if (_policy.Evaluate(identity) == AccessVerdict.NoGroups)
+        var verdict = _policy.Evaluate(identity);
+        if (verdict != AccessVerdict.Allowed)
         {
-            _logger.LogWarning("Registration of {ClientId} refused: the identity holds no group", clientId);
+            _logger.LogWarning("Registration of {ClientId} refused: {Reason}", clientId,
+                verdict == AccessVerdict.TokenExpired ? "the token has already expired" : "the identity holds no group");
             Refusal.Write(context.Response);
             return;
         }
@@ -124,8 +129,7 @@ internal sealed class ClientEndpoints
         }
 
         // Held before the registration is written, and for as long as the stream is: this is what lets
-        // a token that is not renewed close it. An expired principal is no reason to refuse it here;
-        // the next sweep closes it like any other.
+        // a token that is not renewed close it.
         var stream = _streams.Open(clientId, presenceInterval);
 
         // Asked once the stream is held: a drain that begins after this closes it with the others.
@@ -264,8 +268,9 @@ internal sealed class ClientEndpoints
             return Refusal.ServiceUnavailable(TransferInitiator.HubShuttingDown);
         }
 
-        var (ok, request) = await TryReadJsonAsync<InitTransferRequest>(context);
-        if (!ok || request is null)
+        var (request, readError) = await TryReadJsonAsync<InitTransferRequest>(context);
+        if (readError != null) return readError;
+        if (request is null)
         {
             return Results.BadRequest();
         }
@@ -332,8 +337,9 @@ internal sealed class ClientEndpoints
     {
         if (await AdmitAsync(context, clientId) == null) return Refusal.Result();
 
-        var (ok, reply) = await TryReadJsonAsync<CallbackReply>(context);
-        if (!ok || reply is null)
+        var (reply, readError) = await TryReadJsonAsync<CallbackReply>(context);
+        if (readError != null) return readError;
+        if (reply is null)
         {
             return Results.BadRequest();
         }
@@ -356,8 +362,9 @@ internal sealed class ClientEndpoints
         var participants = await AdmitParticipantAsync(context, clientId, transferId);
         if (participants == null) return Refusal.Result();
 
-        var (ok, progress) = await TryReadJsonAsync<TransferProgress>(context);
-        if (!ok || progress is null)
+        var (progress, readError) = await TryReadJsonAsync<TransferProgress>(context);
+        if (readError != null) return readError;
+        if (progress is null)
         {
             return Results.BadRequest();
         }
@@ -433,16 +440,55 @@ internal sealed class ClientEndpoints
     private static IResult Json(object value, int statusCode = StatusCodes.Status200OK) =>
         Results.Json(value, ControlPlane.Json, statusCode: statusCode);
 
-    private static async Task<(bool Ok, T? Value)> TryReadJsonAsync<T>(HttpContext context)
+    private static async Task<(T? Value, IResult? Error)> TryReadJsonAsync<T>(HttpContext context)
     {
+        var maxSizeFeature = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
+        if (maxSizeFeature is { IsReadOnly: false })
+        {
+            maxSizeFeature.MaxRequestBodySize = MaxControlJsonBodyBytes;
+        }
+
+        if (context.Request.ContentLength > MaxControlJsonBodyBytes)
+        {
+            return (default, Results.StatusCode(StatusCodes.Status413PayloadTooLarge));
+        }
+
+        var rented = ArrayPool<byte>.Shared.Rent(4096);
         try
         {
-            var value = await JsonSerializer.DeserializeAsync<T>(context.Request.Body, ControlPlane.Json, context.RequestAborted);
-            return (value is not null, value);
+            using var buffer = new MemoryStream();
+            while (true)
+            {
+                var read = await context.Request.Body.ReadAsync(rented, context.RequestAborted);
+                if (read == 0) break;
+
+                if (buffer.Length + read > MaxControlJsonBodyBytes)
+                {
+                    return (default, Results.StatusCode(StatusCodes.Status413PayloadTooLarge));
+                }
+
+                buffer.Write(rented, 0, read);
+            }
+
+            if (buffer.Length == 0)
+            {
+                return (default, Results.BadRequest());
+            }
+
+            var value = JsonSerializer.Deserialize<T>(buffer.GetBuffer().AsSpan(0, (int)buffer.Length), ControlPlane.Json);
+            return value is not null ? (value, null) : (default, Results.BadRequest());
+        }
+        catch (BadHttpRequestException ex) when (ex.StatusCode == StatusCodes.Status413PayloadTooLarge)
+        {
+            return (default, Results.StatusCode(StatusCodes.Status413PayloadTooLarge));
         }
         catch (Exception ex) when (ex is JsonException or BadHttpRequestException)
         {
-            return (false, default);
+            return (default, Results.BadRequest());
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
         }
     }
 

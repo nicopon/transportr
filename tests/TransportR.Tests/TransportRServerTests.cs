@@ -746,7 +746,7 @@ public class TransportRServerTests
         var endpoints = new StreamEndpoints(
             server,
             new KnownTransfer(),
-            stateStore: null!,
+            stateStore: new InMemoryStateStore(),
             identityProvider: null!,
             hub.Bridges,
             policy: null!,
@@ -772,7 +772,7 @@ public class TransportRServerTests
         var endpoints = new StreamEndpoints(
             new FailingServer(new IOException("destination gone")),
             new KnownTransfer(),
-            stateStore: null!,
+            stateStore: new InMemoryStateStore(),
             identityProvider: null!,
             new BridgeManager(NullLoggerFactory.Instance),
             policy: null!,

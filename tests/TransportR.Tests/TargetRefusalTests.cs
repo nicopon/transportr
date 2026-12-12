@@ -4,6 +4,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using TransportR.Client.Internal;
 using TransportR.Hub;
+using TransportR.Hub.Services;
 using TransportR.Protocol;
 using TransportR.Tests.Infrastructure;
 
@@ -106,6 +107,19 @@ public class TargetRefusalTests
 
         Assert.Equal(HttpStatusCode.Conflict, toPresent.Status);
         Assert.Equal(toPresent, toAbsent);
+    }
+
+    [Fact]
+    public async Task SelfTransfer_IsRefused_WithTargetUnavailable()
+    {
+        using var host = TestHubServerFactory.CreateHost();
+        var sourceId = Guid.NewGuid();
+        await using var stream = await RawHub.OpenAsync(host, sourceId, token: null, [OpenGroup]);
+
+        var (status, body) = await AnswerAsync(host, sourceId, sourceId);
+
+        Assert.Equal(HttpStatusCode.Conflict, status);
+        Assert.Contains(TransferInitiator.TargetUnavailable, body);
     }
 
     private static async Task<(HttpStatusCode Status, string Body)> AnswerAsync(IHost host, Guid sourceId, Guid targetId)

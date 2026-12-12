@@ -219,6 +219,47 @@ public class DataPlaneAuthorizationTests
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
+    [Fact]
+    public async Task UnauthenticatedCaller_UnderRequireAuthFalse_IsRefusedForTransferWithAttestedParticipants()
+    {
+        using var host = AuthenticatedHubServerFactory.CreateHost(mapHub: endpoints => endpoints.MapDataHub(requireAuth: false));
+        var store = host.Services.GetRequiredService<IStateStore>();
+        await store.SaveClientAsync(NewRegistration(SenderId, "conn-sender", SenderSubject));
+        await store.SaveClientAsync(NewRegistration(ReceiverId, "conn-receiver", ReceiverSubject));
+        await host.Services.GetRequiredService<ITransferManager>().RegisterParticipantsAsync(TransferId, SenderId, ReceiverId);
+        host.Services.GetRequiredService<BridgeManager>().GetOrCreate(TransferId, ConnectionType.Data);
+
+        using var client = host.GetTestClient();
+        using var abort = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        using var receive = await client.SendAsync(
+            NewAnonymousStreamRequest(HttpMethod.Get, "receive", ConnectionType.Data),
+            HttpCompletionOption.ResponseHeadersRead, abort.Token);
+        using var send = await client.SendAsync(
+            NewAnonymousStreamRequest(HttpMethod.Post, "send", ConnectionType.Data),
+            HttpCompletionOption.ResponseHeadersRead, abort.Token);
+        using var abortResp = await client.PostAsync(
+            $"http://localhost{WireRoutes.StreamBase}/{TransferId}/{WireRoutes.AbortSegment}",
+            content: null, abort.Token);
+
+        foreach (var resp in new[] { receive, send, abortResp })
+        {
+            Assert.Equal(HttpStatusCode.NotFound, resp.StatusCode);
+            Assert.True(resp.Headers.Contains(WireRoutes.RefusedHeader));
+        }
+    }
+
+    private static HttpRequestMessage NewAnonymousStreamRequest(HttpMethod method, string route, ConnectionType type)
+    {
+        var query = method == HttpMethod.Post
+            ? $"?{DataPlane.EpochParameter}={Guid.NewGuid()}&{DataPlane.OffsetParameter}=0&{DataPlane.FinalParameter}=true&{DataPlane.HeartbeatParameter}=15000"
+            : "";
+        var request = new HttpRequestMessage(method, $"http://localhost{WireRoutes.StreamBase}/{TransferId}/{route}{query}");
+        request.Headers.Add("X-Connection-Type", type.ToString());
+        if (method == HttpMethod.Post) request.Content = new ByteArrayContent([]);
+        return request;
+    }
+
     private static async Task<HttpResponseMessage> WithTimeoutAsync(Task<HttpResponseMessage> request)
     {
         var finished = await Task.WhenAny(request, Task.Delay(TimeSpan.FromSeconds(30)));
