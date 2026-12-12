@@ -7,8 +7,7 @@ Core library of the TransportR distributed data transfer solution: the few types
 This project holds what both ends of a transfer share and neither keeps for itself, in the `TransportR` namespace:
 
 - `WireRoutes`: the path segments of the hub's routes;
-- `TokenRenewalResponse`: the answer to a token renewal;
-- `ClientInfo` and `ConnectionType`: they describe a client and the stream it opens;
+- `ClientInfo` (with `IsConnected`) and `ConnectionType`: they describe a client and the stream it opens;
 - `WriteTransport`: what carries a write stream;
 - `HubRequestFailedException`, with its `HubRequestFailureCategory`: raised on the hub by `ITransferInitiator` and on a
   client by each request it makes of the hub.

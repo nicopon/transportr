@@ -44,7 +44,7 @@ await client.ConnectAsync();
 
 // 3. Send Data
 var receivers = await client.GetReceiversAsync("receivers");
-await using var transfer = await client.InitTransferAsync(receivers.First(r => r.DisconnectedAtUtc is null).ClientId);
+await using var transfer = await client.InitTransferAsync(receivers.First(r => r.IsConnected).ClientId);
 await transfer.SendAsync(items); // accepts T, IEnumerable<T>, or IAsyncEnumerable<T>
 await transfer.CompleteAsync();
 
@@ -67,7 +67,7 @@ var sender = new ByteStreamClientBuilder(batchBytes: 1 << 20)
     .Build();
 await sender.ConnectAsync(new[] { "senders" });
 var receivers = await sender.GetReceiversAsync("receivers");
-await using var send = await sender.InitTransferAsync(receivers.First(r => r.DisconnectedAtUtc is null).ClientId);
+await using var send = await sender.InitTransferAsync(receivers.First(r => r.IsConnected).ClientId);
 await using var source = File.OpenRead("data.bin");
 await send.CopyFromAsync(source);         // or send.WriteAsync(bytes), which copies them before it returns
 await send.CompleteAsync();               // returns once the receiver has acknowledged everything (buffered, not yet consumed)
@@ -123,7 +123,7 @@ You can provide a static token or a custom dynamic provider:
 ```csharp
 .WithAccessToken("ey...") 
 // OR
-.WithTokenProvider(async () => await GetMyTokenAsync())
+.WithTokenProvider(async ct => await GetMyTokenAsync(ct))
 ```
 Only a provider is renewed (see "Token Renewal" in `SecurityArchitecture.md`). The hub closes the
 events stream of a client whose token it was not given a new one for, and a static token's client is closed
@@ -248,7 +248,7 @@ MessagePack is the recommended default: it takes any POCO without attributes or 
 to produce in our benchmark, and can be sent uncompressed for debugging (`WithJsonSerialization(compress: false)`).
 Both ends of a
 transfer must use the same serializer and settings: a batch the receiver cannot decode fails the transfer.
-Any other format is an `IBatchSerializer<T>` away.
+Any other format is an `IBatchSerializer<T>` away (`WithSerializer(maxBatchBytes => ...)` gives your serializer the bound configured by `WithMaxBatchBytes`).
 
 The builder carries the item type, so a serializer that cannot carry it is not an overload that
 exists: `new TransportRClientBuilder<string>().WithArrowSerialization()` does not compile, rather
@@ -261,28 +261,42 @@ than building a client that fails on its first batch.
 ```csharp
 public interface IBatchSerializer<T>
 {
-    Task SerializeBatchAsync(Stream destination, List<T> batch);
-    Task<List<T>?> DeserializeBatchAsync(Stream source);
+    Task SerializeBatchAsync(Stream destination, List<T> batch, CancellationToken cancellationToken = default);
+    Task<List<T>?> DeserializeBatchAsync(Stream source, CancellationToken cancellationToken = default);
 }
 ```
 
-### IDataSender<T> / IDataReceiver<T>
+### IDataClient / IDataSender<T> / IDataReceiver<T>
 
 ```csharp
+public interface IDataClient : IAsyncDisposable
+{
+    Guid ClientId { get; }
+    Task ConnectAsync(IEnumerable<string>? groups = null, CancellationToken cancellationToken = default);
+    Task RefreshRegistrationAsync(CancellationToken cancellationToken = default);
+    Task<bool> IsRegisteredAsync(CancellationToken cancellationToken = default);
+    Task DisconnectAsync();
+    IReadOnlyList<TransferInfo> GetTransfers();
+}
+
 public interface IDataSender<T> : IDataClient
 {
     Task<Send<T>> InitTransferAsync(Guid targetClientId, int? batchSize = null, CancellationToken cancellationToken = default);
     Task<List<ClientInfo>> GetReceiversAsync(CancellationToken ct = default);
     Task<List<ClientInfo>> GetReceiversAsync(string group, CancellationToken ct = default);   // those of one group; one whose stream is down is kept
     void OnSendRequested(Func<Send<T>, Task> handler);   // a transfer the hub's host opened (single handler)
+    void OnSendRequested(Func<Send<T>, Task> handler, bool disposeWhenCompleted);
 }
 
 public interface IDataReceiver<T> : IDataClient
 {
     void OnTransferStarted(Func<Receive<T>, Task> handler);   // single handler; attach it before connecting, or transfers are refused
+    void OnTransferStarted(Func<Receive<T>, Task> handler, bool disposeWhenCompleted);
 }
 ```
 
+Pass `disposeWhenCompleted: true` only when the handler awaits the whole transfer in its body (never for hand-off handlers that return early); with the default `false`, the client logs a warning if a handler finishes after the session ended without disposing its handle.
+`WithHandshakeTimeout(TimeSpan)` configures the per-transfer handshake timeout (20 s default, up to 5 min).
 `Send<T>` and `ByteSend` expose `ReceiverId`; `Receive<T>` and `ByteReceive` expose `SenderId`; `TransferInfo` exposes `PeerId`.
 
 ### ByteSend / ByteReceive
@@ -298,9 +312,9 @@ handles, without a batch size.
 
 Register a singleton client in ASP.NET Core or Generic Host applications with `AddTransportRClient<T>` or
 `AddByteStreamClient`. Both extensions pre-wire `ILoggerFactory` and `TimeProvider` from the container (which
-`configure` may override) and register `IDataSender<T>` / `IDataReceiver<T>` for typed clients and
-`IByteSender` / `IByteReceiver` for byte-stream clients; the host calls `ConnectAsync` (for example from a
-`BackgroundService`).
+`configure` may override) and register `IDataSender<T>` / `IDataReceiver<T>` for typed clients,
+`IByteSender` / `IByteReceiver` for byte-stream clients, and `IDataClient` (`TryAddSingleton`, so the first client wins);
+the host calls `ConnectAsync` (for example from a `BackgroundService`).
 
 ```csharp
 builder.Services.AddTransportRClient<Order>((sp, client) => client
@@ -314,8 +328,8 @@ For deterministic unit tests over timeouts, heartbeats, batch flushes, or token 
 ### Failures
 
 A request the hub refuses or cannot carry out throws `HubRequestFailedException`, and a transfer that ends without
-delivering its data throws `TransferFailedException`. Each carries a `Category`; the message stays generic, and the
-detail is in the hub's log.
+delivering its data throws `TransferFailedException` (carrying `InnerException` when a public serializer or timeout
+exception caused the failure). Each carries a `Category`; the message stays generic, and the detail is in the hub's log.
 
 | `HubRequestFailedException.Category` | |
 |---|---|

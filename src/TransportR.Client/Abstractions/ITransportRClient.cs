@@ -236,7 +236,7 @@ public interface IDataSender<T> : IDataClient
     /// </summary>
     /// <remarks>
     /// A receiver whose stream is down is kept, since a registration outlives its stream: the caller
-    /// still picks one whose <see cref="ClientInfo.DisconnectedAtUtc"/> is <c>null</c>.
+    /// still picks one whose <see cref="ClientInfo.IsConnected"/> is <c>true</c>.
     /// </remarks>
     /// <param name="group">The group to keep, compared as given: case matters.</param>
     /// <param name="cancellationToken">Token to cancel the request.</param>

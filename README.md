@@ -174,7 +174,7 @@ await sender.ConnectAsync(["senders"]);
 
 // Find a receiver and start transfer
 var receivers = await sender.GetReceiversAsync("receivers");
-await using var transfer = await sender.InitTransferAsync(receivers.First(r => r.DisconnectedAtUtc is null).ClientId);
+await using var transfer = await sender.InitTransferAsync(receivers.First(r => r.IsConnected).ClientId);
 
 // Stream data (auto-batched, auto-compressed)
 for (var id = 1; id <= 1_000; id++)
