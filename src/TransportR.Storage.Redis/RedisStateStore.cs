@@ -31,6 +31,13 @@ public sealed class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
         return redis.call('ZRANGE', @key, 0, -1)
         """);
 
+    private static readonly LuaScript SetAndGetScript = LuaScript.Prepare(
+        """
+        local prev = redis.call('GET', @key)
+        redis.call('SET', @key, @json, 'PX', @ttlMs)
+        return prev
+        """);
+
     private readonly IConnectionMultiplexer _redis;
     private readonly bool _ownsConnection;
     private readonly IDatabase _db;
@@ -286,22 +293,25 @@ public sealed class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
         var connKey = ConnKey(client.ConnectionId);
         var json = JsonSerializer.Serialize(client);
         var ttl = TtlFor(client);
-        var previous = await GetClientAsync(client.ClientId);
+        var ttlMs = Math.Max(1L, (long)Math.Ceiling(ttl.TotalMilliseconds));
 
-        await _db.StringSetAsync(key, json, ttl);
+        // RTT 1: swap registration atomically and retrieve the previous ConnectionId if any.
+        var previousRaw = await _db.ScriptEvaluateAsync(SetAndGetScript, new { key = (RedisKey)key, json, ttlMs });
+        var previous = !previousRaw.IsNull
+            ? JsonSerializer.Deserialize<ClientRegistration>(((RedisValue)previousRaw).ToString()!)
+            : null;
 
-        // Secondary index: connectionId -> clientId (for O(1) lookup)
-        await _db.StringSetAsync(connKey, client.ClientId.ToString(), ttl);
-
-        // Keep client_ids bounded by registration expiry so ephemeral clients do not leak the index.
-        await UpsertIndexAsync(ClientIdsKey(), client.ClientId.ToString(), ttl);
-
-        // A reconnect comes back under a new connection, and the index of the one it replaces would
-        // live out its TTL. Not atomic with the writes above: the lookup by connection checks anyway.
+        // RTT 2: pipeline secondary index, client_ids ZSET update, and stale connection eviction.
+        var writes = new List<Task>(3)
+        {
+            _db.StringSetAsync(connKey, client.ClientId.ToString(), ttl),
+            UpsertIndexAsync(ClientIdsKey(), client.ClientId.ToString(), ttl)
+        };
         if (previous != null && previous.ConnectionId != client.ConnectionId)
         {
-            await _db.KeyDeleteAsync(ConnKey(previous.ConnectionId));
+            writes.Add(_db.KeyDeleteAsync(ConnKey(previous.ConnectionId)));
         }
+        await Task.WhenAll(writes);
     }
 
     /// <inheritdoc />
@@ -334,7 +344,9 @@ public sealed class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
 
         if (updated != null)
         {
-            await UpsertIndexAsync(ClientIdsKey(), clientId.ToString(), _disconnectedGrace);
+            await Task.WhenAll(
+                _db.KeyExpireAsync(connKey, _disconnectedGrace),
+                UpsertIndexAsync(ClientIdsKey(), clientId.ToString(), _disconnectedGrace));
         }
     }
 
@@ -358,9 +370,10 @@ public sealed class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
         //    A dropped registration is deliberately left to run out its grace period.
         if (!client.DisconnectedAtUtc.HasValue)
         {
-            await _db.KeyExpireAsync(ClientKey(clientId), _connectedTtl);
-            await _db.KeyExpireAsync(connKey, _connectedTtl);
-            await UpsertIndexAsync(ClientIdsKey(), clientId.ToString(), _connectedTtl);
+            await Task.WhenAll(
+                _db.KeyExpireAsync(ClientKey(clientId), _connectedTtl),
+                _db.KeyExpireAsync(connKey, _connectedTtl),
+                UpsertIndexAsync(ClientIdsKey(), clientId.ToString(), _connectedTtl));
         }
 
         return client;
@@ -412,17 +425,20 @@ public sealed class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
     /// <inheritdoc />
     public async Task DeleteClientAsync(Guid clientId)
     {
-        // Get client first to cleanup connection index
-        var client = await GetClientAsync(clientId);
+        var json = await _db.StringGetDeleteAsync(ClientKey(clientId));
+        var client = !json.IsNullOrEmpty
+            ? JsonSerializer.Deserialize<ClientRegistration>(json.ToString()!)
+            : null;
 
-        var key = ClientKey(clientId);
-        await _db.KeyDeleteAsync(key);
-        await _db.SortedSetRemoveAsync(ClientIdsKey(), clientId.ToString());
-
-        // Cleanup connection index
         if (client != null)
         {
-            await _db.KeyDeleteAsync(ConnKey(client.ConnectionId));
+            await Task.WhenAll(
+                _db.SortedSetRemoveAsync(ClientIdsKey(), clientId.ToString()),
+                _db.KeyDeleteAsync(ConnKey(client.ConnectionId)));
+        }
+        else
+        {
+            await _db.SortedSetRemoveAsync(ClientIdsKey(), clientId.ToString());
         }
     }
 

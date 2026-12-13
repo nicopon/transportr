@@ -435,6 +435,21 @@ public class RedisStateStoreTests : IClassFixture<RedisFixture>
         Assert.Contains(all, c => c.ClientId == client1.ClientId);
     }
 
+    [RedisAvailableFact]
+    public async Task MarkDisconnected_AlignsConnectionIndexTtlToGrace()
+    {
+        var store = StoreWith(connectedTtlSeconds: 3600, graceSeconds: 60);
+        var clientId = Guid.NewGuid();
+        var connectionId = $"conn-grace-{Guid.NewGuid()}";
+        await store.SaveClientAsync(CreateClient(clientId, connectionId));
+
+        await store.MarkDisconnectedAsync(connectionId, DateTime.UtcNow);
+
+        var connTtl = await _multiplexer.GetDatabase().KeyTimeToLiveAsync($"transportr:conn:{connectionId}");
+        Assert.NotNull(connTtl);
+        Assert.True(connTtl <= TimeSpan.FromSeconds(60), $"Expected conn index TTL to align with grace (<= 60s), got {connTtl}");
+    }
+
     // ========== Helpers ==========
 
     private static ClientRegistration CreateClient(Guid clientId, string connectionId)
