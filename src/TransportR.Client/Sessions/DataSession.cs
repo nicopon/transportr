@@ -927,7 +927,11 @@ internal class DataSession : IDataSession
     /// </param>
     private async Task ProcessSendChannelAsync(Stream outputStream, Guid transferGuid, int resentUpTo, CancellationToken token)
     {
-        while (await WaitForOutgoingAsync(outputStream, transferGuid, token))
+        using var idleWaiter = IsSender
+            ? new OutgoingIdleWaiter(_config.Options.PresenceHeartbeatInterval, _time, token)
+            : null;
+
+        while (await WaitForOutgoingAsync(outputStream, transferGuid, idleWaiter, token))
         {
             while (_batchProcessor.OutgoingMessages.TryRead(out var message))
             {
@@ -983,19 +987,19 @@ internal class DataSession : IDataSession
     /// stream it has heard nothing from for two intervals as cut, and a front end cuts a response
     /// that carries no byte for long enough.
     /// </summary>
-    private async Task<bool> WaitForOutgoingAsync(Stream outputStream, Guid transferGuid, CancellationToken token)
+    private async ValueTask<bool> WaitForOutgoingAsync(
+        Stream outputStream, Guid transferGuid, OutgoingIdleWaiter? idleWaiter, CancellationToken token)
     {
-        if (!IsSender)
+        if (idleWaiter is null)
         {
             return await _batchProcessor.OutgoingMessages.WaitToReadAsync(token);
         }
 
         while (true)
         {
-            using var idle = new LinkedTimeout(_config.Options.PresenceHeartbeatInterval, _time, token);
             try
             {
-                return await _batchProcessor.OutgoingMessages.WaitToReadAsync(idle.Token);
+                return await idleWaiter.WaitToReadAsync(_batchProcessor.OutgoingMessages);
             }
             catch (OperationCanceledException) when (!token.IsCancellationRequested)
             {
@@ -1003,6 +1007,65 @@ internal class DataSession : IDataSession
                 await outputStream.FlushAsync(token);
             }
         }
+    }
+
+    private sealed class OutgoingIdleWaiter(TimeSpan interval, TimeProvider timeProvider, CancellationToken stop) : IDisposable
+    {
+        private CancellationTokenSource? _idleCts;
+        private CancellationTokenSource? _linked;
+        private ITimer? _timer;
+
+        public async ValueTask<bool> WaitToReadAsync(ChannelReader<IControlMessage> reader)
+        {
+            if (!stop.IsCancellationRequested && reader.TryPeek(out _))
+            {
+                return true;
+            }
+
+            EnsureTimer();
+            _timer!.Change(interval, Timeout.InfiniteTimeSpan);
+            try
+            {
+                return await reader.WaitToReadAsync(_linked!.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+                if (_idleCts!.IsCancellationRequested)
+                {
+                    Reset();
+                }
+            }
+        }
+
+        private void EnsureTimer()
+        {
+            if (_idleCts is not null) return;
+
+            _idleCts = new CancellationTokenSource();
+            _linked = CancellationTokenSource.CreateLinkedTokenSource(stop, _idleCts.Token);
+            _timer = timeProvider.CreateTimer(
+                static state =>
+                {
+                    try { ((CancellationTokenSource)state!).Cancel(); }
+                    catch (ObjectDisposedException) { }
+                },
+                _idleCts,
+                Timeout.InfiniteTimeSpan,
+                Timeout.InfiniteTimeSpan);
+        }
+
+        private void Reset()
+        {
+            _timer?.Dispose();
+            _linked?.Dispose();
+            _idleCts?.Dispose();
+            _timer = null;
+            _linked = null;
+            _idleCts = null;
+        }
+
+        public void Dispose() => Reset();
     }
 
     /// <summary>

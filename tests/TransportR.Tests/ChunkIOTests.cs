@@ -297,7 +297,7 @@ public class ChunkIOTests
         using var ms = new MemoryStream(buffer);
 
         // Act & Assert: fatal, not the generic exception a network hiccup would raise.
-        await Assert.ThrowsAsync<WireProtocolViolationException>(() => ChunkHeader.ReadFromStreamAsync(ms));
+        await Assert.ThrowsAsync<WireProtocolViolationException>(async () => await ChunkHeader.ReadFromStreamAsync(ms));
     }
 
     [Fact]
@@ -332,7 +332,7 @@ public class ChunkIOTests
 #if DEBUG
     private const long MaxBytesPerHeaderRead = 244;
 #else
-    private const long MaxBytesPerHeaderRead = 132;
+    private const long MaxBytesPerHeaderRead = 0;
 #endif
 
     /// <summary>

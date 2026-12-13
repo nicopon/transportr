@@ -71,7 +71,7 @@ internal readonly struct ChunkHeader
     /// <param name="stream">Source stream.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>Parsed header, or null if stream ended.</returns>
-    public static async Task<ChunkHeader?> ReadFromStreamAsync(Stream stream, CancellationToken ct = default)
+    public static async ValueTask<ChunkHeader?> ReadFromStreamAsync(Stream stream, CancellationToken ct = default)
     {
         byte[] buffer = ArrayPool<byte>.Shared.Rent(Size);
 
@@ -81,7 +81,7 @@ internal readonly struct ChunkHeader
 
             while (totalRead < Size)
             {
-                int read = await stream.ReadAsync(buffer, totalRead, Size - totalRead, ct).ConfigureAwait(false);
+                int read = await stream.ReadAsync(buffer.AsMemory(totalRead, Size - totalRead), ct).ConfigureAwait(false);
                 if (read == 0)
                 {
                     // EOF before reading any data = normal end

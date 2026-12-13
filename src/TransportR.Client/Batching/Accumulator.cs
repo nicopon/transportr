@@ -124,14 +124,29 @@ internal abstract class Accumulator<TBatch> : IDisposable
     /// <summary>
     /// Takes a slot of the window, if there is one. Called under the lock.
     /// </summary>
-    protected async ValueTask TakeSlotAsync(CancellationToken ct)
+    protected ValueTask TakeSlotAsync(CancellationToken ct)
     {
-        if (_inFlightSlots == null) return;
+        if (_inFlightSlots == null) return ValueTask.CompletedTask;
+
+        ct.ThrowIfCancellationRequested();
+        _releaseToken.ThrowIfCancellationRequested();
+        if (_inFlightSlots.Wait(0)) return ValueTask.CompletedTask;
+
+        return WaitForSlotAsync(ct);
+    }
+
+    private async ValueTask WaitForSlotAsync(CancellationToken ct)
+    {
+        if (!ct.CanBeCanceled || ct == _releaseToken)
+        {
+            await _inFlightSlots!.WaitAsync(_releaseToken).ConfigureAwait(false);
+            return;
+        }
 
         // Linked to the release so a producer parked here is let go when the accumulator goes away
         // rather than hanging on a window that will never reopen.
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _releaseToken);
-        await _inFlightSlots.WaitAsync(linked.Token);
+        await _inFlightSlots!.WaitAsync(linked.Token).ConfigureAwait(false);
     }
 
     /// <summary>
