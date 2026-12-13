@@ -205,12 +205,21 @@ internal sealed class SessionEncryption : IDisposable
         try
         {
             var span = sealedBody.Memory.Span;
-            plaintext.CopyTo(span);
 
             // The header ChunkIO writes for this body, byte for byte: the tag covers it.
             var header = ChunkHeader.CreateBatch(_transferId, batchId, count, sealedLength)
                 with { Type = sealedType };
-            cipher.Seal(header, span[..plaintextLength], span);
+
+            if (plaintext.IsSingleSegment)
+            {
+                cipher.Seal(header, plaintext.FirstSpan, span);
+            }
+            else
+            {
+                plaintext.CopyTo(span);
+                cipher.Seal(header, span[..plaintextLength], span);
+            }
+
             return sealedBody;
         }
         catch

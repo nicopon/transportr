@@ -1067,4 +1067,53 @@ public class EndToEndCipherTests
         Assert.DoesNotContain(Convert.ToHexString(secret), text, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain(Convert.ToBase64String(secret), text, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void SessionEncryption_SealAndOpen_RoundTripsSingleSegmentAndMultiSegmentSequences()
+    {
+        var transferId = _transferId.ToString();
+        var parties = new TransportR.Client.Sessions.TransferParties(_senderId, _receiverId);
+        var options = new TransportR.Client.Configuration.ClientOptions
+        {
+            EndToEndEncryption = new TransportR.Client.Configuration.EndToEndEncryption()
+        };
+        using var sender = TransportR.Client.Sessions.SessionEncryption.Open(
+            options, isSender: true, transferId, parties, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance)!;
+        using var receiver = TransportR.Client.Sessions.SessionEncryption.Open(
+            options, isSender: false, transferId, parties, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance)!;
+
+        sender.AcceptPong(receiver.AnswerPing(sender.PingPayload.Span));
+
+        var singlePayload = RandomNumberGenerator.GetBytes(128);
+        using (var sealedSingle = sender.Seal(SealedBatch, batchId: 0, count: 1, new System.Buffers.ReadOnlySequence<byte>(singlePayload)))
+        {
+            var header = Header(batchId: 0, count: 1, singlePayload.Length);
+            var opened = receiver.Open(header, sealedSingle.Memory);
+            Assert.Equal(singlePayload, opened.ToArray());
+        }
+
+        var part1 = RandomNumberGenerator.GetBytes(64);
+        var part2 = RandomNumberGenerator.GetBytes(64);
+        var first = new Segment(part1);
+        var last = first.Append(part2);
+        var multiSequence = new System.Buffers.ReadOnlySequence<byte>(first, 0, last, part2.Length);
+        using (var sealedMulti = sender.Seal(SealedBatch, batchId: 1, count: 1, multiSequence))
+        {
+            var header = Header(batchId: 1, count: 1, part1.Length + part2.Length);
+            var opened = receiver.Open(header, sealedMulti.Memory);
+            Assert.Equal([.. part1, .. part2], opened.ToArray());
+        }
+    }
+
+    private sealed class Segment : System.Buffers.ReadOnlySequenceSegment<byte>
+    {
+        public Segment(ReadOnlyMemory<byte> memory) => Memory = memory;
+
+        public Segment Append(ReadOnlyMemory<byte> memory)
+        {
+            var next = new Segment(memory) { RunningIndex = RunningIndex + Memory.Length };
+            Next = next;
+            return next;
+        }
+    }
 }
