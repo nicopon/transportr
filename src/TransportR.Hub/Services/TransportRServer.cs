@@ -108,14 +108,14 @@ internal class TransportRServer : ITransportRServer
             }
 
             var monitorFailed = false;
-            var inputToCopy = type == ConnectionType.Data
-                ? new CountingStream(input, bytes =>
+            Action<long> onBytesRead = type == ConnectionType.Data
+                ? bytes =>
                 {
                     NotifyKeepAlive();
                     _metrics?.RecordBytesRelayed(bytes);
                     ReportBytes(bytes, bridgeKey, ref monitorFailed);
-                })
-                : new CountingStream(input, _ => NotifyKeepAlive());
+                }
+                : _ => NotifyKeepAlive();
 
             // The bridge does not reach across to the source when its destination leaves; a source
             // parked on an input that stays silent learns of it only through this token.
@@ -125,7 +125,7 @@ internal class TransportRServer : ITransportRServer
             {
                 _logger.LogInformation("BRIDGE: Starting CopyToAsync {BridgeKey}", bridgeKey);
                 // Use custom copy loop with Flush to prevent buffering of small messages (ACKs)
-                var endReason = await CopyAndFlushAsync(inputToCopy, receiverOutput, StreamBuffers.For(type), linkedCts.Token).ConfigureAwait(false);
+                var endReason = await CopyAndFlushAsync(input, receiverOutput, StreamBuffers.For(type), onBytesRead, linkedCts.Token).ConfigureAwait(false);
 
                 if (endReason == StreamEndReason.CleanEOF)
                 {
@@ -328,22 +328,35 @@ internal class TransportRServer : ITransportRServer
         }
     }
 
-    private async Task<StreamEndReason> CopyAndFlushAsync(Stream source, Stream destination, int bufferSize, CancellationToken token)
+    private async Task<StreamEndReason> CopyAndFlushAsync(
+        Stream source, Stream destination, int bufferSize, Action<long> onBytesRead, CancellationToken token)
     {
-        byte[] buffer = ArrayPool<byte>.Shared.Rent(bufferSize);
+        var wsInput = source as WebSocketInput;
+        var rented = wsInput is null ? ArrayPool<byte>.Shared.Rent(bufferSize) : null;
         var writing = false;
         try
         {
-            int bytesRead;
-            while ((bytesRead = await source.ReadAsync(new Memory<byte>(buffer), token).ConfigureAwait(false)) != 0)
+            while (true)
             {
+                ReadOnlyMemory<byte> chunk;
+                if (wsInput is not null)
+                {
+                    chunk = await wsInput.ReadChunkAsync(token).ConfigureAwait(false);
+                }
+                else
+                {
+                    var bytesRead = await source.ReadAsync(new Memory<byte>(rented!), token).ConfigureAwait(false);
+                    chunk = new ReadOnlyMemory<byte>(rented, 0, bytesRead);
+                }
+
+                if (chunk.IsEmpty) return StreamEndReason.CleanEOF;
+
+                onBytesRead(chunk.Length);
                 writing = true;
-                await destination.WriteAsync(new ReadOnlyMemory<byte>(buffer, 0, bytesRead), token).ConfigureAwait(false);
+                await destination.WriteAsync(chunk, token).ConfigureAwait(false);
                 await destination.FlushAsync(token).ConfigureAwait(false);
                 writing = false;
             }
-            // ReadAsync returned 0 = Clean EOF
-            return StreamEndReason.CleanEOF;
         }
         catch (OperationCanceledException)
         {
@@ -365,7 +378,10 @@ internal class TransportRServer : ITransportRServer
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(buffer);
+            if (rented != null)
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
         }
     }
 }

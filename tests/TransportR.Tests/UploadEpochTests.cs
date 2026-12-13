@@ -248,6 +248,20 @@ public class UploadEpochTests
         Assert.False(epochs.TryGet("t:Data", epoch.Id, out _));
     }
 
+    [Fact]
+    public async Task ASegmentRelayedInMultipleReads_CompletesCleanlyToFinalEnd()
+    {
+        var peer = new Peer(readSize: 2);
+        var epoch = Started(peer);
+
+        Assert.Equal(new SegmentOutcome(SegmentStatus.Relayed, 5), await AcceptAsync(epoch, 0, "hello"));
+        Assert.Equal(new SegmentOutcome(SegmentStatus.Relayed, 9), await AcceptAsync(epoch, 5, "abcd", final: true));
+
+        await epoch.Completion.WaitAsync(Patience);
+        Assert.Equal("helloabcd", peer.Received);
+        Assert.True(peer.SawTheEnd);
+    }
+
     private static Task WaitForCancellation(Stream _, CancellationToken token) => Task.Delay(Timeout.Infinite, token);
 
     private static UploadEpoch Started(Peer peer, TimeSpan? holdBound = null)

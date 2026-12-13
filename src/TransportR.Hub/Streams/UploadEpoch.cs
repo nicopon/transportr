@@ -247,11 +247,8 @@ internal sealed class UploadEpoch
             {
                 // The bridge reads again only once it has written and flushed what the previous read
                 // returned, so whatever it took before this call has reached the peer.
-                if (_relayed != _taken)
-                {
-                    _relayed = _taken;
-                    Pulse();
-                }
+                var relayedChanged = _relayed != _taken;
+                if (relayedChanged) _relayed = _taken;
 
                 if (!_offered.IsEmpty)
                 {
@@ -270,6 +267,7 @@ internal sealed class UploadEpoch
                     return 0;
                 }
 
+                if (relayedChanged) Pulse();
                 changed = _changed.Task;
             }
 

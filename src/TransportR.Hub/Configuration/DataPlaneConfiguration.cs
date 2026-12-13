@@ -26,7 +26,7 @@ public sealed class DataPlaneConfiguration
     /// <remarks>
     /// Activity means anything that reaches the hub for this transfer: heartbeats, Ping
     /// keep-alives during reconnection, and the bytes that pass on either of its streams, counted
-    /// at the hub and never read (<c>CountingStream</c>). A peer that is connected but making no
+    /// at the hub as they are relayed and never read. A peer that is connected but making no
     /// progress keeps refreshing this, on purpose — it is what stops a network glitch from killing
     /// a healthy transfer. Use <see cref="StalledProgressTimeoutSeconds"/> to bound that case as
     /// well.

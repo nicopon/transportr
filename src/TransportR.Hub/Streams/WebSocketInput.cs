@@ -133,6 +133,27 @@ internal sealed class WebSocketInput : Stream
         }
     }
 
+    /// <summary>
+    /// Returns the next frame read from the socket directly from this input's buffer, or an empty
+    /// span at the end of the stream, so the relay avoids renting and copying a second buffer.
+    /// The returned memory stays valid only until the next read or <see cref="Dispose"/>.
+    /// </summary>
+    internal async ValueTask<ReadOnlyMemory<byte>> ReadChunkAsync(CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        await FillAsync(cancellationToken).ConfigureAwait(false);
+        ThrowIfDisposed();
+        if (_unread.IsEmpty)
+        {
+            EndTaken = true;
+            return ReadOnlyMemory<byte>.Empty;
+        }
+
+        var chunk = _unread;
+        _unread = default;
+        return chunk;
+    }
+
     public override async ValueTask<int> ReadAsync(Memory<byte> destination, CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();

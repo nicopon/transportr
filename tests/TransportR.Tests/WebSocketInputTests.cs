@@ -335,6 +335,51 @@ public class WebSocketInputTests
         await Assert.ThrowsAsync<ObjectDisposedException>(() => input.ReadAsync(new byte[4]).AsTask());
         await Assert.ThrowsAsync<ObjectDisposedException>(() => input.WaitForFirstByteAsync(CancellationToken.None));
     }
+
+    [Fact]
+    public async Task ReadChunkAsync_DeliversFramesInOrder_AndEndsCleanlyOnEndOfStream()
+    {
+        await using var pair = await WebSocketPair.OpenAsync();
+        using var input = InputOn(pair);
+
+        await SendAsync(pair.Client, 10, 20, 30);
+        await SendAsync(pair.Client);
+        await SendAsync(pair.Client, 40);
+        await pair.Client.CloseOutputAsync(EndOfStream, null, CancellationToken.None);
+
+        var first = (await input.ReadChunkAsync().AsTask().WaitAsync(TestBound)).ToArray();
+        var second = (await input.ReadChunkAsync().AsTask().WaitAsync(TestBound)).ToArray();
+        var third = await input.ReadChunkAsync().AsTask().WaitAsync(TestBound);
+
+        Assert.Equal(new byte[] { 10, 20, 30 }, first);
+        Assert.Equal(new byte[] { 40 }, second);
+        Assert.True(third.IsEmpty);
+        Assert.True(input.EndTaken);
+    }
+
+    [Fact]
+    public async Task ReadChunkAsync_CancelledWithPendingRead_PreservesBufferUntilSocketCloses()
+    {
+        await using var pair = await WebSocketPair.OpenAsync();
+        var input = InputOn(pair);
+
+        using var cancel = new CancellationTokenSource();
+        var read = input.ReadChunkAsync(cancel.Token).AsTask();
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read.WaitAsync(TestBound));
+
+        input.Dispose();
+        Assert.True(input.HasBuffer);
+
+        pair.Server.Abort();
+        var deadline = DateTime.UtcNow + TestBound;
+        while (input.HasBuffer && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+        }
+
+        Assert.False(input.HasBuffer);
+    }
 }
 
 public class WebSocketRouteTests
