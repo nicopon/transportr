@@ -33,7 +33,7 @@ it on shutdown.
 - **Transfer sessions**: expire at the session's `ExpiresAtUtc`; heartbeats extend them.
 - **Secondary index**: connection id → client id, with the same expiry as the registration.
 - **Redis Cluster compatible**: uses only single-key commands and pipelined reads (no multi-key `MGET` / `CROSSSLOT`).
-- **Discovery reads the whole registry**: each `GetReceivers` request costs one `SMEMBERS`, then one pipelined `GET` and
+- **Discovery reads the whole registry**: each `GetReceivers` request runs a single-key `ZSET` range (`ZRANGE` after pruning expired scores), then one pipelined `GET` and
   one JSON deserialization per registered client, whatever group the caller filters on. Its cost grows with the number
   of registered clients.
 
@@ -43,9 +43,9 @@ it on shutdown.
 |-----|---------|--------|
 | `transportr:clients:{clientId}` | Client registration | connected TTL, or the grace period once disconnected |
 | `transportr:conn:{connectionId}` | ConnectionId → ClientId index | same as the registration |
-| `transportr:client_ids` | Set of known client ids, read by discovery | none; members whose registration expired are removed on read |
+| `transportr:client_ids` | Sorted set (`ZSET`) of known client ids, scored by expiry and read by discovery | matches the longest registration expiry; expired scores are pruned on read and write |
 | `transportr:sessions:{transferId}` | Transfer session (HA routing) | session `ExpiresAtUtc` |
-| `transportr:opened_by:{senderId}` | Set of the transfers a sender opened itself, counted against `AccessOptions.MaxOpenTransfersPerClient` | none; a transfer leaves it when it ends, or at the next count once its session expired |
+| `transportr:opened_by:{senderId}` | Sorted set (`ZSET`) of the transfers a sender opened itself, scored by expiry and counted against `AccessOptions.MaxOpenTransfersPerClient` | matches the longest tracked session expiry; expired scores are pruned on read and write |
 
 ## Requirements
 

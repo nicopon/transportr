@@ -335,6 +335,106 @@ public class RedisStateStoreTests : IClassFixture<RedisFixture>
         Assert.Equal(2, await _store.CountTransfersOpenedByAsync(sender));
     }
 
+    [RedisAvailableFact]
+    public async Task SaveClient_PrunesExpiredClientIds_WithoutGetAllClients()
+    {
+        var prefix = $"c1a-clients-{Guid.NewGuid():N}:";
+        var shortStore = new RedisStateStore(
+            _multiplexer,
+            Options.Create(new ClientRegistryConfiguration { ConnectedTtlSeconds = 1, DisconnectedGraceSeconds = 1 }),
+            storeOptions: Options.Create(new RedisStateStoreOptions { KeyPrefix = prefix }));
+        var longStore = new RedisStateStore(
+            _multiplexer,
+            Options.Create(new ClientRegistryConfiguration { ConnectedTtlSeconds = 60, DisconnectedGraceSeconds = 60 }),
+            storeOptions: Options.Create(new RedisStateStoreOptions { KeyPrefix = prefix }));
+
+        await shortStore.SaveClientAsync(CreateClient(Guid.NewGuid(), $"conn-expired-{Guid.NewGuid()}"));
+        await Task.Delay(1500);
+        await longStore.SaveClientAsync(CreateClient(Guid.NewGuid(), $"conn-live-{Guid.NewGuid()}"));
+
+        var db = _multiplexer.GetDatabase();
+        Assert.Equal(1, await db.SortedSetLengthAsync($"{prefix}client_ids"));
+        var ttl = await db.KeyTimeToLiveAsync($"{prefix}client_ids");
+        Assert.NotNull(ttl);
+        Assert.True(ttl > TimeSpan.Zero);
+    }
+
+    [RedisAvailableFact]
+    public async Task SaveSession_PrunesExpiredOpenedBy_AndExpiresIndexKey()
+    {
+        var prefix = $"c1a-opened-{Guid.NewGuid():N}:";
+        var store = new RedisStateStore(
+            _multiplexer,
+            storeOptions: Options.Create(new RedisStateStoreOptions { KeyPrefix = prefix }));
+        var sender = Guid.NewGuid();
+        var receiver = Guid.NewGuid();
+
+        await store.SaveSessionAsync(new TransferSession($"exp-{Guid.NewGuid()}", sender, receiver, DateTime.UtcNow, DateTime.UtcNow.AddSeconds(1))
+        {
+            OpenedBySender = true
+        });
+        await Task.Delay(1500);
+
+        var db = _multiplexer.GetDatabase();
+        Assert.False(await db.KeyExistsAsync($"{prefix}opened_by:{sender}"));
+
+        await store.SaveSessionAsync(new TransferSession($"exp2-{Guid.NewGuid()}", sender, receiver, DateTime.UtcNow, DateTime.UtcNow.AddSeconds(1))
+        {
+            OpenedBySender = true
+        });
+        await Task.Delay(1500);
+        await store.SaveSessionAsync(new TransferSession($"live-{Guid.NewGuid()}", sender, receiver, DateTime.UtcNow, DateTime.UtcNow.AddMinutes(1))
+        {
+            OpenedBySender = true
+        });
+
+        Assert.Equal(1, await db.SortedSetLengthAsync($"{prefix}opened_by:{sender}"));
+    }
+
+    [RedisAvailableFact]
+    public async Task ExtendSessionExpiry_KeepsLongTransferInOpenedByCount()
+    {
+        var prefix = $"c1a-extend-{Guid.NewGuid():N}:";
+        var writerStore = new RedisStateStore(
+            _multiplexer,
+            storeOptions: Options.Create(new RedisStateStoreOptions { KeyPrefix = prefix }));
+        var extenderStore = new RedisStateStore(
+            _multiplexer,
+            storeOptions: Options.Create(new RedisStateStoreOptions { KeyPrefix = prefix }));
+        var sender = Guid.NewGuid();
+        var transferId = $"long-{Guid.NewGuid()}";
+
+        await writerStore.SaveSessionAsync(new TransferSession(transferId, sender, Guid.NewGuid(), DateTime.UtcNow, DateTime.UtcNow.AddSeconds(1.5))
+        {
+            OpenedBySender = true
+        });
+        await extenderStore.ExtendSessionExpiryAsync(transferId, DateTime.UtcNow.AddMinutes(1));
+        await Task.Delay(2000);
+
+        Assert.Equal(1, await writerStore.CountTransfersOpenedByAsync(sender));
+    }
+
+    [RedisAvailableFact]
+    public async Task GetClientByConnectionId_RefreshesClientIdsScore_ForLongLivedConnectedClient()
+    {
+        var prefix = $"c1a-heartbeat-{Guid.NewGuid():N}:";
+        var store = new RedisStateStore(
+            _multiplexer,
+            Options.Create(new ClientRegistryConfiguration { ConnectedTtlSeconds = 2, DisconnectedGraceSeconds = 2 }),
+            storeOptions: Options.Create(new RedisStateStoreOptions { KeyPrefix = prefix }));
+
+        var client1 = CreateClient(Guid.NewGuid(), $"conn-1-{Guid.NewGuid()}");
+        await store.SaveClientAsync(client1);
+        await Task.Delay(1100);
+        Assert.NotNull(await store.GetClientByConnectionIdAsync(client1.ConnectionId));
+
+        await Task.Delay(1100);
+        await store.SaveClientAsync(CreateClient(Guid.NewGuid(), $"conn-2-{Guid.NewGuid()}"));
+
+        var all = await store.GetAllClientsAsync();
+        Assert.Contains(all, c => c.ClientId == client1.ClientId);
+    }
+
     // ========== Helpers ==========
 
     private static ClientRegistration CreateClient(Guid clientId, string connectionId)

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
 using StackExchange.Redis;
@@ -11,10 +12,30 @@ namespace TransportR.Storage.Redis;
 /// </summary>
 public sealed class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
 {
+    // Single-key scripts keep every operation on one Redis hash slot so Redis Cluster stays free of CROSSSLOT errors.
+    private static readonly LuaScript UpsertIndexScript = LuaScript.Prepare(
+        """
+        redis.call('ZREMRANGEBYSCORE', @key, '-inf', @nowMs)
+        redis.call('ZADD', @key, @expiryMs, @member)
+        local pttl = redis.call('PTTL', @key)
+        local ttl = tonumber(@ttlMs)
+        if pttl < ttl then
+            redis.call('PEXPIRE', @key, ttl)
+        end
+        return 1
+        """);
+
+    private static readonly LuaScript ReadIndexScript = LuaScript.Prepare(
+        """
+        redis.call('ZREMRANGEBYSCORE', @key, '-inf', @nowMs)
+        return redis.call('ZRANGE', @key, 0, -1)
+        """);
+
     private readonly IConnectionMultiplexer _redis;
     private readonly bool _ownsConnection;
     private readonly IDatabase _db;
     private readonly string _keyPrefix;
+    private readonly ConcurrentDictionary<string, (Guid SenderId, DateTime ExpiresAtUtc)> _openedBySender = new();
     private int _disposed;
 
     // A conditional write that keeps losing to a concurrent one is not the store's to settle: it
@@ -96,14 +117,20 @@ public sealed class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
         if (ttl <= TimeSpan.Zero)
         {
             // Already expired - do not save, and ensure it is removed if it existed
+            _openedBySender.TryRemove(session.TransferId, out _);
             await _db.KeyDeleteAsync(key);
+            if (session.OpenedBySender)
+            {
+                await _db.SortedSetRemoveAsync(OpenedByKey(session.SenderId), session.TransferId);
+            }
             return;
         }
 
         await _db.StringSetAsync(key, json, ttl);
         if (session.OpenedBySender)
         {
-            await _db.SetAddAsync(OpenedByKey(session.SenderId), session.TransferId);
+            TrackOpenedBy(session);
+            await UpsertIndexAsync(OpenedByKey(session.SenderId), session.TransferId, ttl);
         }
     }
 
@@ -117,10 +144,43 @@ public sealed class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
 
     private string ClientIdsKey() => $"{_keyPrefix}client_ids";
 
-    // The ids of the sessions a sender opened itself. An entry outlives a session whose TTL runs out,
-    // so the set is only a way to the sessions, never a count: the sessions decide what counts, and the
-    // count drops the entries they no longer back.
+    // The ids of the sessions a sender opened itself, scored by expiry. Kept in a ZSET with a TTL
+    // covering its longest session so entries whose sessions expire without DeleteSessionAsync leave
+    // on their own.
     private string OpenedByKey(Guid senderId) => $"{_keyPrefix}opened_by:{senderId}";
+
+    private void TrackOpenedBy(TransferSession session)
+    {
+        if (!session.OpenedBySender) return;
+
+        _openedBySender[session.TransferId] = (session.SenderId, session.ExpiresAtUtc);
+        if (_openedBySender.Count > 256)
+        {
+            var now = _time.GetUtcNow().UtcDateTime;
+            foreach (var entry in _openedBySender)
+            {
+                if (entry.Value.ExpiresAtUtc <= now)
+                {
+                    _openedBySender.TryRemove(entry);
+                }
+            }
+        }
+    }
+
+    private Task UpsertIndexAsync(RedisKey key, string member, TimeSpan ttl)
+    {
+        var nowMs = _time.GetUtcNow().ToUnixTimeMilliseconds();
+        var ttlMs = Math.Max(1L, (long)Math.Ceiling(ttl.TotalMilliseconds));
+        var expiryMs = nowMs + ttlMs;
+        return _db.ScriptEvaluateAsync(UpsertIndexScript, new { key, nowMs, expiryMs, member, ttlMs });
+    }
+
+    private async Task<RedisValue[]> ReadIndexAsync(RedisKey key)
+    {
+        var nowMs = _time.GetUtcNow().ToUnixTimeMilliseconds();
+        var result = await _db.ScriptEvaluateAsync(ReadIndexScript, new { key, nowMs });
+        return result.IsNull ? Array.Empty<RedisValue>() : (RedisValue[]?)result ?? Array.Empty<RedisValue>();
+    }
 
     /// <inheritdoc />
     public async Task<TransferSession?> GetSessionAsync(string transferId)
@@ -130,14 +190,19 @@ public sealed class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
 
         if (json.IsNullOrEmpty) return null;
 
-        return JsonSerializer.Deserialize<TransferSession>(json.ToString()!);
+        var session = JsonSerializer.Deserialize<TransferSession>(json.ToString()!);
+        if (session is not null)
+        {
+            TrackOpenedBy(session);
+        }
+        return session;
     }
 
     /// <inheritdoc />
     public async Task<int> CountTransfersOpenedByAsync(Guid senderId)
     {
         var indexKey = OpenedByKey(senderId);
-        var ids = await _db.SetMembersAsync(indexKey);
+        var ids = await ReadIndexAsync(indexKey);
         if (ids.Length == 0) return 0;
 
         // Pipelined single-key GETs avoid Redis Cluster CROSSSLOT errors from multi-key MGET.
@@ -151,7 +216,11 @@ public sealed class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
         var gone = ids.Where((_, i) => !sessions[i].HasValue).ToArray();
         if (gone.Length > 0)
         {
-            await _db.SetRemoveAsync(indexKey, gone);
+            foreach (var removed in gone)
+            {
+                _openedBySender.TryRemove(removed.ToString(), out _);
+            }
+            await _db.SortedSetRemoveAsync(indexKey, gone);
         }
 
         return ids.Length - gone.Length;
@@ -167,20 +236,35 @@ public sealed class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
         {
             // If expired, ensure it's deleted
             await _db.KeyDeleteAsync(key);
+            if (_openedBySender.TryRemove(transferId, out var removed))
+            {
+                await _db.SortedSetRemoveAsync(OpenedByKey(removed.SenderId), transferId);
+            }
             return;
         }
 
-        // 1. Update TTL
-        await _db.KeyExpireAsync(key, ttl);
+        // 1. Update TTL; the payload's ExpiresAtUtc stays as written because nothing reads it back from Redis.
+        if (!await _db.KeyExpireAsync(key, ttl))
+        {
+            _openedBySender.TryRemove(transferId, out _);
+            return;
+        }
 
-        // 2. The payload's ExpiresAtUtc is left as written: rewriting it would fetch, deserialize
-        // and save the session on every heartbeat. Nothing reads it back from this store; the
-        // key's TTL is what decides whether the session is alive.
+        // 2. Push back the opened_by index score too so a long-lived transfer stays counted past its first 5 minutes.
+        if (!_openedBySender.TryGetValue(transferId, out var tracked))
+        {
+            await GetSessionAsync(transferId);
+            if (!_openedBySender.TryGetValue(transferId, out tracked)) return;
+        }
+
+        _openedBySender[transferId] = (tracked.SenderId, newExpiry);
+        await UpsertIndexAsync(OpenedByKey(tracked.SenderId), transferId, ttl);
     }
 
     /// <inheritdoc />
     public async Task DeleteSessionAsync(string transferId)
     {
+        _openedBySender.TryRemove(transferId, out _);
         var json = await _db.StringGetDeleteAsync(SessionKey(transferId));
         if (json.IsNullOrEmpty) return;
 
@@ -189,7 +273,7 @@ public sealed class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
         var session = JsonSerializer.Deserialize<TransferSession>(json.ToString()!);
         if (session is { OpenedBySender: true })
         {
-            await _db.SetRemoveAsync(OpenedByKey(session.SenderId), transferId);
+            await _db.SortedSetRemoveAsync(OpenedByKey(session.SenderId), transferId);
         }
     }
 
@@ -209,8 +293,8 @@ public sealed class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
         // Secondary index: connectionId -> clientId (for O(1) lookup)
         await _db.StringSetAsync(connKey, client.ClientId.ToString(), ttl);
 
-        // Also add to a set for GetAllClients enumeration
-        await _db.SetAddAsync(ClientIdsKey(), client.ClientId.ToString());
+        // Keep client_ids bounded by registration expiry so ephemeral clients do not leak the index.
+        await UpsertIndexAsync(ClientIdsKey(), client.ClientId.ToString(), ttl);
 
         // A reconnect comes back under a new connection, and the index of the one it replaces would
         // live out its TTL. Not atomic with the writes above: the lookup by connection checks anyway.
@@ -242,11 +326,16 @@ public sealed class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
 
         // A Connect that lands in between moves the registration to another connection, and the next
         // read stops there; a renewal changes it under the same connection, and the mark is still owed.
-        await UpdateClientAsync(
+        var updated = await UpdateClientAsync(
             clientId,
             client => client.ConnectionId == connectionId ? client with { DisconnectedAtUtc = whenUtc } : null,
             keepTtl: false,
             "its disconnection was recorded");
+
+        if (updated != null)
+        {
+            await UpsertIndexAsync(ClientIdsKey(), clientId.ToString(), _disconnectedGrace);
+        }
     }
 
     /// <inheritdoc />
@@ -271,6 +360,7 @@ public sealed class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
         {
             await _db.KeyExpireAsync(ClientKey(clientId), _connectedTtl);
             await _db.KeyExpireAsync(connKey, _connectedTtl);
+            await UpsertIndexAsync(ClientIdsKey(), clientId.ToString(), _connectedTtl);
         }
 
         return client;
@@ -279,9 +369,9 @@ public sealed class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
     /// <inheritdoc />
     public async Task<IReadOnlyList<ClientRegistration>> GetAllClientsAsync()
     {
-        // 1. Get all IDs
+        // 1. Get all live IDs
         var clientIdsKey = ClientIdsKey();
-        var ids = await _db.SetMembersAsync(clientIdsKey);
+        var ids = await ReadIndexAsync(clientIdsKey);
         if (ids.Length == 0) return Array.Empty<ClientRegistration>();
 
         // 2. Pipelined single-key GETs avoid Redis Cluster CROSSSLOT errors from multi-key MGET.
@@ -305,15 +395,15 @@ public sealed class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
             }
             else
             {
-                // Expired client, cleanup set
+                // Expired client, cleanup index
                 missingIds.Add(ids[i]);
             }
         }
 
-        // 3. Lazy cleanup of expired IDs from the set
+        // 3. Lazy cleanup of expired IDs from the index
         if (missingIds.Count > 0)
         {
-            await _db.SetRemoveAsync(clientIdsKey, missingIds.ToArray());
+            await _db.SortedSetRemoveAsync(clientIdsKey, missingIds.ToArray());
         }
 
         return clients;
@@ -327,7 +417,7 @@ public sealed class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
 
         var key = ClientKey(clientId);
         await _db.KeyDeleteAsync(key);
-        await _db.SetRemoveAsync(ClientIdsKey(), clientId.ToString());
+        await _db.SortedSetRemoveAsync(ClientIdsKey(), clientId.ToString());
 
         // Cleanup connection index
         if (client != null)
