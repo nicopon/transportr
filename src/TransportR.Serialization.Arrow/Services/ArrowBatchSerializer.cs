@@ -239,8 +239,15 @@ public sealed class ArrowBatchSerializer : IBatchSerializer<RecordBatch>
 
     private static bool Pairwise<TPart>(TPart[]? left, TPart[]? right, Func<TPart, TPart, bool> same)
     {
-        left ??= [];
-        right ??= [];
-        return left.Length == right.Length && left.Zip(right).All(pair => same(pair.First, pair.Second));
+        var leftLength = left?.Length ?? 0;
+        var rightLength = right?.Length ?? 0;
+        if (leftLength != rightLength) return false;
+
+        for (var i = 0; i < leftLength; i++)
+        {
+            if (!same(left![i], right![i])) return false;
+        }
+
+        return true;
     }
 }
