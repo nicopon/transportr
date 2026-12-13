@@ -101,11 +101,14 @@ internal sealed class ClientStreams
         }
     }
 
-    internal IReadOnlyCollection<Guid> ClientIds
+    internal void CopyClientIdsTo(HashSet<Guid> destination)
     {
-        get
+        lock (_gate)
         {
-            lock (_gate) return [.. _byClient.Keys];
+            foreach (var id in _byClient.Keys)
+            {
+                destination.Add(id);
+            }
         }
     }
 

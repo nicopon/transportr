@@ -33,8 +33,10 @@ internal sealed class AccessReconciler : IAccessReconciler
 
     public async Task ReconcileLocalAsync(CancellationToken cancellationToken = default)
     {
-        var ids = new HashSet<Guid>(_streams.ClientIds);
-        foreach (var participants in _transferManager.GetAllParticipants().Values)
+        var transfers = _transferManager.GetAllParticipants();
+        var ids = new HashSet<Guid>();
+        _streams.CopyClientIdsTo(ids);
+        foreach (var participants in transfers.Values)
         {
             ids.Add(participants.SenderId);
             ids.Add(participants.ReceiverId);
@@ -46,7 +48,8 @@ internal sealed class AccessReconciler : IAccessReconciler
         // Avoid scanning the entire shared store on every sweep: only clients connected to this
         // instance or taking part in its transfers can be closed or ended from here. Lookups run
         // concurrently so a multiplexed store pipelines them into one round trip.
-        var orderedIds = ids.ToArray();
+        var orderedIds = new Guid[ids.Count];
+        ids.CopyTo(orderedIds);
         var reads = new Task<ClientRegistration?>[orderedIds.Length];
         for (var i = 0; i < orderedIds.Length; i++)
         {
@@ -63,7 +66,7 @@ internal sealed class AccessReconciler : IAccessReconciler
             if (client != null) clients.Add(client);
         }
 
-        await ReconcileAsync(clients, id => LookupAsync(known, id), only: null, cancellationToken);
+        await ReconcileAsync(clients, transfers, id => LookupAsync(known, id), cancellationToken);
     }
 
     public async Task ReconcileAsync(Guid clientId, CancellationToken cancellationToken = default)
@@ -71,10 +74,19 @@ internal sealed class AccessReconciler : IAccessReconciler
         var client = await _stateStore.GetClientAsync(clientId);
         if (client == null) return;
 
+        var matching = new List<KeyValuePair<string, TransferParticipants>>();
+        foreach (var transfer in _transferManager.GetAllParticipants())
+        {
+            if (transfer.Value.SenderId == clientId || transfer.Value.ReceiverId == clientId)
+            {
+                matching.Add(transfer);
+            }
+        }
+
         // A renewal comes one client at a time, and reading the whole store for each would make a
         // fleet's renewals cost its size.
         var known = new Dictionary<Guid, ClientRegistration?> { [clientId] = client };
-        await ReconcileAsync([client], id => LookupAsync(known, id), only: clientId, cancellationToken);
+        await ReconcileAsync([client], matching, id => LookupAsync(known, id), cancellationToken);
     }
 
     // A registration read once per pass, absent ones included.
@@ -90,14 +102,11 @@ internal sealed class AccessReconciler : IAccessReconciler
 
     private async Task ReconcileAsync(
         IEnumerable<ClientRegistration> clients,
+        IReadOnlyCollection<KeyValuePair<string, TransferParticipants>> transfers,
         Func<Guid, Task<ClientRegistration?>> lookup,
-        Guid? only,
         CancellationToken cancellationToken)
     {
-        var transfers = _transferManager.GetAllParticipants()
-            .Where(t => only == null || t.Value.SenderId == only || t.Value.ReceiverId == only)
-            .ToList();
-        var ended = new HashSet<string>();
+        HashSet<string>? ended = null;
 
         // Clients first: what a client that lost its right to act has running ends before its
         // connection does, so that the client is told rather than cut.
@@ -109,7 +118,7 @@ internal sealed class AccessReconciler : IAccessReconciler
             foreach (var (transferId, participants) in transfers)
             {
                 if (participants.SenderId != client.ClientId && participants.ReceiverId != client.ClientId) continue;
-                if (ended.Add(transferId))
+                if ((ended ??= []).Add(transferId))
                 {
                     _logger.LogWarning("Ending transfer {TransferId}: client {ClientId} is {Verdict}", transferId, client.ClientId, verdict);
                     await _terminator.TerminateAsync(transferId, TransferEndReasons.AccessRevoked, cancellationToken);
@@ -126,7 +135,7 @@ internal sealed class AccessReconciler : IAccessReconciler
 
         foreach (var (transferId, participants) in transfers)
         {
-            if (ended.Contains(transferId)) continue;
+            if (ended != null && ended.Contains(transferId)) continue;
 
             var sender = await lookup(participants.SenderId);
             var receiver = await lookup(participants.ReceiverId);
