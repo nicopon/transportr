@@ -3,7 +3,7 @@ using TransportR.Client;
 namespace TransportR.ClientBench;
 
 /// <summary>The byte-stream mode: a stream of bytes cut from the pattern block, with no serializer.</summary>
-internal sealed class ByteWorkload(int seed, int batchBytes) : Workload
+internal sealed class ByteWorkload(int seed, int batchBytes, bool endToEndEncryption = false) : Workload
 {
     private readonly byte[] _block = Pattern.Create(seed);
     private ByteStreamClient? _sender;
@@ -15,9 +15,10 @@ internal sealed class ByteWorkload(int seed, int batchBytes) : Workload
 
     public override async Task ConnectAsync(string hubUrl, int sendWindow, CancellationToken cancellationToken)
     {
-        _receiver = new ByteStreamClientBuilder(batchBytes)
-            .WithUrl(hubUrl)
-            .Build();
+        var receiverBuilder = new ByteStreamClientBuilder(batchBytes)
+            .WithUrl(hubUrl);
+        if (endToEndEncryption) receiverBuilder.WithEndToEndEncryption();
+        _receiver = receiverBuilder.Build();
         _receiver.OnTransferStarted(transfer =>
         {
             _ = Task.Run(() => ReceiveAsync(transfer, _received, _expectedBytes, cancellationToken), CancellationToken.None);
@@ -25,10 +26,11 @@ internal sealed class ByteWorkload(int seed, int batchBytes) : Workload
         });
         await _receiver.ConnectAsync([ReceiverGroup], cancellationToken).ConfigureAwait(false);
 
-        _sender = new ByteStreamClientBuilder(batchBytes)
+        var senderBuilder = new ByteStreamClientBuilder(batchBytes)
             .WithUrl(hubUrl)
-            .WithMaxInFlightBatches(sendWindow)
-            .Build();
+            .WithMaxInFlightBatches(sendWindow);
+        if (endToEndEncryption) senderBuilder.WithEndToEndEncryption();
+        _sender = senderBuilder.Build();
         await _sender.ConnectAsync([SenderGroup], cancellationToken).ConfigureAwait(false);
     }
 

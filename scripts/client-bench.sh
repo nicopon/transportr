@@ -24,7 +24,8 @@ runs once more per round under the label <first>-aa: the same binary, which show
 one build differ in this sitting. A difference between two arms is worth reading only beyond that gap.
 
 Options:
-  --mode items|bytes       MessagePack items, or the byte-stream mode (default: bytes)
+  --mode items|bytes|json  MessagePack items, byte-stream, or System.Text.Json (Zstd) items (default: bytes)
+  --e2e                    encrypt transfers end-to-end
   --rounds N               runs of each arm (default: 20)
   --megabytes N            MiB of batch body of each measured transfer (harness default)
   --warmup-megabytes N     MiB of the discarded first transfer of each run (harness default)
@@ -41,6 +42,7 @@ USAGE
 }
 
 MODE=bytes
+E2E=false
 ROUNDS=20
 HUB_PORT=5352
 BUILD_HUB=true
@@ -53,6 +55,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --help|-h) usage; exit 0 ;;
         --mode) MODE="${2:-}"; shift 2 ;;
+        --e2e) E2E=true; HARNESS_ARGS+=("--e2e"); shift ;;
         --rounds) ROUNDS="${2:-}"; shift 2 ;;
         --megabytes|--warmup-megabytes|--seed) HARNESS_ARGS+=("$1" "${2:-}"); shift 2 ;;
         --hub-port) HUB_PORT="${2:-}"; shift 2 ;;
@@ -71,7 +74,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-case "$MODE" in items|bytes) ;; *) log_error "--mode is items or bytes"; exit 2 ;; esac
+case "$MODE" in items|bytes|json) ;; *) log_error "--mode is items, bytes, or json"; exit 2 ;; esac
 case "$ROUNDS" in ''|*[!0-9]*|0) log_error "--rounds needs a positive integer"; exit 2 ;; esac
 case "$HUB_PORT" in ''|*[!0-9]*) log_error "--hub-port needs an integer"; exit 2 ;; esac
 if [ ${#ARM_DIRS[@]} -eq 0 ]; then
@@ -150,7 +153,7 @@ if ! wait_for_url "http://localhost:$HUB_PORT/health" "Hub"; then
     exit 1
 fi
 
-log_info "mode=$MODE rounds=$ROUNDS arms=${ARM_LABELS[*]}"
+log_info "mode=$MODE e2e=$E2E rounds=$ROUNDS arms=${ARM_LABELS[*]}"
 log_info "machine: $(uname -sm), load before: $(uptime | sed 's/.*load averages*: //')"
 
 RUNS="$WORK_DIR/runs.txt"

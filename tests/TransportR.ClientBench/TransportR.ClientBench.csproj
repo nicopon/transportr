@@ -14,6 +14,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\TransportR.Client\TransportR.Client.csproj" />
+    <ProjectReference Include="..\..\src\TransportR.Serialization.Json\TransportR.Serialization.Json.csproj" />
     <ProjectReference Include="..\..\src\TransportR.Serialization.MessagePack\TransportR.Serialization.MessagePack.csproj" />
   </ItemGroup>
 

@@ -1,11 +1,12 @@
 using TransportR.Client;
+using TransportR.Serialization.Json;
 using TransportR.Serialization.MessagePack;
 
 namespace TransportR.ClientBench;
 
 /// <summary>
-/// The item mode with MessagePack: items of a fixed ring, sent again and again in the same order, so
-/// the source costs nothing and the receiver can tell which item must come next.
+/// The item mode with MessagePack or System.Text.Json: items of a fixed ring, sent again and again in the
+/// same order, so the source costs nothing and the receiver can tell which item must come next.
 /// </summary>
 internal sealed class ItemWorkload : Workload
 {
@@ -13,6 +14,8 @@ internal sealed class ItemWorkload : Workload
     private const int RingLength = 4096;
     private const int FlushIntervalMs = 10_000;
 
+    private readonly bool _useJson;
+    private readonly bool _endToEndEncryption;
     private readonly int _batchItems;
     private readonly Item[] _ring;
     private TransportRClient<Item>? _sender;
@@ -21,11 +24,13 @@ internal sealed class ItemWorkload : Workload
     private long[] _batchBodyBytes = [];
     private long _expectedItems;
 
-    public ItemWorkload(int seed, int batchItems)
+    public ItemWorkload(int seed, int batchItems, bool useJson = false, bool endToEndEncryption = false)
     {
         if (batchItems <= 0 || RingLength % batchItems != 0)
             throw new ArgumentException($"The batch size in items must divide {RingLength}.", nameof(batchItems));
 
+        _useJson = useJson;
+        _endToEndEncryption = endToEndEncryption;
         _batchItems = batchItems;
         var block = Pattern.Create(seed);
         var random = new Random(seed);
@@ -42,18 +47,13 @@ internal sealed class ItemWorkload : Workload
         }
     }
 
-    public override string Mode => "items";
+    public override string Mode => _useJson ? "json" : "items";
 
     public override async Task ConnectAsync(string hubUrl, int sendWindow, CancellationToken cancellationToken)
     {
         _batchBodyBytes = await MeasureBatchBodiesAsync().ConfigureAwait(false);
 
-        _receiver = new TransportRClientBuilder<Item>()
-            .WithUrl(hubUrl)
-            .WithBatchSize(_batchItems)
-            .WithBatchTimeout(TimeSpan.FromMilliseconds(FlushIntervalMs))
-            .WithMessagePackSerialization(useAnnotations: false)
-            .Build();
+        _receiver = BuildClient(hubUrl, sendWindow: null);
         _receiver.OnTransferStarted(transfer =>
         {
             _ = Task.Run(() => ReceiveAsync(transfer, _received, _expectedItems, cancellationToken), CancellationToken.None);
@@ -61,14 +61,23 @@ internal sealed class ItemWorkload : Workload
         });
         await _receiver.ConnectAsync([ReceiverGroup], cancellationToken).ConfigureAwait(false);
 
-        _sender = new TransportRClientBuilder<Item>()
+        _sender = BuildClient(hubUrl, sendWindow);
+        await _sender.ConnectAsync([SenderGroup], cancellationToken).ConfigureAwait(false);
+    }
+
+    private TransportRClient<Item> BuildClient(string hubUrl, int? sendWindow)
+    {
+        var builder = new TransportRClientBuilder<Item>()
             .WithUrl(hubUrl)
             .WithBatchSize(_batchItems)
-            .WithBatchTimeout(TimeSpan.FromMilliseconds(FlushIntervalMs))
-            .WithMaxInFlightBatches(sendWindow)
-            .WithMessagePackSerialization(useAnnotations: false)
-            .Build();
-        await _sender.ConnectAsync([SenderGroup], cancellationToken).ConfigureAwait(false);
+            .WithBatchTimeout(TimeSpan.FromMilliseconds(FlushIntervalMs));
+
+        if (sendWindow is { } window) builder.WithMaxInFlightBatches(window);
+        if (_useJson) builder.WithJsonSerialization();
+        else builder.WithMessagePackSerialization(useAnnotations: false);
+        if (_endToEndEncryption) builder.WithEndToEndEncryption();
+
+        return builder.Build();
     }
 
     public override async Task<long> TransferAsync(long targetBodyBytes, CancellationToken cancellationToken)
@@ -98,7 +107,9 @@ internal sealed class ItemWorkload : Workload
     /// </summary>
     private async Task<long[]> MeasureBatchBodiesAsync()
     {
-        var serializer = new MessagePackBatchSerializer<Item>(useAnnotations: false);
+        IBatchSerializer<Item> serializer = _useJson
+            ? new JsonBatchSerializer<Item>()
+            : new MessagePackBatchSerializer<Item>(useAnnotations: false);
         var sizes = new long[RingLength / _batchItems];
         for (var b = 0; b < sizes.Length; b++)
         {

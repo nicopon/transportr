@@ -20,13 +20,13 @@ if (options is null)
 }
 
 Workload workload = options.Mode == "bytes"
-    ? new ByteWorkload(options.Seed, options.BatchBytes)
-    : new ItemWorkload(options.Seed, options.BatchItems);
+    ? new ByteWorkload(options.Seed, options.BatchBytes, options.EndToEndEncryption)
+    : new ItemWorkload(options.Seed, options.BatchItems, useJson: options.Mode == "json", endToEndEncryption: options.EndToEndEncryption);
 
 Console.WriteLine("# TransportR.ClientBench");
 Console.WriteLine("# unit: ms of CPU of this process (Process.TotalProcessorTime) per MiB of batch body carried;");
 Console.WriteLine("#       a MiB is 1,048,576 bytes of body, the 30-byte chunk header of each batch left out");
-Console.WriteLine($"# run: mode={options.Mode} megabytes={options.Megabytes} warmup_megabytes={options.WarmupMegabytes} seed={options.Seed} "
+Console.WriteLine($"# run: mode={options.Mode} e2e={options.EndToEndEncryption} megabytes={options.Megabytes} warmup_megabytes={options.WarmupMegabytes} seed={options.Seed} "
     + $"batch={(options.Mode == "bytes" ? options.BatchBytes + " bytes" : options.BatchItems + " items")} window={options.SendWindow}");
 Console.WriteLine($"# gc: server={GCSettings.IsServerGC} concurrent={ConfiguredConcurrentGc()} latency={GCSettings.LatencyMode} "
     + $"cores={Environment.ProcessorCount} runtime={Environment.Version}");
