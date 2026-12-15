@@ -92,6 +92,9 @@ internal class DataSession : IDataSession
     private volatile bool _abortQueued;
 
     private readonly Task _heartbeatTask;
+
+    // Null until the session starts.
+    private volatile Task? _sessionLoop;
     private int _disposed;
     private int _writeSideEndDelivered;
 
@@ -219,7 +222,7 @@ internal class DataSession : IDataSession
         _config.Logger.LogInformation("Started serialization worker for {TransferId}", TransferId);
 
         _fsm.TransitionTo(SessionState.Starting);
-        _ = RunSessionLoop(_cts.Token);
+        _sessionLoop = RunSessionLoop(_cts.Token);
         return Task.CompletedTask;
     }
 
@@ -241,7 +244,7 @@ internal class DataSession : IDataSession
         await _batchProcessor.StartReceiverAsync();
 
         _fsm.TransitionTo(SessionState.Starting);
-        _ = RunSessionLoop(_cts.Token);
+        _sessionLoop = RunSessionLoop(_cts.Token);
     }
 
     /// <summary>
@@ -641,9 +644,14 @@ internal class DataSession : IDataSession
 
         // The loops stop before what they handle is released: a read loop processes acknowledgements
         // and a write loop writes batches, both of which the release frees. The session's token goes
-        // first because every attempt's is linked to it, one the session loop may still be opening too.
+        // first because every attempt's is linked to it. The session loop stops before the streams are
+        // released, since until then it may open another attempt.
         _cts.Cancel();
         try { await _heartbeatTask; } catch (OperationCanceledException) { }
+        if (_sessionLoop is { } sessionLoop)
+        {
+            try { await sessionLoop; } catch (OperationCanceledException) { }
+        }
         await _httpStreamManager.DisposeAsync();
         await _batchProcessor.DisposeAsync();
 

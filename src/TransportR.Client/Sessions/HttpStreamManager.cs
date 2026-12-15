@@ -73,16 +73,17 @@ internal class HttpStreamManager : IAsyncDisposable
 
     private const int ControlStreamBufferSize = 16 * 1024;
 
-    private CancellationTokenSource _streamCts;
+    // Every attempt whose streams have not all ended, the current one included. A replaced attempt is
+    // cancelled but not waited on, so it stays here until it has unwound: disposal waits for it, and
+    // only then is its source let go.
+    private readonly HashSet<StreamAttempt> _attempts = [];
+    private volatile StreamAttempt? _current;
     private int _shortLivedRuptures;
     private volatile string? _webSocketUnavailable;
     private WriteTransport? _writeTransport;
-    private Task<StreamResult>? _senderTask;
-    private Task<StreamResult>? _receiverTask;
 
-    // No more Events - passive component
-    public Task<StreamResult>? SenderTask => _senderTask;
-    public Task<StreamResult>? ReceiverTask => _receiverTask;
+    public Task<StreamResult>? SenderTask => _current is { IsSender: true } attempt ? attempt.Outcome : null;
+    public Task<StreamResult>? ReceiverTask => _current is { IsSender: false } attempt ? attempt.Outcome : null;
 
     /// <summary>What carries the write stream of the current attempt; null before the first opens.</summary>
     public WriteTransport? WriteTransport => _writeTransport;
@@ -98,14 +99,14 @@ internal class HttpStreamManager : IAsyncDisposable
     /// caller waiting to know a specific message actually reached the server needs, since the read
     /// side has no reason to end on its own.
     /// </summary>
-    public Task<StreamResult>? WriteTask { get; private set; }
+    public Task<StreamResult>? WriteTask => _current?.Write;
 
     /// <summary>
     /// The current attempt's task for whichever direction this side reads on (Control for a sender,
     /// Data for a receiver), which resolves when the read loop returns. A receiver in its closing
     /// phase reads its data GET to the end, so for it this is the hub ending that request.
     /// </summary>
-    public Task<StreamResult>? ReadTask { get; private set; }
+    public Task<StreamResult>? ReadTask => _current?.Read;
 
     /// <param name="affinity">The cookies of the hub instance holding the transfer's bridge, on every stream.</param>
     public HttpStreamManager(IStreamTransport transport, ISessionConfig config, string transferId, string dataUrl, string? affinity)
@@ -115,64 +116,52 @@ internal class HttpStreamManager : IAsyncDisposable
         _transferId = transferId;
         _dataUrl = dataUrl;
         _affinity = affinity;
-        _streamCts = new CancellationTokenSource();
     }
 
     public void StartStreams(bool isSender, Func<Stream, CancellationToken, Task> writeAction, Func<Stream, CancellationToken, Task> readAction, CancellationToken sessionToken)
     {
-        // The attempt being replaced is cancelled but not disposed: it owns its source now and
-        // still has streams unwinding that will cancel it on their way out.
-        _streamCts.Cancel();
-        var attempt = CancellationTokenSource.CreateLinkedTokenSource(sessionToken);
-        _streamCts = attempt;
+        var source = CancellationTokenSource.CreateLinkedTokenSource(sessionToken);
+        var token = source.Token;
 
-        if (isSender)
+        // A sender writes Data and reads Control, a receiver the other way round.
+        var (writeType, readType) = isSender
+            ? (ConnectionType.Data, ConnectionType.Control)
+            : (ConnectionType.Control, ConnectionType.Data);
+
+        // Created cold, so that the attempt is the current one before either stream runs: a read loop
+        // that ends on its first chunk asks for the write task of its own attempt, not of the last one.
+        var write = new Task<Task<StreamResult>>(() => RunWriteStreamAsync(writeType, writeAction, token));
+        var read = new Task<Task<StreamResult>>(() => RunReadStreamAsync(readType, readAction, token));
+        var attempt = new StreamAttempt(source, isSender, write.Unwrap(), read.Unwrap());
+        attempt.Outcome = RunDualStreamAsync(attempt);
+        attempt.Ended = EndAsync(attempt);
+
+        StreamAttempt? replaced;
+        lock (_attempts)
         {
-            // Sender: Data=Write, Control=Read
-            _senderTask = RunDualStreamAsync(true, writeAction, readAction, attempt);
-            _receiverTask = null;
+            replaced = _current;
+            _current = attempt;
+            _attempts.Add(attempt);
         }
-        else
-        {
-            // Receiver: Data=Read, Control=Write
-            _receiverTask = RunDualStreamAsync(false, writeAction, readAction, attempt);
-            _senderTask = null;
-        }
+
+        replaced?.Cancel();
+
+        var (data, control) = isSender ? (write, read) : (read, write);
+        data.RunSynchronously(TaskScheduler.Default);
+        control.RunSynchronously(TaskScheduler.Default);
     }
 
     /// <summary>
-    /// Runs one attempt's pair of streams. The attempt owns <paramref name="attempt"/> for its
-    /// whole life, including after the manager has moved on to the next one.
+    /// What the session waits on: the first of the attempt's streams to fail, or the end of both. A
+    /// failure cancels the other stream without waiting for it, so that the session reconnects at once;
+    /// the attempt is then still unwinding, which <see cref="EndAsync"/> waits for.
     /// </summary>
-    private async Task<StreamResult> RunDualStreamAsync(bool isSender, Func<Stream, CancellationToken, Task> writeAction, Func<Stream, CancellationToken, Task> readAction, CancellationTokenSource attempt)
+    private async Task<StreamResult> RunDualStreamAsync(StreamAttempt attempt)
     {
-        var token = attempt.Token;
-        // Trigger: Data Stream
-        // Trigger: Control Stream
-
-        Task<StreamResult> tData;
-        Task<StreamResult> tControl;
-        Task<StreamResult> written;
-        Task<StreamResult> read;
-
-        if (isSender)
-        {
-            // Sender writes Data, reads Control
-            tData = RunHttpStreamAsync(ConnectionType.Data, isWrite: true, writeAction, readAction, token);
-            tControl = RunHttpStreamAsync(ConnectionType.Control, isWrite: false, writeAction, readAction, token);
-            (written, read) = (tData, tControl);
-        }
-        else
-        {
-            // Receiver reads Data, writes Control
-            tData = RunHttpStreamAsync(ConnectionType.Data, isWrite: false, writeAction, readAction, token);
-            tControl = RunHttpStreamAsync(ConnectionType.Control, isWrite: true, writeAction, readAction, token);
-            (written, read) = (tControl, tData);
-        }
-        WriteTask = written;
-        ReadTask = read;
-
-        var tasks = new List<Task<StreamResult>> { tData, tControl };
+        var (written, read) = (attempt.Write, attempt.Read);
+        var tasks = attempt.IsSender
+            ? new List<Task<StreamResult>> { written, read }
+            : new List<Task<StreamResult>> { read, written };
 
         while (tasks.Count > 0)
         {
@@ -199,10 +188,8 @@ internal class HttpStreamManager : IAsyncDisposable
                     }
                 }
 
-                // Cancels this attempt's other stream, never whatever attempt the manager is on
-                // now: an attempt that has already been replaced is still unwinding, and reaching
-                // for the shared field made it cancel the streams that succeeded it — every
-                // reopened stream then died within a fraction of a millisecond.
+                // This attempt's other stream, never the current attempt's: an attempt already
+                // replaced is still unwinding here, and would cancel the streams that succeeded it.
                 attempt.Cancel();
                 return result;
             }
@@ -211,26 +198,56 @@ internal class HttpStreamManager : IAsyncDisposable
         return new StreamResult(StreamOutcome.Ended);
     }
 
-    public void CancelStreams()
+    /// <summary>
+    /// Lets go of an attempt once its streams and its outcome have all ended. Its source is disposed
+    /// only then: the streams hold its token while they unwind, and a source never disposed stays
+    /// registered on the session's token, one per reconnection, for as long as the session lives.
+    /// </summary>
+    private async Task EndAsync(StreamAttempt attempt)
     {
-        try { _streamCts.Cancel(); } catch (ObjectDisposedException) { }
+        try
+        {
+            await Task.WhenAll(attempt.Write, attempt.Read, attempt.Outcome);
+        }
+        catch (Exception ex)
+        {
+            // The session reads a stream's failure from the outcome; this is a stream that failed
+            // after its attempt had already ended on the other one.
+            _config.Logger.LogDebug(ex, "A stream of Transfer={TransferId} failed while its attempt unwound", _transferId);
+        }
+
+        lock (_attempts)
+        {
+            _attempts.Remove(attempt);
+        }
+
+        attempt.Source.Dispose();
     }
 
+    public void CancelStreams() => _current?.Cancel();
+
+    /// <summary>
+    /// Cancels every attempt, the replaced ones still unwinding included, and returns once all their
+    /// streams have ended.
+    /// </summary>
     public async ValueTask DisposeAsync()
     {
-        CancelStreams();
-        if (_senderTask != null) try { await _senderTask; } catch { }
-        if (_receiverTask != null) try { await _receiverTask; } catch { }
-        _streamCts.Dispose();
-    }
+        StreamAttempt[] attempts;
+        lock (_attempts)
+        {
+            attempts = [.. _attempts];
+        }
 
-    private Task<StreamResult> RunHttpStreamAsync(
-        ConnectionType type,
-        bool isWrite,
-        Func<Stream, CancellationToken, Task> writeAction,
-        Func<Stream, CancellationToken, Task> readAction,
-        CancellationToken token) =>
-        isWrite ? RunWriteStreamAsync(type, writeAction, token) : RunReadStreamAsync(type, readAction, token);
+        foreach (var attempt in attempts)
+        {
+            attempt.Cancel();
+        }
+
+        foreach (var attempt in attempts)
+        {
+            await attempt.Ended;
+        }
+    }
 
     /// <summary>
     /// Runs the write side as one opening of the stream, over what <see cref="OpenWriteStreamAsync"/>
@@ -574,4 +591,28 @@ internal class HttpStreamManager : IAsyncDisposable
         return request;
     }
 
+    /// <summary>
+    /// One opening of the pair of streams. It owns its cancellation source until its streams and its
+    /// outcome have all ended, past the moment the manager moves on to the next attempt.
+    /// </summary>
+    private sealed class StreamAttempt(CancellationTokenSource source, bool isSender, Task<StreamResult> write, Task<StreamResult> read)
+    {
+        public CancellationTokenSource Source { get; } = source;
+        public bool IsSender { get; } = isSender;
+        public Task<StreamResult> Write { get; } = write;
+        public Task<StreamResult> Read { get; } = read;
+
+        /// <summary>See <see cref="RunDualStreamAsync"/>.</summary>
+        public Task<StreamResult> Outcome { get; set; } = null!;
+
+        /// <summary>See <see cref="EndAsync"/>; never faults.</summary>
+        public Task Ended { get; set; } = null!;
+
+        public void Cancel()
+        {
+            // An attempt that has ended has disposed its source, and has nothing left to cancel.
+            try { Source.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
+    }
 }

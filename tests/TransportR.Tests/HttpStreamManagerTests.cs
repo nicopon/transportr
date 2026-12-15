@@ -191,6 +191,144 @@ public class HttpStreamManagerTests
         Assert.Contains("200", manager.WriteTransportFallback);
     }
 
+    // ========== ATTEMPTS ==========
+
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+
+    [Fact]
+    public async Task AReadLoopThatRunsAtOnce_FindsTheWriteTaskOfItsOwnAttempt()
+    {
+        // The handler answers the GET at once, so the read loop runs while the streams start.
+        var context = new StubSessionContext(new HttpClient(new CapturingHandler()));
+        await using var manager = new HttpStreamManager(context, context, _transferId, "http://test/data", affinity: null);
+        manager.StartStreams(
+            isSender: true,
+            writeAction: (s, t) => Task.CompletedTask,
+            readAction: (s, t) => Task.CompletedTask,
+            sessionToken: CancellationToken.None);
+        await manager.SenderTask!.WaitAsync(Bound);
+
+        var seen = new TaskCompletionSource<Task<HttpStreamManager.StreamResult>?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        manager.StartStreams(
+            isSender: true,
+            writeAction: (s, t) => release.Task.WaitAsync(t),
+            readAction: (s, t) =>
+            {
+                seen.TrySetResult(manager.WriteTask);
+                return release.Task.WaitAsync(t);
+            },
+            sessionToken: CancellationToken.None);
+
+        var seenByTheReadLoop = await seen.Task.WaitAsync(Bound);
+        Assert.NotNull(seenByTheReadLoop);
+        Assert.Same(manager.WriteTask, seenByTheReadLoop);
+
+        release.SetResult();
+        Assert.Equal(StreamOutcome.Ended, (await manager.SenderTask!.WaitAsync(Bound)).Outcome);
+    }
+
+    [Fact]
+    public async Task DisposeAsync_WaitsForTheStreamsOfAReplacedAttempt()
+    {
+        var context = new StubSessionContext(new HttpClient(new CapturingHandler()));
+        var manager = new HttpStreamManager(context, context, _transferId, "http://test/data", affinity: null);
+
+        var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var unwound = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        manager.StartStreams(
+            isSender: true,
+            writeAction: (s, t) => Task.Delay(Timeout.Infinite, t),
+            readAction: async (s, t) =>
+            {
+                reading.SetResult();
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, t);
+                }
+                finally
+                {
+                    // A read loop that takes its time to unwind once cancelled.
+                    await unwound.Task;
+                }
+            },
+            sessionToken: CancellationToken.None);
+        await reading.Task.WaitAsync(Bound);
+
+        // A reconnection: the first attempt is cancelled and left to unwind.
+        manager.StartStreams(
+            isSender: true,
+            writeAction: (s, t) => Task.Delay(Timeout.Infinite, t),
+            readAction: (s, t) => Task.Delay(Timeout.Infinite, t),
+            sessionToken: CancellationToken.None);
+
+        var disposing = manager.DisposeAsync().AsTask();
+        try
+        {
+            await Task.WhenAny(disposing, Task.Delay(TimeSpan.FromMilliseconds(200)));
+            Assert.False(disposing.IsCompleted, "DisposeAsync returned while a stream of the replaced attempt was still running.");
+        }
+        finally
+        {
+            unwound.TrySetResult();
+        }
+
+        await disposing.WaitAsync(Bound);
+    }
+
+    [Fact]
+    public async Task AnAttemptWhoseStreamsEnded_DisposesItsSource_WhileTheNextOneRuns()
+    {
+        using var session = new CancellationTokenSource();
+        var context = new StubSessionContext(new HttpClient(new CapturingHandler()));
+        await using var manager = new HttpStreamManager(context, context, _transferId, "http://test/data", affinity: null);
+
+        var firstToken = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        manager.StartStreams(
+            isSender: true,
+            writeAction: (s, t) => Task.CompletedTask,
+            readAction: (s, t) =>
+            {
+                firstToken.SetResult(t);
+                return Task.CompletedTask;
+            },
+            sessionToken: session.Token);
+        await manager.SenderTask!.WaitAsync(Bound);
+
+        manager.StartStreams(
+            isSender: true,
+            writeAction: (s, t) => Task.Delay(Timeout.Infinite, t),
+            readAction: (s, t) => Task.Delay(Timeout.Infinite, t),
+            sessionToken: session.Token);
+
+        // Left undisposed, the source of every attempt stays registered on the session's token.
+        var token = await firstToken.Task.WaitAsync(Bound);
+        await WaitUntil(() => SourceDisposed(token));
+    }
+
+    private static bool SourceDisposed(CancellationToken token)
+    {
+        try
+        {
+            _ = token.WaitHandle;
+            return false;
+        }
+        catch (ObjectDisposedException)
+        {
+            return true;
+        }
+    }
+
+    private static async Task WaitUntil(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow + Bound;
+        while (!condition())
+        {
+            if (DateTime.UtcNow > deadline) throw new TimeoutException("The condition did not become true in time.");
+            await Task.Delay(10);
+        }
+    }
+
     // ========== STUBS ==========
 
     private class CapturingHandler : HttpMessageHandler
