@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Microsoft.Extensions.Options;
+using TransportR.Hub.Access;
 
 namespace TransportR.Hub;
 
@@ -33,20 +34,37 @@ public sealed class InMemoryStateStore : IStateStore
     // ========== Clients ==========
 
     /// <inheritdoc />
-    public Task SaveClientAsync(ClientRegistration client)
+    public Task<bool> SaveClientAsync(ClientRegistration client)
     {
-        // A reconnecting client comes back under a new ConnectionId. Drop the index entry pointing
-        // at the old one, or it accumulates for the lifetime of the process and keeps resolving to
-        // a connection that is gone.
-        if (_clients.TryGetValue(client.ClientId, out var previous) &&
-            previous.ConnectionId != client.ConnectionId)
+        while (true)
         {
-            _connectionIndex.TryRemove(previous.ConnectionId, out _);
-        }
+            if (!_clients.TryGetValue(client.ClientId, out var previous))
+            {
+                if (!_clients.TryAdd(client.ClientId, client)) continue;
+            }
+            else
+            {
+                // Not IsExpired, which removes by key and would take with it a registration written
+                // since the read: the swap below replaces the expired one on condition instead.
+                if (!GraceElapsed(previous) && AccessPolicy.SameIdentity(previous.Subject, client.Subject) != AccessVerdict.Allowed)
+                {
+                    return Task.FromResult(false);
+                }
 
-        _clients[client.ClientId] = client;
-        _connectionIndex[client.ConnectionId] = client.ClientId;
-        return Task.CompletedTask;
+                if (!_clients.TryUpdate(client.ClientId, client, previous)) continue;
+
+                // A reconnecting client comes back under a new ConnectionId. Drop the index entry
+                // pointing at the old one, or it accumulates for the lifetime of the process and keeps
+                // resolving to a connection that is gone.
+                if (previous.ConnectionId != client.ConnectionId)
+                {
+                    _connectionIndex.TryRemove(previous.ConnectionId, out _);
+                }
+            }
+
+            _connectionIndex[client.ConnectionId] = client.ClientId;
+            return Task.FromResult(true);
+        }
     }
 
     /// <inheritdoc />
@@ -69,10 +87,12 @@ public sealed class InMemoryStateStore : IStateStore
     /// sessions are expired lazily below. Without this a registration lives for the lifetime of
     /// the process: nothing calls <see cref="DeleteClientAsync"/> on a disconnect, by design.
     /// </summary>
+    private bool GraceElapsed(ClientRegistration client) =>
+        client.DisconnectedAtUtc is { } disconnectedAt && Now - disconnectedAt > _disconnectedGrace;
+
     private bool IsExpired(ClientRegistration client)
     {
-        if (client.DisconnectedAtUtc is not { } disconnectedAt) return false;
-        if (Now - disconnectedAt <= _disconnectedGrace) return false;
+        if (!GraceElapsed(client)) return false;
 
         _clients.TryRemove(client.ClientId, out _);
         _connectionIndex.TryRemove(client.ConnectionId, out _);
@@ -123,7 +143,7 @@ public sealed class InMemoryStateStore : IStateStore
     public Task<ClientRegistration?> RenewClientAsync(
         Guid clientId, string? expectedSubject, IReadOnlySet<string> groups, DateTime? tokenExpiry) =>
         Task.FromResult(UpdateClient(clientId, current =>
-            IsExpired(current) || !string.Equals(current.Subject, expectedSubject, StringComparison.Ordinal)
+            IsExpired(current) || AccessPolicy.SameIdentity(current.Subject, expectedSubject) != AccessVerdict.Allowed
                 ? null
                 : current with { Groups = groups.ToHashSet(), TokenExpiry = tokenExpiry }));
 

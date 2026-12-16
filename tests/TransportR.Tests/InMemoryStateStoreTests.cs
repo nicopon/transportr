@@ -109,6 +109,62 @@ public class InMemoryStateStoreTests
     }
 
     [Fact]
+    public async Task SaveClient_UnderAnotherSubject_IsRefused_AndChangesNothing()
+    {
+        var clientId = Guid.NewGuid();
+        var registered = CreateClient(clientId, "conn-owner") with { Subject = "owner" };
+        Assert.True(await _store.SaveClientAsync(registered));
+
+        Assert.False(await _store.SaveClientAsync(CreateClient(clientId, "conn-intruder") with { Subject = "intruder" }));
+        Assert.False(await _store.SaveClientAsync(CreateClient(clientId, "conn-dev")));
+
+        Assert.Equal(registered, await _store.GetClientAsync(clientId));
+        Assert.Null(await _store.GetClientByConnectionIdAsync("conn-intruder"));
+        Assert.True(await _store.SaveClientAsync(CreateClient(clientId, "conn-again") with { Subject = "owner" }));
+    }
+
+    [Fact]
+    public async Task SaveClient_OverARegistrationPastItsGrace_UnderAnotherSubject_IsWritten()
+    {
+        var clientId = Guid.NewGuid();
+        await _store.SaveClientAsync(Registration(clientId, "conn-gone", DateTime.UtcNow.AddDays(-1)) with { Subject = "gone" });
+
+        Assert.True(await _store.SaveClientAsync(CreateClient(clientId, "conn-new") with { Subject = "newcomer" }));
+        Assert.Equal("newcomer", (await _store.GetClientAsync(clientId))?.Subject);
+        Assert.Null(await _store.GetClientByConnectionIdAsync("conn-gone"));
+    }
+
+    [Fact]
+    public async Task SaveClient_TakesTwoAbsentSubjectsForTheSame()
+    {
+        var clientId = Guid.NewGuid();
+        Assert.True(await _store.SaveClientAsync(CreateClient(clientId, "conn-dev-1")));
+        Assert.True(await _store.SaveClientAsync(CreateClient(clientId, "conn-dev-2")));
+    }
+
+    [Fact]
+    public async Task SaveClient_UnderTwoSubjectsAtOnce_LetsOneWin()
+    {
+        for (var round = 0; round < 200; round++)
+        {
+            // Half the rounds race over a registration whose grace has elapsed, which none of them may take with it.
+            var clientId = Guid.NewGuid();
+            if (round % 2 == 1)
+            {
+                await _store.SaveClientAsync(Registration(clientId, $"conn-expired-{round}", DateTime.UtcNow.AddDays(-1)) with { Subject = "gone" });
+            }
+
+            var saves = Enumerable.Range(0, 4)
+                .Select(i => Task.Run(() => _store.SaveClientAsync(CreateClient(clientId, $"conn-{i}") with { Subject = $"subject-{i}" })))
+                .ToArray();
+            var results = await Task.WhenAll(saves);
+
+            var winner = Assert.Single(Enumerable.Range(0, 4), i => results[i]);
+            Assert.Equal($"subject-{winner}", (await _store.GetClientAsync(clientId))?.Subject);
+        }
+    }
+
+    [Fact]
     public async Task RenewClient_UnderAnotherSubject_ChangesNothing()
     {
         var clientId = Guid.NewGuid();

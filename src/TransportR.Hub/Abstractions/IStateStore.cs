@@ -9,9 +9,20 @@ public interface IStateStore
     // ========== Clients ==========
 
     /// <summary>
-    /// Registers a client in the shared store.
+    /// Registers a client in the shared store, unless the id is held by another subject.
     /// </summary>
-    Task SaveClientAsync(ClientRegistration client);
+    /// <returns>
+    /// <c>true</c> when written; <c>false</c>, with nothing written, when a registration of the same
+    /// <see cref="ClientRegistration.ClientId"/> belongs to a subject other than
+    /// <see cref="ClientRegistration.Subject"/>. A registration within its disconnection grace still
+    /// holds the id, since its owner is expected to reclaim it. Two absent subjects are the same subject.
+    /// </returns>
+    /// <remarks>
+    /// The check and the write must be one step, and compare subjects ordinally: two hubs that each
+    /// read no registration, then each write one under its own subject, would otherwise both succeed,
+    /// and the last write would take over the first client's id.
+    /// </remarks>
+    Task<bool> SaveClientAsync(ClientRegistration client);
 
     /// <summary>
     /// Gets a client by ID.

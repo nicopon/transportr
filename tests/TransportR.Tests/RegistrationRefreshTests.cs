@@ -499,11 +499,11 @@ public class RegistrationRefreshTests
         /// <summary>Holds every registration of a stream until it completes: a hub that does not answer.</summary>
         public Task? HoldConnects { get; set; }
 
-        public async Task SaveClientAsync(ClientRegistration client)
+        public async Task<bool> SaveClientAsync(ClientRegistration client)
         {
             if (HoldConnects is { } held) await held;
             Writes.Enqueue(new Write("Connect", client.TokenExpiry));
-            await _inner.SaveClientAsync(client);
+            return await _inner.SaveClientAsync(client);
         }
 
         public async Task<ClientRegistration?> RenewClientAsync(Guid clientId, string? expectedSubject, IReadOnlySet<string> groups, DateTime? tokenExpiry)

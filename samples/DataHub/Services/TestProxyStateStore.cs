@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Json;
 using TransportR.Hub;
 
@@ -16,10 +17,12 @@ public class TestProxyStateStore : IStateStore
         _httpClient = new HttpClient { BaseAddress = new Uri(proxyUrl) };
     }
 
-    public async Task SaveClientAsync(ClientRegistration client)
+    public async Task<bool> SaveClientAsync(ClientRegistration client)
     {
         var response = await _httpClient.PostAsJsonAsync("/api/state/clients", client);
+        if (response.StatusCode == HttpStatusCode.Conflict) return false;
         response.EnsureSuccessStatusCode();
+        return true;
     }
 
     public async Task<ClientRegistration?> GetClientAsync(Guid clientId)

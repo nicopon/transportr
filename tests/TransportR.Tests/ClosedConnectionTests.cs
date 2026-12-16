@@ -28,11 +28,12 @@ public class ClosedConnectionTests
 
         public void CloseNext(int registrations) => Volatile.Write(ref _closeNext, registrations);
 
-        public async Task SaveClientAsync(ClientRegistration client)
+        public async Task<bool> SaveClientAsync(ClientRegistration client)
         {
-            await _inner.SaveClientAsync(client);
+            var saved = await _inner.SaveClientAsync(client);
             Interlocked.Increment(ref _count);
             if (Interlocked.Decrement(ref _closeNext) >= 0) Streams!.TryClose(client.ConnectionId);
+            return saved;
         }
 
         public Task<ClientRegistration?> GetClientAsync(Guid clientId) => _inner.GetClientAsync(clientId);
