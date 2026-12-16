@@ -139,7 +139,7 @@ public sealed class InMemoryStateStore : IStateStore
     public Task<ClientRegistration?> RenewClientAsync(
         Guid clientId, string? expectedSubject, IReadOnlySet<string> groups, DateTime? tokenExpiry) =>
         Task.FromResult(UpdateClient(clientId, current =>
-            IsExpired(current) || !string.Equals(current.Subject, expectedSubject, StringComparison.Ordinal)
+            IsExpired(current) || AccessPolicy.SameIdentity(current.Subject, expectedSubject) != AccessVerdict.Allowed
                 ? null
                 : current with { Groups = groups.ToHashSet(), TokenExpiry = tokenExpiry }));
 

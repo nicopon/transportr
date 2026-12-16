@@ -459,7 +459,7 @@ public sealed class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
         // since renewing says nothing of whether the connection is up.
         UpdateClientAsync(
             clientId,
-            client => string.Equals(client.Subject, expectedSubject, StringComparison.Ordinal)
+            client => AccessPolicy.SameIdentity(client.Subject, expectedSubject) == AccessVerdict.Allowed
                 ? client with { Groups = groups.ToHashSet(), TokenExpiry = tokenExpiry }
                 : null,
             keepTtl: true,

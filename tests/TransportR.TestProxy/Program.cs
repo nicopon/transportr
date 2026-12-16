@@ -339,7 +339,7 @@ public class ProxyStateStore : IStateStore
     {
         while (_clients.TryGetValue(clientId, out var current))
         {
-            if (!string.Equals(current.Subject, expectedSubject, StringComparison.Ordinal))
+            if (AccessPolicy.SameIdentity(current.Subject, expectedSubject) != AccessVerdict.Allowed)
             {
                 return Task.FromResult<ClientRegistration?>(null);
             }
