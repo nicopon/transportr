@@ -389,7 +389,7 @@ public class HubHealthAndDrainTests
 
     private sealed class HangingStore(Task<ClientRegistration?> result) : IStateStore
     {
-        public Task SaveClientAsync(ClientRegistration client) => Task.CompletedTask;
+        public Task<bool> SaveClientAsync(ClientRegistration client) => Task.FromResult(true);
         public Task<ClientRegistration?> GetClientAsync(Guid clientId) => result;
         public Task MarkDisconnectedAsync(string connectionId, DateTime whenUtc) => Task.CompletedTask;
         public Task<ClientRegistration?> GetClientByConnectionIdAsync(string connectionId) => Task.FromResult<ClientRegistration?>(null);
@@ -407,7 +407,7 @@ public class HubHealthAndDrainTests
     {
         public bool Fail { get; set; }
 
-        public Task SaveClientAsync(ClientRegistration client) => Task.CompletedTask;
+        public Task<bool> SaveClientAsync(ClientRegistration client) => Task.FromResult(true);
         public Task<ClientRegistration?> GetClientAsync(Guid clientId) =>
             Fail ? Task.FromException<ClientRegistration?>(new InvalidOperationException("store down"))
                  : Task.FromResult<ClientRegistration?>(null);

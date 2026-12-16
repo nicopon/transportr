@@ -109,6 +109,45 @@ public class InMemoryStateStoreTests
     }
 
     [Fact]
+    public async Task SaveClient_UnderAnotherSubject_IsRefused_AndChangesNothing()
+    {
+        var clientId = Guid.NewGuid();
+        var registered = CreateClient(clientId, "conn-owner") with { Subject = "owner" };
+        Assert.True(await _store.SaveClientAsync(registered));
+
+        Assert.False(await _store.SaveClientAsync(CreateClient(clientId, "conn-intruder") with { Subject = "intruder" }));
+        Assert.False(await _store.SaveClientAsync(CreateClient(clientId, "conn-dev")));
+
+        Assert.Equal(registered, await _store.GetClientAsync(clientId));
+        Assert.Null(await _store.GetClientByConnectionIdAsync("conn-intruder"));
+        Assert.True(await _store.SaveClientAsync(CreateClient(clientId, "conn-again") with { Subject = "owner" }));
+    }
+
+    [Fact]
+    public async Task SaveClient_TakesTwoAbsentSubjectsForTheSame()
+    {
+        var clientId = Guid.NewGuid();
+        Assert.True(await _store.SaveClientAsync(CreateClient(clientId, "conn-dev-1")));
+        Assert.True(await _store.SaveClientAsync(CreateClient(clientId, "conn-dev-2")));
+    }
+
+    [Fact]
+    public async Task SaveClient_UnderTwoSubjectsAtOnce_LetsOneWin()
+    {
+        for (var round = 0; round < 200; round++)
+        {
+            var clientId = Guid.NewGuid();
+            var saves = Enumerable.Range(0, 4)
+                .Select(i => Task.Run(() => _store.SaveClientAsync(CreateClient(clientId, $"conn-{i}") with { Subject = $"subject-{i}" })))
+                .ToArray();
+            var results = await Task.WhenAll(saves);
+
+            var winner = Assert.Single(Enumerable.Range(0, 4), i => results[i]);
+            Assert.Equal($"subject-{winner}", (await _store.GetClientAsync(clientId))?.Subject);
+        }
+    }
+
+    [Fact]
     public async Task RenewClient_UnderAnotherSubject_ChangesNothing()
     {
         var clientId = Guid.NewGuid();

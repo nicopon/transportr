@@ -167,6 +167,38 @@ public class RedisStateStoreTests : IClassFixture<RedisFixture>
     }
 
     [RedisAvailableFact]
+    public async Task SaveClient_UnderAnotherSubject_IsRefused_AndChangesNothing()
+    {
+        var clientId = Guid.NewGuid();
+        var ownerConnection = $"conn-owner-{Guid.NewGuid()}";
+        var intruderConnection = $"conn-intruder-{Guid.NewGuid()}";
+        Assert.True(await _store.SaveClientAsync(CreateClient(clientId, ownerConnection) with { Subject = "owner" }));
+
+        Assert.False(await _store.SaveClientAsync(CreateClient(clientId, intruderConnection) with { Subject = "intruder" }));
+        Assert.False(await _store.SaveClientAsync(CreateClient(clientId, intruderConnection)));
+
+        Assert.Equal("owner", (await _store.GetClientAsync(clientId))?.Subject);
+        Assert.Equal(clientId, (await _store.GetClientByConnectionIdAsync(ownerConnection))?.ClientId);
+        Assert.Null(await _store.GetClientByConnectionIdAsync(intruderConnection));
+    }
+
+    [RedisAvailableFact]
+    public async Task SaveClient_UnderTwoSubjectsAtOnce_LetsOneWin()
+    {
+        for (var round = 0; round < 50; round++)
+        {
+            var clientId = Guid.NewGuid();
+            var saves = Enumerable.Range(0, 4)
+                .Select(i => _store.SaveClientAsync(CreateClient(clientId, $"conn-{i}-{Guid.NewGuid()}") with { Subject = $"subject-{i}" }))
+                .ToArray();
+            var results = await Task.WhenAll(saves);
+
+            var winner = Assert.Single(Enumerable.Range(0, 4), i => results[i]);
+            Assert.Equal($"subject-{winner}", (await _store.GetClientAsync(clientId))?.Subject);
+        }
+    }
+
+    [RedisAvailableFact]
     public async Task RenewClient_UnderAnotherSubject_ChangesNothing()
     {
         var clientId = Guid.NewGuid();

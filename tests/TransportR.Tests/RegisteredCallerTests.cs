@@ -50,7 +50,7 @@ public class RegisteredCallerTests
         private readonly InMemoryStateStore _inner = new();
         private readonly Dictionary<string, Guid> _everyConnection = [];
 
-        public Task SaveClientAsync(ClientRegistration client)
+        public Task<bool> SaveClientAsync(ClientRegistration client)
         {
             _everyConnection[client.ConnectionId] = client.ClientId;
             return _inner.SaveClientAsync(client);

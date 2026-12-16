@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Options;
 using StackExchange.Redis;
 using TransportR.Hub;
+using TransportR.Hub.Access;
 
 namespace TransportR.Storage.Redis;
 
@@ -29,13 +30,6 @@ public sealed class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
         """
         redis.call('ZREMRANGEBYSCORE', @key, '-inf', @nowMs)
         return redis.call('ZRANGE', @key, 0, -1)
-        """);
-
-    private static readonly LuaScript SetAndGetScript = LuaScript.Prepare(
-        """
-        local prev = redis.call('GET', @key)
-        redis.call('SET', @key, @json, 'PX', @ttlMs)
-        return prev
         """);
 
     private readonly IConnectionMultiplexer _redis;
@@ -287,21 +281,35 @@ public sealed class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
     // --- Clients ---
 
     /// <inheritdoc />
-    public async Task SaveClientAsync(ClientRegistration client)
+    public async Task<bool> SaveClientAsync(ClientRegistration client)
     {
         var key = ClientKey(client.ClientId);
         var connKey = ConnKey(client.ConnectionId);
         var json = JsonSerializer.Serialize(client);
         var ttl = TtlFor(client);
-        var ttlMs = Math.Max(1L, (long)Math.Ceiling(ttl.TotalMilliseconds));
 
-        // RTT 1: swap registration atomically and retrieve the previous ConnectionId if any.
-        var previousRaw = await _db.ScriptEvaluateAsync(SetAndGetScript, new { key = (RedisKey)key, json, ttlMs });
-        var previous = !previousRaw.IsNull
-            ? JsonSerializer.Deserialize<ClientRegistration>(((RedisValue)previousRaw).ToString()!)
-            : null;
+        // The subject is judged here rather than in a script, so that AccessPolicy stays the one judge;
+        // the write is conditioned on the payload judged, on this one key, and a change in between reads again.
+        ClientRegistration? previous = null;
+        var written = false;
+        for (var attempt = 0; attempt < MaxWriteAttempts && !written; attempt++)
+        {
+            var previousRaw = await _db.StringGetAsync(key);
+            previous = previousRaw.IsNullOrEmpty ? null : JsonSerializer.Deserialize<ClientRegistration>(previousRaw.ToString()!);
+            if (previous != null && AccessPolicy.SameIdentity(previous.Subject, client.Subject) != AccessVerdict.Allowed)
+            {
+                return false;
+            }
 
-        // RTT 2: pipeline secondary index, client_ids ZSET update, and stale connection eviction.
+            var tx = _db.CreateTransaction();
+            tx.AddCondition(previousRaw.IsNullOrEmpty ? Condition.KeyNotExists(key) : Condition.StringEqual(key, previousRaw));
+            _ = tx.StringSetAsync(key, json, ttl);
+            written = await tx.ExecuteAsync();
+        }
+
+        if (!written) throw new InvalidOperationException($"Registration {client.ClientId} kept changing while it was saved.");
+
+        // Secondary index, client_ids ZSET update, and stale connection eviction, pipelined.
         var writes = new List<Task>(3)
         {
             _db.StringSetAsync(connKey, client.ClientId.ToString(), ttl),
@@ -312,6 +320,7 @@ public sealed class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
             writes.Add(_db.KeyDeleteAsync(ConnKey(previous.ConnectionId)));
         }
         await Task.WhenAll(writes);
+        return true;
     }
 
     /// <inheritdoc />

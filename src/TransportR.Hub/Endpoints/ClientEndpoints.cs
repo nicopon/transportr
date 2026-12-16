@@ -114,20 +114,6 @@ internal sealed class ClientEndpoints
             return;
         }
 
-        // The store overwrites on save, so without this a caller who learned another client's id
-        // from discovery takes over its registration: transfers aimed at it land here, and the data
-        // plane checks streams against the subject just written. A registration still within its
-        // disconnection grace is protected too, since its owner is expected to reclaim it. Dev mode
-        // attests no subject, so both sides are null and nothing is refused there.
-        var existing = await _stateStore.GetClientAsync(clientId);
-        if (existing != null && AccessPolicy.SameIdentity(existing.Subject, identity.Subject) != AccessVerdict.Allowed)
-        {
-            _logger.LogWarning("Registration refused: ClientId {ClientId} is registered under subject {ExistingSubject}, caller attests {Subject}",
-                clientId, existing.Subject, identity.Subject);
-            Refusal.Write(context.Response);
-            return;
-        }
-
         // Held before the registration is written, and for as long as the stream is: this is what lets
         // a token that is not renewed close it.
         var stream = _streams.Open(clientId, presenceInterval);
@@ -141,10 +127,14 @@ internal sealed class ClientEndpoints
             return;
         }
 
+        var refused = false;
         try
         {
+            // The store refuses an id held by another subject, in one step with the write: a caller who
+            // learned another client's id from discovery would otherwise take over its registration, and
+            // with it the transfers aimed at it. Dev mode attests no subject, so nothing is refused there.
             var affinity = _affinityOptions.Enabled ? AffinityCookie(context.Request) : null;
-            await _stateStore.SaveClientAsync(new ClientRegistration(
+            var saved = await _stateStore.SaveClientAsync(new ClientRegistration(
                 clientId,
                 stream.ConnectionId,
                 identity.Groups.ToHashSet(),
@@ -155,6 +145,14 @@ internal sealed class ClientEndpoints
             {
                 AffinityCookieName = affinity?.Name
             });
+            if (!saved)
+            {
+                refused = true;
+                _logger.LogWarning("Registration refused: ClientId {ClientId} is registered under another subject, caller attests {Subject}",
+                    clientId, identity.Subject);
+                Refusal.Write(context.Response);
+                return;
+            }
 
             _logger.LogInformation("Client {ClientId} connected with groups [{Groups}] (expires: {Expiry})",
                 clientId, string.Join(", ", identity.Groups), identity.TokenExpiry?.ToString("u") ?? "N/A");
@@ -179,14 +177,16 @@ internal sealed class ClientEndpoints
         {
             var reason = stream.EndReason ?? "the client left";
             _streams.Remove(stream);
-
-            // Not deleted: the client usually comes back within seconds under the same id, and
-            // deleting the registration would break a transfer about to resume. Marked, so that
-            // discovery can say so; a new registration carries no mark, which clears it. The store
-            // decides whether the mark still applies, since a newer stream may already have replaced
-            // this one.
-            await _stateStore.MarkDisconnectedAsync(stream.ConnectionId, _time.GetUtcNow().UtcDateTime);
-            _logger.LogInformation("Client {ClientId} disconnected ({Reason}): stream {ConnectionId}", clientId, reason, stream.ConnectionId);
+            if (!refused)
+            {
+                // Not deleted: the client usually comes back within seconds under the same id, and
+                // deleting the registration would break a transfer about to resume. Marked, so that
+                // discovery can say so; a new registration carries no mark, which clears it. The store
+                // decides whether the mark still applies, since a newer stream may already have replaced
+                // this one.
+                await _stateStore.MarkDisconnectedAsync(stream.ConnectionId, _time.GetUtcNow().UtcDateTime);
+                _logger.LogInformation("Client {ClientId} disconnected ({Reason}): stream {ConnectionId}", clientId, reason, stream.ConnectionId);
+            }
         }
     }
 

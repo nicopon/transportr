@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Microsoft.Extensions.Options;
+using TransportR.Hub.Access;
 
 namespace TransportR.Hub;
 
@@ -33,20 +34,35 @@ public sealed class InMemoryStateStore : IStateStore
     // ========== Clients ==========
 
     /// <inheritdoc />
-    public Task SaveClientAsync(ClientRegistration client)
+    public Task<bool> SaveClientAsync(ClientRegistration client)
     {
-        // A reconnecting client comes back under a new ConnectionId. Drop the index entry pointing
-        // at the old one, or it accumulates for the lifetime of the process and keeps resolving to
-        // a connection that is gone.
-        if (_clients.TryGetValue(client.ClientId, out var previous) &&
-            previous.ConnectionId != client.ConnectionId)
+        while (true)
         {
-            _connectionIndex.TryRemove(previous.ConnectionId, out _);
-        }
+            if (!_clients.TryGetValue(client.ClientId, out var previous) || IsExpired(previous))
+            {
+                if (!_clients.TryAdd(client.ClientId, client)) continue;
+            }
+            else
+            {
+                if (AccessPolicy.SameIdentity(previous.Subject, client.Subject) != AccessVerdict.Allowed)
+                {
+                    return Task.FromResult(false);
+                }
 
-        _clients[client.ClientId] = client;
-        _connectionIndex[client.ConnectionId] = client.ClientId;
-        return Task.CompletedTask;
+                if (!_clients.TryUpdate(client.ClientId, client, previous)) continue;
+
+                // A reconnecting client comes back under a new ConnectionId. Drop the index entry
+                // pointing at the old one, or it accumulates for the lifetime of the process and keeps
+                // resolving to a connection that is gone.
+                if (previous.ConnectionId != client.ConnectionId)
+                {
+                    _connectionIndex.TryRemove(previous.ConnectionId, out _);
+                }
+            }
+
+            _connectionIndex[client.ConnectionId] = client.ClientId;
+            return Task.FromResult(true);
+        }
     }
 
     /// <inheritdoc />

@@ -176,13 +176,15 @@ public sealed class ReadmeQuickStartTests(ITestOutputHelper output)
 
         public Task TransferRetired => _transferRetired.Task;
 
-        public async Task SaveClientAsync(ClientRegistration client)
+        public async Task<bool> SaveClientAsync(ClientRegistration client)
         {
-            await _inner.SaveClientAsync(client);
+            var saved = await _inner.SaveClientAsync(client);
             if (client.Groups.Contains("receivers"))
             {
                 _receiverRegistered.TrySetResult();
             }
+
+            return saved;
         }
 
         public async Task DeleteSessionAsync(string transferId)

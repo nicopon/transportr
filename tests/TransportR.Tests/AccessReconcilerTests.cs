@@ -333,7 +333,7 @@ public class AccessReconcilerTests
 
     private sealed class NoScanStateStore(IStateStore inner) : IStateStore
     {
-        public Task SaveClientAsync(ClientRegistration client) => inner.SaveClientAsync(client);
+        public Task<bool> SaveClientAsync(ClientRegistration client) => inner.SaveClientAsync(client);
         public Task<ClientRegistration?> GetClientAsync(Guid clientId) => inner.GetClientAsync(clientId);
         public Task<ClientRegistration?> GetClientByConnectionIdAsync(string connectionId) => inner.GetClientByConnectionIdAsync(connectionId);
         public Task<IReadOnlyList<ClientRegistration>> GetAllClientsAsync() =>

@@ -20,7 +20,7 @@ public sealed class SessionCountingStore : IStateStore
     public Task<int> CountTransfersOpenedByAsync(Guid senderId) => _inner.CountTransfersOpenedByAsync(senderId);
     public Task ExtendSessionExpiryAsync(string transferId, DateTime newExpiry) => _inner.ExtendSessionExpiryAsync(transferId, newExpiry);
     public Task DeleteSessionAsync(string transferId) => _inner.DeleteSessionAsync(transferId);
-    public Task SaveClientAsync(ClientRegistration client) => _inner.SaveClientAsync(client);
+    public Task<bool> SaveClientAsync(ClientRegistration client) => _inner.SaveClientAsync(client);
     public Task<ClientRegistration?> RenewClientAsync(Guid clientId, string? expectedSubject, IReadOnlySet<string> groups, DateTime? tokenExpiry) =>
         _inner.RenewClientAsync(clientId, expectedSubject, groups, tokenExpiry);
     public Task<ClientRegistration?> GetClientAsync(Guid clientId) => _inner.GetClientAsync(clientId);

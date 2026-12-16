@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using Microsoft.AspNetCore.Mvc;
 using TransportR.Hub;
+using TransportR.Hub.Access;
 using Yarp.ReverseProxy.Configuration;
 using Yarp.ReverseProxy.Forwarder;
 
@@ -135,8 +136,9 @@ var stateApi = app.MapGroup("/api/state");
 
 stateApi.MapPost("/clients", async (ClientRegistration client, ProxyStateStore store) =>
 {
-    await store.SaveClientAsync(client);
-    return Results.Created($"/api/state/clients/{client.ClientId}", client);
+    return await store.SaveClientAsync(client)
+        ? Results.Created($"/api/state/clients/{client.ClientId}", client)
+        : Results.Conflict();
 });
 
 stateApi.MapGet("/clients", async (ProxyStateStore store) =>
@@ -263,17 +265,31 @@ public class ProxyStateStore : IStateStore
     private readonly ConcurrentDictionary<string, Guid> _connectionIndex = new();
     private readonly ConcurrentDictionary<string, TransferSession> _sessions = new();
 
-    public Task SaveClientAsync(ClientRegistration client)
+    public Task<bool> SaveClientAsync(ClientRegistration client)
     {
-        if (_clients.TryGetValue(client.ClientId, out var previous) &&
-            previous.ConnectionId != client.ConnectionId)
+        while (true)
         {
-            _connectionIndex.TryRemove(previous.ConnectionId, out _);
-        }
+            if (!_clients.TryGetValue(client.ClientId, out var previous))
+            {
+                if (!_clients.TryAdd(client.ClientId, client)) continue;
+            }
+            else
+            {
+                if (AccessPolicy.SameIdentity(previous.Subject, client.Subject) != AccessVerdict.Allowed)
+                {
+                    return Task.FromResult(false);
+                }
 
-        _clients[client.ClientId] = client;
-        _connectionIndex[client.ConnectionId] = client.ClientId;
-        return Task.CompletedTask;
+                if (!_clients.TryUpdate(client.ClientId, client, previous)) continue;
+                if (previous.ConnectionId != client.ConnectionId)
+                {
+                    _connectionIndex.TryRemove(previous.ConnectionId, out _);
+                }
+            }
+
+            _connectionIndex[client.ConnectionId] = client.ClientId;
+            return Task.FromResult(true);
+        }
     }
 
     public Task<ClientRegistration?> GetClientAsync(Guid clientId)
