@@ -38,13 +38,15 @@ public sealed class InMemoryStateStore : IStateStore
     {
         while (true)
         {
-            if (!_clients.TryGetValue(client.ClientId, out var previous) || IsExpired(previous))
+            if (!_clients.TryGetValue(client.ClientId, out var previous))
             {
                 if (!_clients.TryAdd(client.ClientId, client)) continue;
             }
             else
             {
-                if (AccessPolicy.SameIdentity(previous.Subject, client.Subject) != AccessVerdict.Allowed)
+                // Not IsExpired, which removes by key and would take with it a registration written
+                // since the read: the swap below replaces the expired one on condition instead.
+                if (!GraceElapsed(previous) && AccessPolicy.SameIdentity(previous.Subject, client.Subject) != AccessVerdict.Allowed)
                 {
                     return Task.FromResult(false);
                 }
@@ -85,10 +87,12 @@ public sealed class InMemoryStateStore : IStateStore
     /// sessions are expired lazily below. Without this a registration lives for the lifetime of
     /// the process: nothing calls <see cref="DeleteClientAsync"/> on a disconnect, by design.
     /// </summary>
+    private bool GraceElapsed(ClientRegistration client) =>
+        client.DisconnectedAtUtc is { } disconnectedAt && Now - disconnectedAt > _disconnectedGrace;
+
     private bool IsExpired(ClientRegistration client)
     {
-        if (client.DisconnectedAtUtc is not { } disconnectedAt) return false;
-        if (Now - disconnectedAt <= _disconnectedGrace) return false;
+        if (!GraceElapsed(client)) return false;
 
         _clients.TryRemove(client.ClientId, out _);
         _connectionIndex.TryRemove(client.ConnectionId, out _);
