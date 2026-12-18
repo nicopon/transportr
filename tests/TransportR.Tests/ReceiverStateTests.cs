@@ -1,6 +1,7 @@
 using System.Buffers;
 using TransportR.Client;
 using TransportR.Client.Batching;
+using TransportR.Serialization.MessagePack;
 
 namespace POC_DataProxy.Tests;
 
@@ -120,6 +121,61 @@ public class ReceiverStateTests
         // Assert: the consumer saw each item once. Anything the cut batch had already published
         // arrives a second time here, and nothing downstream can tell the copy from the original.
         Assert.Equal(new[] { 1, 2, 3, 4, 5 }, consumed);
+    }
+
+    [Fact]
+    public async Task ProcessBatchAsync_DecodeCutShortByTheToken_IsACancellation_AndTheResendIsDelivered()
+    {
+        // MessagePack reports a cancellation met mid-decode as a serialization failure. Read as a body
+        // that does not decode, it would abort a transfer that is only reconnecting.
+        var buffer = new ReceiveBuffer<Tripwire>(BufferCapacity.ItemsAndBytes(1000, 1024 * 1024));
+        var serializer = new MessagePackBatchSerializer<Tripwire>();
+        var state = new ReceiverState(new ItemChunkSink<Tripwire>(buffer, serializer));
+        using var written = new MemoryStream();
+        await serializer.SerializeBatchAsync(written, [new() { Value = 1 }, new() { Value = Tripwire.Trips }, new() { Value = 3 }]);
+        var payload = written.ToArray();
+
+        using var attempt = new CancellationTokenSource();
+        Tripwire.Armed = attempt;
+        try
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => state.ProcessBatchAsync(0, new ArrayMemoryOwner(payload), payload, attempt.Token));
+        }
+        finally
+        {
+            Tripwire.Armed = null;
+        }
+        Assert.Equal(0, state.NextExpectedBatchId);
+
+        await state.ProcessBatchAsync(0, new ArrayMemoryOwner(payload), payload);
+        buffer.Complete();
+        var values = new List<int>();
+        await foreach (var item in buffer.ReadAllAsync(CancellationToken.None)) values.Add(item.Value);
+        Assert.Equal(new[] { 1, Tripwire.Trips, 3 }, values);
+    }
+
+    /// <summary>
+    /// Cancels <see cref="Armed"/> when MessagePack sets <see cref="Trips"/> on it, which is in the
+    /// middle of decoding the batch that carries it.
+    /// </summary>
+    public class Tripwire
+    {
+        public const int Trips = 2;
+
+        public static CancellationTokenSource? Armed;
+
+        private int _value;
+
+        public int Value
+        {
+            get => _value;
+            set
+            {
+                _value = value;
+                if (value == Trips) Armed?.Cancel();
+            }
+        }
     }
 
     private static byte[] CreateMockPayload(int[] items)

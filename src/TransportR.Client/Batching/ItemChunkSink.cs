@@ -71,12 +71,19 @@ internal sealed class ItemChunkSink<T>(ReceiveBuffer<T> buffer, IBatchSerializer
             {
                 return await serializer.DeserializeBatchAsync(source, ct);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 // The body arrived whole, framed by its header, so a resend after a reconnection
                 // decodes no better: left retryable, this reconnects forever on the same batch.
                 throw new UndecodableBatchException(
                     $"A batch body could not be decoded by {serializer.GetType().Name}: {ex.Message}", ex);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // A serializer may report the cancellation as a failure of its own (MessagePack does).
+                // Read as a bad body, it would abort a transfer that is only reconnecting; the batch,
+                // never acknowledged, comes again on the next attempt.
+                throw new OperationCanceledException(ex.Message, ex, ct);
             }
         }
     }
