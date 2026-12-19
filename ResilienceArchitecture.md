@@ -262,7 +262,7 @@ would raise no `NextExpectedBatchId`, be resent whole, and deliver its published
 
 ```csharp
 // Sender Logic
-await ChunkIO.WriteChunkAsync(stream, pingChunk);
+await ChunkIO.WriteControlAsync(stream, transferGuid, 0, ChunkType.Ping, pingPayload, token);
 // ... wait for Pong ...
 if (pong.NextExpectedBatchId > currentBatch.Id) {
     Skip(currentBatch); // Already received
@@ -458,8 +458,8 @@ cleanly (step 5). Over segments, that is the segment marked `final`; over a WebS
 the hub reads as the end of the stream.
 
 ```csharp
-var endReason = await CopyAndFlushAsync(inputStream, receiverOutput, bufferSize, token);
-if (endReason == StreamEndReason.CleanEOF && bridge.Complete()) // Step 5
+var endReason = await CopyAndFlushAsync(input, receiverOutput, bufferSize, onBytesRead, token);
+if (endReason == StreamEndReason.CleanEOF && type == ConnectionType.Data && bridge.Complete()) // Step 5
 {
     await retirer.RetireAsync(transferId); // state, session and both bridges; nobody is told
 }
