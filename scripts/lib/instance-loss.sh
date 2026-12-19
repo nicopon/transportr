@@ -165,6 +165,8 @@ observe_instance_loss() {
             log_error "❌ The transfer did not complete across the loss of hub $hub: sender $sender_outcome, receiver $receiver_outcome, $lines lines"
             return 1
         fi
+        source "$SCRIPT_DIR/lib/items.sh"
+        check_item_output || return 1
         log_info "✅ The transfer completed across the loss of hub $hub"
     fi
 }
