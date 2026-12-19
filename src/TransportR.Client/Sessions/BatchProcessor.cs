@@ -41,6 +41,7 @@ internal class BatchProcessor : IAsyncDisposable
     private SemaphoreSlim? _inFlightSlots;
 
     private int _pendingBatches = 0;
+    private long _batchesAcknowledged;
 
     // Receiver State
     private ReceiverState? _receiverState;
@@ -85,6 +86,13 @@ internal class BatchProcessor : IAsyncDisposable
     public bool HasUnackedBatches => !_unackedBatches.IsEmpty;
     public int UnackedCount => _unackedBatches.Count;
     public int NextExpectedBatchId => _receiverState?.NextExpectedBatchId ?? 0;
+
+    /// <summary>
+    /// How many batches this side is done with: handed to the consumer's buffer for a receiver, acknowledged
+    /// for a sender, by an ack or by a Pong. Each counts once, which <see cref="AcksReceived"/> does not
+    /// promise: a batch resent after a cut is acknowledged again.
+    /// </summary>
+    public long BatchesAdvanced => _receiverState?.NextExpectedBatchId ?? Interlocked.Read(ref _batchesAcknowledged);
 
     /// <param name="batches">Where the batches to send come from; opened when the sender starts.</param>
     /// <param name="openSink">
@@ -433,6 +441,7 @@ internal class BatchProcessor : IAsyncDisposable
             // Release the reference held by the Dictionary
             entry.Release();
             Interlocked.Decrement(ref _pendingBatches);
+            Interlocked.Increment(ref _batchesAcknowledged);
             ReleaseInFlightSlot();
         }
         CountAck();
@@ -645,6 +654,7 @@ internal class BatchProcessor : IAsyncDisposable
                     removedEntry.Release();
                     // Implicit ACK: Update stats and pending/unacked counters
                     Interlocked.Decrement(ref _pendingBatches);
+                    Interlocked.Increment(ref _batchesAcknowledged);
                     CountAck();
                     // Same as an explicit ack: the batch is done, give the slot back. Without this
                     // the window shrinks by one on every resumed batch and never reopens.

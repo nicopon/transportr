@@ -23,6 +23,8 @@ class on the hub. *Jittered*: each delay is drawn between half and all of its va
 | client | `ClientOptions.PongTimeout` | 10 s | **fixed** | Wait for the in-stream `Pong` that carries the resume point |
 | client | `ReconnectionHandler.ProbeTimeout` | 5 s | **fixed** | One probe while `Reconnecting` (`POST /api/client/{id}/transfers/{transferId}/ping`), to the instance holding the bridge. A `2xx`, or a `404` carrying `TransportR-Refused`, means the hub answers |
 | client | `DataSession.FirstProbePause`, `DataSession.MaxProbePause` | 2 s → 15 s | **fixed** | Pause after an unanswered probe: doubles with each miss, jittered, back to 2 s on each new loss |
+| client | `ReopenPace.FirstPause`, `ReopenPace.MaxPause` | none, then 500 ms → 8 s | **fixed** | Pause before the streams reopen (§2): none after a first loss, then doubling, jittered. Stays below `PongTimeout`, past which a sender stops waiting for a paused receiver's `Pong` |
+| client | `ReopenPace.ProvenAfter` | 30 s | **fixed** | How long streams have to hold for the next loss to count as a first one |
 | client | `DataSession.CompletingPhaseRetryMs` | 500 ms | **fixed** | Receiver: pause between two attempts to reopen a stream once it has received `Complete` |
 | client | `DataSession.LoopErrorPause` | 0.5 to 1 s | **fixed** | Pause after an unexpected error in the session loop, jittered |
 | client | `DataSession.CompleteRetryMs` | 5 s | **fixed** | Interval between two `Complete` signals while nothing acknowledges |
@@ -44,7 +46,7 @@ class on the hub. *Jittered*: each delay is drawn between half and all of its va
 | client | `TokenRenewer.RequestTimeout` | 10 s | **fixed** | One `PUT /api/client/{id}/token` |
 | client | `TokenRenewer.FirstRetry`, `TokenRenewer.MaxRetry` | 1 s → 30 s | **fixed** | Delay after a failed renewal: doubling, jittered, until the expiry |
 | client | `ControlChannel.StreamSilenceLimit` | 30 s | **fixed** | A stream that carried nothing, keepalives included, for this long is abandoned and opened again. An opening the hub has not answered with the registration by then fails |
-| client | `ControlChannel.FirstOpenAttempts`, `ControlChannel.FirstOpenDelay`, `ControlChannel.MaxOpenDelay` | 5 attempts, 500 ms → 5 s | **fixed** | Attempts to open the first stream, the delay doubling; a refusal is raised at once. Restarting a data stream is not backed off |
+| client | `ControlChannel.FirstOpenAttempts`, `ControlChannel.FirstOpenDelay`, `ControlChannel.MaxOpenDelay` | 5 attempts, 500 ms → 5 s | **fixed** | Attempts to open the first stream, the delay doubling; a refusal is raised at once |
 | client | `ControlChannel.FirstReopenDelay`, `ControlChannel.MaxReopenDelay` | 1 s → 30 s | **fixed** | After a stream was lost: doubling, jittered, no limit |
 | hub | `ClientStream.KeepAliveInterval` | 15 s | **fixed** | Quiet on an events stream before the hub writes a `keepalive` event: half the client's silence limit |
 | hub | Client silence | twice the announced presence interval (30 s) | **fixed**, announced by the client | An events stream the hub has heard nothing from is closed; any request the hub admits from that client counts as hearing from it |
@@ -251,6 +253,19 @@ data stream**:
 1.  **Sender** sends `ChunkType.Ping` immediately upon connecting the stream.
 2.  **Receiver** responds with `ChunkType.Pong`, carrying the `NextExpectedBatchId`.
 3.  **Sender** uses this ID to prune its retry buffer.
+
+**Reopenings that keep failing are spaced**, since a path can carry the probe and refuse the streams. The first is
+immediate; the next ones wait (`ReopenPace` in *Key Timings*) until something proves the path good:
+
+- a batch advanced: one more in the receiver's buffer, or one more acknowledged to the sender;
+- the streams held for 30 s, which is what a parked receiver's do, though no batch advances on them.
+
+A chunk read proves nothing: a path that refuses large bodies carries every `Ping` and `Pong`. The client sets no limit
+to the attempts, which end with the transfer:
+
+- on a sender, a call that waits for an acknowledgement fails after `CompleteStallTimeout`;
+- on the hub, a bridge that has waited `BridgeTimeoutSeconds` for a peer is reaped (§3). Streams that reach the hub
+  before they fail start that wait again, and only `StalledProgressTimeoutSeconds`, if set, is then sure to end it.
 
 In encrypted mode, `Ping` and `Pong` also carry the key exchange ("End-to-End Encryption" in `TransportRArchitecture.md`).
 

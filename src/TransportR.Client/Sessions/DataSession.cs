@@ -710,6 +710,7 @@ internal class DataSession : IDataSession
         _config.Logger.LogInformation("Session Loop {TransferId} Starting. IsSender={IsSender}", TransferId, IsSender);
 
         var missedProbes = 0;
+        var reopenPace = new ReopenPace();
         while (!token.IsCancellationRequested && !IsStopped)
         {
             try
@@ -723,7 +724,14 @@ internal class DataSession : IDataSession
                     case SessionState.Starting:
                     case SessionState.Streaming:
                         _fsm.TransitionTo(SessionState.Streaming);
+                        var openedAt = _time.GetTimestamp();
                         await RunStreamsUntilOneEndsAsync(token);
+                        if (_fsm.CurrentState == SessionState.Reconnecting)
+                        {
+                            // Ahead of the probe, whose answer has to be fresh when the streams reopen.
+                            var ceiling = reopenPace.CeilingAfterLoss(_batchProcessor.BatchesAdvanced, _time.GetElapsedTime(openedAt));
+                            await Task.Delay(Backoff.Jittered(ceiling), _time, token);
+                        }
                         break;
 
                     case SessionState.Reconnecting:
