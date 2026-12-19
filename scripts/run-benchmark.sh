@@ -438,31 +438,8 @@ if [ -n "$BYTE_STREAM_BATCH_BYTES" ]; then
     source "$SCRIPT_DIR/lib/byte-stream.sh"
     check_byte_stream_output || exit 1
 else
-    EXPECTED_FILES=$NUM_SENDERS
-    FOUND_FILES=$(find "$OUTPUT_DIR" -name "orders_*.csv" 2>/dev/null | wc -l | tr -d ' ')
-
-    if [ "$FOUND_FILES" -ne "$EXPECTED_FILES" ]; then
-        log_error "❌ Error: Expected $EXPECTED_FILES CSV files, found $FOUND_FILES"
-        exit 1
-    fi
-
-    TOTAL_LINES=0
-    EXPECTED_LINES=${NUM_ITEMS:-2000000}
-
-    for f in "$OUTPUT_DIR"/orders_*.csv; do
-        [ -e "$f" ] || continue
-        FILE_LINES=$(wc -l < "$f" | tr -d ' ')
-        echo "File $(basename "$f"): $FILE_LINES lines"
-
-        if [ "$FILE_LINES" -ne "$EXPECTED_LINES" ]; then
-            log_error "❌ Error: $(basename "$f") has $FILE_LINES lines (expected $EXPECTED_LINES)"
-            log_error "--- Receiver Log Tail ---"
-            tail -n 20 "$OUTPUT_DIR/receiver.log" 2>/dev/null
-            log_error "-------------------------"
-            exit 1
-        fi
-        TOTAL_LINES=$((TOTAL_LINES + FILE_LINES))
-    done
+    source "$SCRIPT_DIR/lib/items.sh"
+    check_item_output || exit 1
 fi
 
 # A single fault is only a test if it fell while the transfer was under way. Both moments are

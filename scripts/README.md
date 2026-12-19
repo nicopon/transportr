@@ -135,7 +135,7 @@ the receiver's own logs:
 - `hold-late`: answer the client's first message, then read nothing.
 
 The chaos scenarios and `nginx-default` assert no transport. A client with three connections in a row cut within
-30 seconds of opening falls back to segments by design, so the chaos scenarios check the line count.
+30 seconds of opening falls back to segments by design, so the chaos scenarios check the items received.
 
 ### Losing a hub
 
@@ -146,7 +146,7 @@ An HA run (`ENABLE_HA=true`) takes these variables, read by `run-benchmark.sh` a
 | `HUB_COUNT` | Hubs behind the TestProxy, on ports 5001 upward (default 2, at most 6) |
 | `PROXY_HEALTH_CHECK` | `none` (default): the proxy never learns a hub is gone. `active`: it polls each hub's `/health` every 2 s. `passive`: it judges each hub by the transport failures of what it forwards |
 | `HA_KILL_BRIDGE_HUB_AT_SECONDS` | That long after the sender starts, the hub whose log says it pipes the transfer's data bridge is killed with `SIGKILL`. The run then waits for the clients, up to `TRANSFER_TIMEOUT_SECONDS`, and writes what came of the transfer to `instance-loss.log` and `instance-loss.csv`: each side's outcome and delay, the lines received, where the clients registered, and the hub each request of the transfer reached after the kill. It fails only when the kill did not fall mid-transfer, unless the scenario expects an outcome |
-| `HA_INSTANCE_LOSS_EXPECT` | `completed`: the run also fails unless both clients completed and the receivers wrote every line. Unset: the outcome is recorded, not judged |
+| `HA_INSTANCE_LOSS_EXPECT` | `completed`: the run also fails unless both clients completed and the receivers wrote every item, once and in order. Unset: the outcome is recorded, not judged |
 
 ### `test-all.sh`, `verify-loop.sh`
 
@@ -225,7 +225,10 @@ A scenario that sets none of them samples nothing.
 
 ## Asserting the transfer actually succeeded
 
-The line count is not enough. A sender can deliver every row and still fail with `TransferFailedException`
+Each receiver's CSV must hold the items of the source, once each and in order: line *n* carries `OrderId` *n* − 1
+(`lib/items.sh`, which needs `perl`). A run meant to fail (`EXPECT_TRANSFER_FAILURE`) is not judged on it.
+
+The items are not enough. A sender can deliver every row and still fail with `TransferFailedException`
 (its `Complete` unacknowledged within the stall bound) while the sample exits 0. Conversely, a batch is acknowledged
 when it reaches the receive buffer, so a sender can report success while the receiver is still writing rows.
 

@@ -1733,10 +1733,6 @@ public class TransferIntegrationTests
         }
     }
 
-    /// <summary>
-    /// Holds every <c>POST …/transfers</c> without an answer until it is cancelled, and passes the rest
-    /// through.
-    /// </summary>
     /// <summary>Answers every transfer request itself, with <paramref name="status"/> and a JSON <paramref name="body"/>.</summary>
     private sealed class AnsweredTransferRequests(HttpMessageHandler inner, HttpStatusCode status, string body) : DelegatingHandler(inner)
     {
@@ -1755,6 +1751,10 @@ public class TransferIntegrationTests
         }
     }
 
+    /// <summary>
+    /// Holds every <c>POST …/transfers</c> without an answer until it is cancelled, and passes the rest
+    /// through.
+    /// </summary>
     private sealed class SilentTransferRequests(HttpMessageHandler inner) : DelegatingHandler(inner)
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

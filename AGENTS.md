@@ -41,7 +41,7 @@ nor a `redis-server`; `tests/TransportR.Tests/README.md` says where they look.
 
 `TransferIntegrationTests` carries one transfer in process, over `TestServer` (no test host needs its own
 `IHubProgressMonitor`: `AddDataHub()` registers a no-op one). Faults, volume, HA and auth modes run as real processes
-through the scripts, which are both benchmark and non-regression check (exact line counts in the output CSVs):
+through the scripts, which are both benchmark and non-regression check (every item, once and in order, in the CSVs):
 
 ```bash
 ./scripts/init.sh                    # one-time: downloads Toxiproxy (and Redis on linux-amd64), generates data/orders.bin (2M orders)

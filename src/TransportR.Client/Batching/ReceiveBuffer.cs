@@ -276,15 +276,6 @@ internal sealed class ReceiveBuffer<T>
         => (_maxItems is not { } maxItems || _bufferedItems + items <= maxItems)
         && (_maxBytes is not { } maxBytes || _bufferedBytes + bytes <= maxBytes);
 
-    /// <remarks>
-    /// <b>The lock is taken on every item the consumer takes, and that is deliberate.</b> An
-    /// attempt to skip it — decrement interlocked, enter the lock only when a flag says a writer
-    /// is parked — deadlocks: the consumer can decrement and read the flag inside the window
-    /// where the writer has decided to park but not yet raised it, and if that was the last item
-    /// the wake never comes. Making it sound needs a Dekker pair with an explicit memory
-    /// barrier, which is not worth an unattributed few percent on a path where the bound
-    /// usually never binds at all.
-    /// </remarks>
     private static void DiscardRange(List<T> items, int startIndex, Action<T>? discard)
     {
         if (discard is null) return;
@@ -295,6 +286,15 @@ internal sealed class ReceiveBuffer<T>
         }
     }
 
+    /// <remarks>
+    /// <b>The lock is taken on every item the consumer takes, and that is deliberate.</b> An
+    /// attempt to skip it — decrement interlocked, enter the lock only when a flag says a writer
+    /// is parked — deadlocks: the consumer can decrement and read the flag inside the window
+    /// where the writer has decided to park but not yet raised it, and if that was the last item
+    /// the wake never comes. Making it sound needs a Dekker pair with an explicit memory
+    /// barrier, which is not worth an unattributed few percent on a path where the bound
+    /// usually never binds at all.
+    /// </remarks>
     private void Release(int items, long bytes)
     {
         if (_maxItems is null && _maxBytes is null) return;
