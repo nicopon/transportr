@@ -16,6 +16,8 @@
 #      segments-chaos-cut-sender, ws-upgrade-refused, ws-required-refused, ws-held, ws-held-late, ws-cut,
 #      parked-receiver-segments, parked-receiver (the last two take about eight minutes each)
 #
+# A scenario that fails leaves its console and its output directory under artifacts/test-all/<start time>/.
+#
 
 set -e
 
@@ -39,6 +41,7 @@ FAILED=0
 PASSED=0
 RESULTS=""
 START_TIME=$(date +%s)
+FAILURES_DIR="artifacts/test-all/$(date +%Y%m%d-%H%M%S)"
 
 # Banner
 echo -e "${BLUE}══════════════════════════════════════════════════════════════${NC}"
@@ -82,10 +85,14 @@ for scenario in $SCENARIOS; do
     echo -e "${BLUE}▶ Running scenario: ${scenario}${NC}"
     
     SCENARIO_START=$(date +%s)
+    KEPT_DIR="$FAILURES_DIR/$scenario"
+    mkdir -p "$KEPT_DIR"
     
+    # Not a pipe into tee: the shell would wait for every process that still holds it, and a
+    # background injector may outlive its scenario.
     # Disable set -e temporarily to capture failure
     set +e
-    "$SCRIPT_DIR/run-benchmark.sh" --no-build "$scenario"
+    "$SCRIPT_DIR/run-benchmark.sh" --no-build "$scenario" > >(tee "$KEPT_DIR/console.log") 2>&1
     EXIT_CODE=$?
     set -e
     
@@ -95,10 +102,15 @@ for scenario in $SCENARIOS; do
     if [ $EXIT_CODE -eq 0 ]; then
         RESULTS="${RESULTS}  - ${scenario}: ✅ PASSED (${DURATION}s)\n"
         PASSED=$((PASSED + 1))
+        rm -rf "$KEPT_DIR"
         echo -e "${GREEN}✅ Scenario '${scenario}' PASSED (${DURATION}s)${NC}"
     else
-        RESULTS="${RESULTS}  - ${scenario}: ❌ FAILED (${DURATION}s)\n"
+        RESULTS="${RESULTS}  - ${scenario}: ❌ FAILED (${DURATION}s), kept in ${KEPT_DIR}\n"
         FAILED=$((FAILED + 1))
+        # The next scenario empties the output directory.
+        if [ -d "${OUTPUT_DIR:-output}" ]; then
+            mv "${OUTPUT_DIR:-output}" "$KEPT_DIR/output"
+        fi
         echo -e "${RED}❌ Scenario '${scenario}' FAILED (${DURATION}s)${NC}"
     fi
     
@@ -120,6 +132,7 @@ echo "Duration: ${TOTAL_DURATION}s"
 echo ""
 
 if [ $FAILED -eq 0 ]; then
+    rmdir "$FAILURES_DIR" 2>/dev/null || true
     echo -e "${GREEN}══════════════════════════════════════════════════════════════${NC}"
     echo -e "${GREEN}  ✅ ALL TESTS PASSED${NC}"
     echo -e "${GREEN}══════════════════════════════════════════════════════════════${NC}"

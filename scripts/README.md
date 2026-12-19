@@ -151,8 +151,10 @@ An HA run (`ENABLE_HA=true`) takes these variables, read by `run-benchmark.sh` a
 ### `test-all.sh`, `verify-loop.sh`
 
 `test-all.sh` runs `init.sh`, a Release build and every scenario of its `SCENARIOS` list in sequence, and exits 1
-if any of them failed. `verify-loop.sh` runs `test-all.sh` up to four times back to back, stopping at the first
-failed loop, for flakes and leaks.
+if any of them failed. A failed scenario leaves its console and its output directory in
+`artifacts/test-all/<start time>/<scenario>/`. The received data is in it, about 550 MB for the 2M orders, and
+nothing deletes it. `verify-loop.sh` runs `test-all.sh` up to four times back to back, stopping at the first failed
+loop, for flakes and leaks.
 
 ### `benchmark-compare.sh`
 
