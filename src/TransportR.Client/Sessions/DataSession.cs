@@ -430,7 +430,8 @@ internal class DataSession : IDataSession
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            await _batchProcessor.SendCompleteSignalAsync();
+            // The session can stop between the test above and this write, which then meets a closed channel.
+            await AwaitOrTranslateAsync(_batchProcessor.SendCompleteSignalAsync(), cancellationToken);
 
             // Wait for CompleteAck
             var ackTask = _batchProcessor.WaitForCompleteAckAsync(cancellationToken);
