@@ -98,8 +98,9 @@ internal sealed class ControlChannel : IAsyncDisposable
     public Guid ClientId { get; }
 
     /// <summary>
-    /// Called with each event the hub sends but the keepalives, on a task of its own: an event that
-    /// takes long to handle must not hold the stream up, or the stream would be taken as cut.
+    /// Called with each event the hub sends but the keepalives, in the order they came, on the loop that
+    /// reads the stream: nothing more is read until it returns its task, and a stream held up for
+    /// <see cref="StreamSilenceLimit"/> is taken as cut. A handler of the host's is not to run in it.
     /// </summary>
     public Func<string, string, Task>? EventReceived { get; set; }
 
