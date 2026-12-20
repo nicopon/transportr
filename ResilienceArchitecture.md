@@ -23,13 +23,13 @@ class on the hub. *Jittered*: each delay is drawn between half and all of its va
 | client | `ClientOptions.PongTimeout` | 10 s | **fixed** | Wait for the in-stream `Pong` that carries the resume point |
 | client | `ReconnectionHandler.ProbeTimeout` | 5 s | **fixed** | One probe while `Reconnecting` (`POST /api/client/{id}/transfers/{transferId}/ping`), to the instance holding the bridge. A `2xx`, or a `404` carrying `TransportR-Refused`, means the hub answers |
 | client | `DataSession.FirstProbePause`, `DataSession.MaxProbePause` | 2 s → 15 s | **fixed** | Pause after an unanswered probe: doubles with each miss, jittered, back to 2 s on each new loss |
-| client | `ReopenPace.FirstPause`, `ReopenPace.MaxPause` | none, then 500 ms → 8 s | **fixed** | Pause before the streams reopen (§2): none after a first loss, then doubling, jittered. Stays below `PongTimeout`, past which a sender stops waiting for a paused receiver's `Pong` |
+| client | `ReopenPace.FirstPause`, `ReopenPace.MaxPause` | none, then 500 ms → 8 s | **fixed** | Pause before the streams reopen (§2), and before a completed sender opens its data stream again to end it: none after a first loss, then doubling, jittered. Stays below `PongTimeout`, past which a sender stops waiting for a paused receiver's `Pong` |
 | client | `ReopenPace.ProvenAfter` | 30 s | **fixed** | How long streams have to hold for the next loss to count as a first one |
 | client | `DataSession.CompletingPhaseRetryMs` | 500 ms | **fixed** | Receiver: pause between two attempts to reopen a stream once it has received `Complete` |
 | client | `DataSession.LoopErrorPause` | 0.5 to 1 s | **fixed** | Pause after an unexpected error in the session loop, jittered |
 | client | `DataSession.CompleteRetryMs` | 5 s | **fixed** | Interval between two `Complete` signals while nothing acknowledges |
-| client | `ClientOptions.CompleteStallTimeout` | 60 s | `WithAcknowledgementTimeout` | Time since the last acknowledgement after which `CompleteAsync`, or a producer parked on a full send window, fails. A receiver that accepted `Complete` waits this long for the transfer to close |
-| client | `DataSession.AbortWriteTimeout` | 2 s | **fixed** | Wait for `Abort` to reach the wire when a handle is released |
+| client | `ClientOptions.CompleteStallTimeout` | 60 s | `WithAcknowledgementTimeout` | Time since the last acknowledgement after which `CompleteAsync`, or a producer parked on a full send window, fails. A receiver that accepted `Complete` waits this long for the transfer to close, and a completed sender tries this long to end its data stream |
+| client | `DataSession.AbortWriteTimeout` | 2 s | **fixed** | Wait for `Abort` to reach the wire when a handle is released, and for the end of a completed sender's data stream |
 | client | `DataSession.AbortRequestTimeout` | 2 s | **fixed** | The `POST /api/stream/{id}/abort` sent when the `Abort` could not be written |
 | client | `HttpStreamManager.ReadSideEndTimeout` | 2 s | **fixed** | Wait for the hub to end the read stream: after it refused the write stream, before the attempt ends; when a completed receiver's handle is released |
 | client | `ClientOptions.HandshakeTimeout` | 20 s | **fixed** for a client; per call for a host (`handshakeTimeout`, `ITransferInitiator`) | The receiver's answer to `InitTransfer`, and a host-opened sender's; the hub applies its caller's value. Outside 0 to 5 min (a session's lifetime): `400` to a client, `ArgumentOutOfRangeException` to a host |
@@ -493,6 +493,12 @@ and the end of the stream follows. `DisposeAsync` of a completed session therefo
 end, at most `AbortWriteTimeout` (2 s), before it cancels the streams. The answer is the final segment's response, or
 the hub's own `Close(4000)`, given once the bridge has closed the stream. A client that releases the sender sooner, or
 dies, leaves the hub a rupture, which the inactivity sweep finds ("3. Hub-Driven Timeout", above).
+
+**A completed sender whose end is refused or cut opens its data stream again, empty, to end it.** A cut of the receiver
+on step 3 makes the hub refuse step 5 (`409`, or `Close(4409)`), and the receiver, back in its closing phase, has nothing
+else to close on. The sender reopens at `ReopenPace`, for `CompleteStallTimeout` at most, which is as long as the receiver
+waits. A release cuts that short at `AbortWriteTimeout`: after a cut that outlasts it, the receiver fails with
+`AcknowledgementTimedOut` although it has everything.
 
 **A receiver in its closing phase reads its data GET to the end**, which the hub reaches after step 5. `DisposeAsync`
 of a completed receiver waits for that end (at most 2 s) before it cancels the streams. The receiver is `Completed` at
