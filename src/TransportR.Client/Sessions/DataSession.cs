@@ -430,7 +430,8 @@ internal class DataSession : IDataSession
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            await _batchProcessor.SendCompleteSignalAsync();
+            // The session can stop between the test above and this write, which then meets a closed channel.
+            await AwaitOrTranslateAsync(_batchProcessor.SendCompleteSignalAsync(), cancellationToken);
 
             // Wait for CompleteAck
             var ackTask = _batchProcessor.WaitForCompleteAckAsync(cancellationToken);
@@ -674,7 +675,7 @@ internal class DataSession : IDataSession
         {
             if (_httpStreamManager.WriteTask is { } writeTask)
             {
-                abortUnconfirmed = !AbortConfirmed(await writeTask.WaitAsync(AbortWriteTimeout, _time));
+                abortUnconfirmed = !await WriteSideEndConfirmedAsync(writeTask).WaitAsync(AbortWriteTimeout, _time);
             }
         }
         catch (Exception ex)
@@ -693,12 +694,28 @@ internal class DataSession : IDataSession
     }
 
     /// <summary>
-    /// Whether the write direction's end says the Abort is no longer this side's to deliver: the
-    /// end was answered, which means the hub relayed the stream to its end, or the hub refused
-    /// the stream for good, which means it has no such transfer to tell. A cut or a cancelled
-    /// write says neither.
+    /// The end of the write direction, and for a completed sender whose end was lost, that of the stream the
+    /// session loop opens again to end it (<see cref="ConfirmDataStreamEndAsync"/>).
     /// </summary>
-    private static bool AbortConfirmed(HttpStreamManager.StreamResult written) =>
+    private async Task<bool> WriteSideEndConfirmedAsync(Task<HttpStreamManager.StreamResult> writeTask)
+    {
+        if (EndConfirmed(await writeTask)) return true;
+
+        if (IsSender && _fsm.CurrentState == SessionState.Completed && _sessionLoop is { } sessionLoop)
+        {
+            await sessionLoop;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Whether the write direction's end leaves this side nothing more to tell the hub: the end was
+    /// answered, which means the hub relayed the stream to its end, an Abort it carried included, or the
+    /// hub refused the stream for good, which means it has no such transfer. A cut or a cancelled write
+    /// says neither.
+    /// </summary>
+    private static bool EndConfirmed(HttpStreamManager.StreamResult written) =>
         written.Outcome is StreamOutcome.Ended or StreamOutcome.Gone or StreamOutcome.Fatal;
 
     #endregion
@@ -780,7 +797,48 @@ internal class DataSession : IDataSession
             }
         }
 
+        if (IsSender && _fsm.CurrentState == SessionState.Completed)
+        {
+            await ConfirmDataStreamEndAsync(token);
+        }
+
         _config.Logger.LogInformation("Session Loop ENDED. FinalState={State}", _fsm.CurrentState);
+    }
+
+    /// <summary>
+    /// Sees the end of a completed sender's data stream through. Only that end tells the hub that the
+    /// transfer is over, and a receiver whose own streams were cut before it learned that its
+    /// acknowledgement was read has nothing else to close on. A cut that takes the end with it is therefore
+    /// answered by opening the stream again, empty, for as long as such a receiver waits.
+    /// </summary>
+    private async Task ConfirmDataStreamEndAsync(CancellationToken token)
+    {
+        if (_httpStreamManager.WriteTask is not { } writeTask) return;
+
+        try
+        {
+            using var bound = new LinkedTimeout(_config.Options.CompleteStallTimeout, _time, token);
+            var ended = await writeTask.WaitAsync(bound.Token);
+            var pace = new ReopenPace();
+            while (!EndConfirmed(ended))
+            {
+                await Task.Delay(Backoff.Jittered(pace.CeilingAfterLoss(0, TimeSpan.Zero)), _time, bound.Token);
+                _config.Logger.LogInformation("The end of the data stream was not confirmed ({Error}): opening it again to end it (Transfer={TransferId})", ended.ErrorMessage, TransferId);
+                ended = await _httpStreamManager.EndDataStreamAsync(bound.Token);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            if (!token.IsCancellationRequested)
+            {
+                _config.Logger.LogWarning("The hub never confirmed the end of the data stream: the receiver may report the transfer as unfinished (Transfer={TransferId})", TransferId);
+            }
+        }
+        catch (Exception ex)
+        {
+            // Left to rise, it would come out of the release, which awaits this loop.
+            _config.Logger.LogWarning(ex, "The data stream could not be ended (Transfer={TransferId})", TransferId);
+        }
     }
 
     /// <summary>
@@ -813,6 +871,16 @@ internal class DataSession : IDataSession
             {
                 _config.Logger.LogInformation("Control stream ended while in completing phase: the hub read the acknowledgement. Transfer confirmed Completed.");
                 _fsm.TransitionTo(SessionState.Completed);
+                return;
+            }
+
+            // A completed sender has nothing left to read. The attempt itself ends later on a refusal, once
+            // the control stream has had time to deliver what the hub had relayed, and that time would come
+            // off the release's.
+            if (senderTask != null && _httpStreamManager.WriteTask is { } dataTask
+                && await Task.WhenAny(senderTask, dataTask) == dataTask
+                && _fsm.CurrentState == SessionState.Completed)
+            {
                 return;
             }
 

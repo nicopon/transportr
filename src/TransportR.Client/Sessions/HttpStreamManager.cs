@@ -224,6 +224,13 @@ internal class HttpStreamManager : IAsyncDisposable
         attempt.Source.Dispose();
     }
 
+    /// <summary>
+    /// Opens the sender's data stream with nothing in it and ends it cleanly, outside any attempt: the
+    /// caller waits for the result before it disposes this.
+    /// </summary>
+    public Task<StreamResult> EndDataStreamAsync(CancellationToken token) =>
+        RunWriteStreamAsync(ConnectionType.Data, static (_, _) => Task.CompletedTask, token);
+
     public void CancelStreams() => _current?.Cancel();
 
     /// <summary>

@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Net;
+using Microsoft.Extensions.Logging;
 using TransportR.Client.Models;
 using TransportR.Client.Protocol;
 using TransportR.Client.Sessions;
@@ -36,6 +38,63 @@ public class CompletedSessionReleaseTests
         hub.AnswerTheLastSegment();
         await release.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.True(hub.LastSegmentSent, "the data stream was cancelled before its last segment went out");
+    }
+
+    [Fact]
+    public async Task ACompletedSender_WhoseLastSegmentIsRefused_OpensItsStreamAgainToEndIt()
+    {
+        var hub = new RefusingHub(refusals: 1);
+        await using var session = new TestSession(
+            new StubSessionContext(new HttpClient(hub)), Guid.NewGuid().ToString(), batchSize: 10, dataUrl: "http://test/data", affinity: null);
+        await session.StartSenderAsync();
+
+        await session.CompleteAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        await session.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+
+        var ends = hub.Ends;
+        Assert.Equal(2, ends.Length);
+        Assert.NotEqual(ends[0].Epoch, ends[1].Epoch);
+        Assert.Equal((0, 0), (ends[1].Offset, ends[1].Length));
+        Assert.Equal(SessionState.Completed, session.State);
+    }
+
+    [Fact]
+    public async Task DisposeAsync_OfACompletedSender_GivesUpOnAnEndTheHubNeverTakes()
+    {
+        // The receiver never comes back: the hub holds the stream opened again, and answers nothing.
+        var hub = new RefusingHub(refusals: 1, holdsTheRest: true);
+        var session = new TestSession(
+            new StubSessionContext(new HttpClient(hub)), Guid.NewGuid().ToString(), batchSize: 10, dataUrl: "http://test/data", affinity: null);
+        await session.StartSenderAsync();
+        await session.CompleteAsync().WaitAsync(TimeSpan.FromSeconds(10));
+
+        await session.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(2, hub.Ends.Length);
+        Assert.True(hub.HeldEndCancelled, "the release left a request behind");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ACompletedSender_NotReleased_StopsAskingAtTheStallBound(bool holdsTheRest)
+    {
+        var hub = new RefusingHub(refusals: holdsTheRest ? 1 : int.MaxValue, holdsTheRest);
+        var log = new Infrastructure.LogRecorder();
+        var context = new StubSessionContext(new HttpClient(hub), log.CreateLogger("client"));
+        context.Options.CompleteStallTimeout = TimeSpan.FromSeconds(2);
+        await using var session = new TestSession(context, Guid.NewGuid().ToString(), batchSize: 10, dataUrl: "http://test/data", affinity: null);
+        await session.StartSenderAsync();
+        await session.CompleteAsync().WaitAsync(TimeSpan.FromSeconds(10));
+
+        for (var i = 0; i < 1000 && !log.Has(LogLevel.Warning, "never confirmed the end of the data stream"); i++) await Task.Delay(10);
+
+        Assert.True(log.Has(LogLevel.Warning, "never confirmed the end of the data stream"));
+        // Spaced: the refused end, one opening at once, then pauses of 250 ms at the least, doubling.
+        Assert.InRange(hub.Ends.Length, 2, 6);
+        var asked = hub.Ends.Length;
+        await Task.Delay(300);
+        Assert.Equal(asked, hub.Ends.Length);
     }
 
     [Fact]
@@ -180,6 +239,46 @@ public class CompletedSessionReleaseTests
 
             var transferId = Guid.Parse(request.RequestUri!.Segments[^2].TrimEnd('/'));
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new RepeatedAck(transferId)) };
+        }
+    }
+
+    /// <summary>
+    /// Acknowledges the completion, but answers 409 to the first segments that end the sender's data stream:
+    /// the hub no longer holds a stream whose receiver was cut. It takes the next one, or holds it unanswered.
+    /// </summary>
+    private sealed class RefusingHub(int refusals, bool holdsTheRest = false) : HttpMessageHandler
+    {
+        private readonly ConcurrentQueue<(Guid Epoch, long Offset, int Length)> _ends = new();
+
+        public (Guid Epoch, long Offset, int Length)[] Ends => [.. _ends];
+
+        public volatile bool HeldEndCancelled;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.Method != HttpMethod.Post)
+            {
+                var transferId = Guid.Parse(request.RequestUri!.Segments[^2].TrimEnd('/'));
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new RepeatedAck(transferId)) };
+            }
+
+            if (!Segments.IsFinal(request)) return await Segments.RelayAsync(request, Stream.Null, cancellationToken);
+
+            var body = await request.Content!.ReadAsByteArrayAsync(cancellationToken);
+            _ends.Enqueue((Segments.Epoch(request), Segments.Offset(request), body.Length));
+            if (_ends.Count <= refusals) return HubResponse.With(HttpStatusCode.Conflict);
+            if (!holdsTheRest) return Segments.Answer(HttpStatusCode.OK, Segments.Offset(request) + body.Length);
+
+            try
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+            finally
+            {
+                HeldEndCancelled = true;
+            }
+
+            throw new InvalidOperationException("Unreachable.");
         }
     }
 

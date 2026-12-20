@@ -1,9 +1,11 @@
 using System.Net;
 using System.Text;
+using Microsoft.Extensions.Logging;
 using TransportR.Client.Internal;
 using TransportR.Client.Protocol;
 using TransportR.Client.Sessions;
 using TransportR.Protocol;
+using TransportR.Tests.Infrastructure;
 using TransportR.Tests.TestHelpers;
 
 namespace TransportR.Tests;
@@ -165,13 +167,44 @@ public class SegmentedWriteStreamTests
         Assert.All(hub.Segments, s => Assert.False(s.AnnouncesHeartbeat));
     }
 
+    [Fact]
+    public async Task ASegmentOfAResend_IsLoggedBeforeItsAnswer_AndNoOtherIs()
+    {
+        var log = new LogRecorder();
+        var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hub = new ScriptedHub { Held = answer.Task };
+        var stream = Open(new Transport(hub), 512 * 1024, heartbeat: null, log.CreateLogger("client"));
+        var context = new StubSessionContext();
+        var (send, receive) = context.CreatePorts(batchSize: 1);
+        var transferId = Guid.NewGuid();
+        await using var processor = new TestBatchProcessor<string>(context, transferId.ToString(), send, receive);
+        await processor.StartSenderAsync(CancellationToken.None);
+        await processor.SendAsync("item", CancellationToken.None);
+        for (var i = 0; i < 1000 && processor.UnackedCount == 0; i++) await Task.Delay(5);
+
+        var resend = processor.ResendUnackedBatchesAsync(stream, transferId, didPingPong: false, nextExpectedFromPong: -1, CancellationToken.None);
+
+        var line = Assert.Single(log.MessagesFrom(LogLevel.Information));
+        Assert.Contains("Posting a resend segment: offset 0", line);
+        Assert.Contains(transferId.ToString(), line);
+
+        answer.SetResult();
+        await resend.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(2, log.MessagesFrom(LogLevel.Information).Count);
+        Assert.True(log.Has(LogLevel.Information, "Resend segment answered 200"));
+
+        await WriteAsync(stream, "abc");
+        await stream.CompleteAsync(CancellationToken.None);
+        Assert.Equal(2, log.MessagesFrom(LogLevel.Information).Count);
+    }
+
     private static SegmentedWriteStream Open(ScriptedHub hub, int bufferSize = 512 * 1024) => Open(new Transport(hub), bufferSize);
 
     private static SegmentedWriteStream Open(Transport transport, int bufferSize = 512 * 1024) =>
         Open(transport, bufferSize, TimeSpan.FromSeconds(15));
 
-    private static SegmentedWriteStream Open(Transport transport, int bufferSize, TimeSpan? heartbeat) =>
-        new(transport, new StubLogger(), query =>
+    private static SegmentedWriteStream Open(Transport transport, int bufferSize, TimeSpan? heartbeat, ILogger? logger = null) =>
+        new(transport, logger ?? new StubLogger(), query =>
         {
             var request = new HttpRequestMessage(HttpMethod.Post, $"http://test/data/t-1/send?{query}");
             request.Headers.Add("X-Connection-Type", nameof(ConnectionType.Data));
@@ -189,6 +222,9 @@ public class SegmentedWriteStreamTests
 
         public List<Segment> Segments { get; } = [];
 
+        /// <summary>What every answer waits for.</summary>
+        public Task Held { get; init; } = Task.CompletedTask;
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var body = await request.Content!.ReadAsByteArrayAsync(cancellationToken);
@@ -199,6 +235,7 @@ public class SegmentedWriteStreamTests
                 TestHelpers.Segments.IsFinal(request),
                 request.RequestUri!.Query.Contains(DataPlane.HeartbeatParameter + "="),
                 request.Headers.Authorization?.ToString()));
+            await Held;
 
             return Answers.TryDequeue(out var answer)
                 ? answer(request)
