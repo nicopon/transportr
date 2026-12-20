@@ -35,6 +35,12 @@ internal sealed class SegmentedWriteStream : WriteStream
     // Where the buffer starts in the epoch's stream: everything before has reached the peer.
     private long _offset;
 
+    /// <summary>
+    /// The transfer whose segments are logged as each is posted and answered, null to log none. Set for a
+    /// resend, whose <c>POST</c> has no time limit: one the hub never answers leaves no other trace.
+    /// </summary>
+    public string? LoggedTransfer { get; set; }
+
     /// <param name="newRequest">
     /// Builds the POST of a segment, its route and stream headers set, from the query that names it.
     /// </param>
@@ -96,7 +102,17 @@ internal sealed class SegmentedWriteStream : WriteStream
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             }
 
+            if (LoggedTransfer is { } posted)
+            {
+                _logger.LogInformation("Posting a resend segment: offset {Offset}, {Bytes} bytes, stream {Epoch} (Transfer={TransferId})", offset, _count - relayed, _epoch, posted);
+            }
+
             using var response = await _transport.HttpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            if (LoggedTransfer is { } answered)
+            {
+                _logger.LogInformation("Resend segment answered {Status}: offset {Offset}, stream {Epoch} (Transfer={TransferId})", (int)response.StatusCode, offset, _epoch, answered);
+            }
+
             switch (response.StatusCode)
             {
                 case HttpStatusCode.Unauthorized when !refreshed:

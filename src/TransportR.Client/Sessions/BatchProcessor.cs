@@ -652,6 +652,9 @@ internal class BatchProcessor : IAsyncDisposable
         // A refusal has queued an Abort, which a resend would only hold back.
         if (_encryption is { HasRefused: true }) return -1;
 
+        var segments = outputStream as SegmentedWriteStream;
+        if (segments is not null) segments.LoggedTransfer = _transferId;
+
         var resent = 0;
         var skipped = 0;
         var last = -1;
@@ -705,6 +708,8 @@ internal class BatchProcessor : IAsyncDisposable
         {
             await outputStream.FlushAsync(token);
         }
+
+        if (segments is not null) segments.LoggedTransfer = null;
 
         // Every opening of the stream resends, the first included: the line says what was written, not
         // that the transfer resumed.
