@@ -32,7 +32,8 @@ internal class BatchProcessor : IAsyncDisposable
 
     private Task? _sendWorker;
 
-    // Set when the sender is let go, failed or released: the cancellations that follow are the session's.
+    // Set when the sender is let go, failed or released: the cancellations that follow are the session's,
+    // and a batch registered from then on is given back at once.
     private volatile bool _abandoned;
 
     // In-flight window (ClientOptions.MaxInFlightBatches). Slots are taken by the source, before the
@@ -358,6 +359,22 @@ internal class BatchProcessor : IAsyncDisposable
         // 1 reference for _unackedBatches (initial ref = 1)
         _unackedBatches[batchId] = entry;
         onRegistered();
+
+        // A serializer that ignores its token can end after the release has swept the dictionary. Each side
+        // writes, takes a full fence, then reads what the other writes: this one the entry then the flag,
+        // the release the flag then the entries. At least one sees the other, and only the one that takes
+        // the entry out releases it. A volatile flag alone would let the read pass ahead of the write.
+        Interlocked.MemoryBarrier();
+        if (_abandoned)
+        {
+            if (_unackedBatches.TryRemove(batchId, out var late))
+            {
+                late.Release();
+                ReleaseInFlightSlot();
+            }
+
+            throw new OperationCanceledException("The sender was let go before the batch was registered.");
+        }
 
         // 1 reference for BatchControlMessage. TryRetain increments the entry's ref count and
         // hands back the body; the message carries the entry itself, so the return is unused.
@@ -752,6 +769,9 @@ internal class BatchProcessor : IAsyncDisposable
         // The reference the dictionary holds is released by whoever takes the entry out of it, here or
         // an acknowledgement crossing this release, as in HandleBatchAck. Released here without
         // the removal, it is released twice, and the second can dispose a body a resend still writes.
+        // The fence pairs with that of RegisterBatchAsync: the send worker is not waited for, since a
+        // serializer that never ends would hold the release, and takes back what this sweep misses.
+        Interlocked.MemoryBarrier();
         foreach (var (batchId, _) in _unackedBatches)
         {
             if (_unackedBatches.TryRemove(batchId, out var entry)) entry.Release();
