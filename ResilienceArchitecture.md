@@ -230,6 +230,9 @@ Recovery is the client's, by two paths:
     next failure: those whose affinity is the lost stream's `Cookie` header, or that have none. A transfer redirected
     to another instance is left alone.
 
+The two can cross: a stream lost while the first path, or a refresh of the registration, opens the one that replaces it.
+The replacement is then the return of the lost stream, with its log line and its restarts.
+
 **The levels of the second path's log lines are a contract**, since a host filters on their category,
 `TransportR.Client.Internal.ControlChannel`, to show a loss and the return that answers it:
 

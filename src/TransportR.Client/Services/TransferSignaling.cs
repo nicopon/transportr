@@ -174,6 +174,9 @@ internal class TransferSignaling<TSession, TSend, TReceive>
             var transfer = _makeReceive(session);
             try
             {
+                // Off the loop that reads the hub's events, which the host's handler must not hold up. Not
+                // before the session is registered: the transfer's cancellation may be the next event.
+                await Task.Yield();
                 Watch(registration.Handler(transfer), transfer, session.Session, ready.TransferId, registration.DisposeWhenCompleted);
             }
             catch
@@ -265,6 +268,8 @@ internal class TransferSignaling<TSession, TSend, TReceive>
             var transfer = _makeSend(session);
             try
             {
+                // Off the read loop, and not before the session is registered, as for a receiver.
+                await Task.Yield();
                 Watch(registration.Handler(transfer), transfer, session.Session, request.TransferId, registration.DisposeWhenCompleted);
             }
             catch

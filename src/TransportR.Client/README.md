@@ -351,8 +351,9 @@ exception caused the failure). Each carries a `Category`; the message stays gene
 | `EndToEndEncryptionFailed` | The two ends are not set alike for end-to-end encryption, or a sealed batch, key confirmation or receipt does not verify |
 | `Other` | `RequireWebSocket`, and the path to the hub carries no WebSocket |
 
-A 409 from the hub whose category the client cannot read fails as an `HttpRequestException`
-(`HttpRequestError.InvalidResponse`), not as a refusal.
+A request that fails on the way, or whose answer is not the hub's, throws an `HttpRequestException`. Its
+`HttpRequestError` is `InvalidResponse` for a 409 whose category the client cannot read, and for an accepted request
+whose body it cannot read.
 
 ### Observability
 

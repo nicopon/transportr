@@ -136,6 +136,10 @@ public interface IDataReceiver<T> : IDataClient
     /// abandons a transfer that has not ended, and the sender fails with
     /// <see cref="TransferFailedException"/>. A transfer that has ended keeps its outcome.
     /// </para>
+    /// <para>
+    /// The handler runs once per transfer, and those of two transfers may run at the same time. The hub
+    /// may have ended a transfer before its handler runs: its handle then fails as that of any ended one.
+    /// </para>
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="handler"/> is <c>null</c>.</exception>
     /// <exception cref="InvalidOperationException">A handler is already registered.</exception>
@@ -177,6 +181,7 @@ public interface IDataSender<T> : IDataClient
     /// The hub refused the transfer, or the handshake failed: the receiver is unknown, unreachable or
     /// refused it, or it timed out.
     /// </exception>
+    /// <exception cref="HttpRequestException">The hub could not be reached, or its answer could not be read.</exception>
     Task<Send<T>> InitTransferAsync(Guid targetClientId, int? batchSize = null, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -197,7 +202,8 @@ public interface IDataSender<T> : IDataClient
     /// the handle in the handler's place, which abandons a transfer that has not ended, and the
     /// receiver fails with <see cref="TransferFailedException"/>. A transfer that has ended keeps its
     /// outcome. With no handler attached the client refuses such transfers, and the host's request
-    /// fails.
+    /// fails. As there too, the handlers of two transfers may run at the same time, and the hub may have
+    /// ended a transfer before its handler runs.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="handler"/> is <c>null</c>.</exception>
     /// <exception cref="InvalidOperationException">A handler is already registered.</exception>
@@ -227,6 +233,7 @@ public interface IDataSender<T> : IDataClient
     /// <exception cref="InvalidOperationException">The client is not connected or has disconnected.</exception>
     /// <exception cref="ObjectDisposedException">The client has been disposed.</exception>
     /// <exception cref="HubRequestFailedException">The hub refused the request.</exception>
+    /// <exception cref="HttpRequestException">The hub could not be reached, or its answer could not be read.</exception>
     Task<List<ClientInfo>> GetReceiversAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -247,6 +254,7 @@ public interface IDataSender<T> : IDataClient
     /// <exception cref="InvalidOperationException">The client is not connected or has disconnected.</exception>
     /// <exception cref="ObjectDisposedException">The client has been disposed.</exception>
     /// <exception cref="HubRequestFailedException">The hub refused the request.</exception>
+    /// <exception cref="HttpRequestException">The hub could not be reached, or its answer could not be read.</exception>
     Task<List<ClientInfo>> GetReceiversAsync(string group, CancellationToken cancellationToken = default);
 }
 
@@ -303,6 +311,7 @@ public interface IByteSender : IDataClient
     /// The hub refused the transfer, or the handshake failed: the receiver is unknown, unreachable or
     /// refused it, or it timed out.
     /// </exception>
+    /// <exception cref="HttpRequestException">The hub could not be reached, or its answer could not be read.</exception>
     Task<ByteSend> InitTransferAsync(Guid targetClientId, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -346,6 +355,7 @@ public interface IByteSender : IDataClient
     /// <exception cref="InvalidOperationException">The client is not connected or has disconnected.</exception>
     /// <exception cref="ObjectDisposedException">The client has been disposed.</exception>
     /// <exception cref="HubRequestFailedException">The hub refused the request.</exception>
+    /// <exception cref="HttpRequestException">The hub could not be reached, or its answer could not be read.</exception>
     Task<List<ClientInfo>> GetReceiversAsync(CancellationToken cancellationToken = default);
 
     /// <inheritdoc cref="IDataSender{T}.GetReceiversAsync(string, CancellationToken)"/>

@@ -3,7 +3,9 @@ using System.IO.Pipelines;
 using System.Net;
 using System.Text;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 using TransportR.Client.Configuration;
 using TransportR.Client.Internal;
 using TransportR.Client.Sessions;
@@ -194,6 +196,68 @@ public class ControlChannelTests
     }
 
     [Theory]
+    [InlineData("<html>Conflict</html>", "text/html")]
+    [InlineData("", "application/json")]
+    [InlineData("null", "application/json")]
+    [InlineData("""{"message":"Refused.","code":"refused"}""", "application/json")]
+    [InlineData("""{"message":"Refused.","code":1}""", "application/json; charset=unknown")]
+    public async Task AConflictWhoseBodyCannotBeRead_IsAnAnswerTheClientCannotRead(string body, string contentType)
+    {
+        using var response = Answer(HttpStatusCode.Conflict, body, contentType);
+
+        var failure = await Assert.ThrowsAsync<HttpRequestException>(() => ControlChannel.EnsureAcceptedAsync(response));
+
+        Assert.Equal(HttpRequestError.InvalidResponse, failure.HttpRequestError);
+        Assert.Equal(HttpStatusCode.Conflict, failure.StatusCode);
+        Assert.Equal(ControlChannel.UnreadableRefusalMessage, failure.Message);
+    }
+
+    [Theory]
+    [InlineData("{not-json", "application/json")]
+    [InlineData("""{"message":42}""", "application/json")]
+    [InlineData("""{"message":"Too many."}""", "application/json; charset=unknown")]
+    public async Task ATooManyRequestsWhoseBodyCannotBeRead_IsNoRefusalOfTheHubs(string body, string contentType)
+    {
+        using var response = Answer(HttpStatusCode.TooManyRequests, body, contentType);
+
+        var failure = await Assert.ThrowsAsync<HttpRequestException>(() => ControlChannel.EnsureAcceptedAsync(response));
+
+        Assert.Equal(HttpStatusCode.TooManyRequests, failure.StatusCode);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.OK, false)]
+    [InlineData(HttpStatusCode.OK, true)]
+    [InlineData(HttpStatusCode.MisdirectedRequest, true)]
+    public async Task AnAnswerWhoseBodyCannotBeRead_ReachesTheCallerAsAnInvalidResponse(HttpStatusCode status, bool opensATransfer)
+    {
+        await using var client = TestClients.Create(new UnreadableHub(status), "http://hub");
+        await client.ConnectAsync();
+
+        var failure = await Assert.ThrowsAsync<HttpRequestException>(() =>
+            opensATransfer ? client.InitTransferAsync(Guid.NewGuid()) : client.GetReceiversAsync());
+
+        Assert.Equal(HttpRequestError.InvalidResponse, failure.HttpRequestError);
+        Assert.Equal(status, failure.StatusCode);
+    }
+
+    private static HttpResponseMessage Answer(HttpStatusCode status, string body, string contentType)
+    {
+        var response = new HttpResponseMessage(status) { Content = new ByteArrayContent(Encoding.UTF8.GetBytes(body)) };
+        response.Content.Headers.TryAddWithoutValidation("Content-Type", contentType);
+        return response;
+    }
+
+    /// <summary>Registers the client, and answers every other request with a page that is not the hub's.</summary>
+    private sealed class UnreadableHub(HttpStatusCode status) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            request.RequestUri!.AbsolutePath.EndsWith("/" + WireRoutes.EventsSegment, StringComparison.Ordinal)
+                ? await RegisteredAsync("c-1", cancellationToken)
+                : Answer(status, "<html>Sign in</html>", "text/html");
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task AProbeAnsweredWithANotFound_HearsTheHub_OnlyWhenTheHubMarkedIt(bool marked)
@@ -310,6 +374,118 @@ public class ControlChannelTests
         await channel.DisposeAsync();
     }
 
+    [Fact]
+    public async Task AStreamLostWhileItIsReplaced_IsSaidToBeBack_AndRunsReopened_Once()
+    {
+        var hub = new HeldHub();
+        var log = new LogRecorder();
+        var clock = new FakeTimeProvider();
+        await using var channel = Create(hub, clock, log);
+        var reopened = 0;
+        channel.Reopened = _ => { Interlocked.Increment(ref reopened); return Task.CompletedTask; };
+        await channel.OpenAsync(groups: null, CancellationToken.None);
+
+        var replacement = hub.Hold(2);
+        var replacing = channel.ReplaceAsync(token: null, CancellationToken.None);
+        await hub.Lose(1, () => log.Has(LogLevel.Warning, "The stream of events from the hub ended"));
+        replacement.SetResult();
+        await replacing;
+
+        // The reopening wakes up to find the stream replaced. Several steps: it may arm its delay after the first.
+        for (var i = 0; i < 5; i++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(1));
+            await Task.Delay(50);
+        }
+
+        Assert.True(channel.IsOpen);
+        Assert.Equal(1, Volatile.Read(ref reopened));
+        Assert.Single(log.MessagesFrom(LogLevel.Information), m => m.Contains("The stream of events from the hub is back."));
+        Assert.Equal(2, hub.Openings);
+    }
+
+    [Fact]
+    public async Task AReopeningOvertakenByAReplacement_DoesNotSayItFailed_OnceTheStreamIsBack()
+    {
+        var hub = new HeldHub();
+        var log = new LogRecorder();
+        var clock = new FakeTimeProvider();
+        await using var channel = Create(hub, clock, log);
+        await channel.OpenAsync(groups: null, CancellationToken.None);
+
+        var replacement = hub.Hold(2);
+        var reopening = hub.Hold(3);
+        var replacing = channel.ReplaceAsync(token: null, CancellationToken.None);
+        await hub.Lose(1, () => log.Has(LogLevel.Warning, "The stream of events from the hub ended"));
+        await Until(() =>
+        {
+            // In steps: the reopening may arm its delay after the first.
+            if (hub.Openings < 3) clock.Advance(TimeSpan.FromMilliseconds(100));
+            return hub.Openings == 3;
+        });
+
+        replacement.SetResult();
+        await replacing;
+        reopening.SetException(new HttpRequestException("The hub is out of reach."));
+        await Task.Delay(200);
+
+        Assert.EndsWith("The stream of events from the hub is back.", log.MessagesFrom(LogLevel.Information)[^1]);
+    }
+
+    [Fact]
+    public async Task AReplacementOfAStreamThatHolds_SaysNothing_AndDoesNotRunReopened()
+    {
+        var log = new LogRecorder();
+        await using var channel = Create(new HeldHub(), new FakeTimeProvider(), log);
+        var reopened = 0;
+        channel.Reopened = _ => { Interlocked.Increment(ref reopened); return Task.CompletedTask; };
+        await channel.OpenAsync(groups: null, CancellationToken.None);
+
+        await channel.ReplaceAsync(token: null, CancellationToken.None);
+        await Task.Delay(200);
+
+        Assert.Empty(log.MessagesFrom(LogLevel.Information));
+        Assert.Equal(0, Volatile.Read(ref reopened));
+    }
+
+    private static async Task Until(Func<bool> condition)
+    {
+        for (var i = 0; i < 1000 && !condition(); i++) await Task.Delay(5);
+        Assert.True(condition());
+    }
+
+    private static ControlChannel Create(HttpMessageHandler hub, TimeProvider clock, LogRecorder log) =>
+        new("http://hub", Guid.NewGuid(), new HttpClient(hub), new ClientOptions { TimeProvider = clock }, log.Factory.CreateLogger("channel"));
+
+    /// <summary>Registers every opening of a stream (the first is 1), one held until its hold is settled, and can lose one.</summary>
+    private sealed class HeldHub : HttpMessageHandler
+    {
+        private readonly ConcurrentDictionary<int, TaskCompletionSource> _holds = new();
+        private readonly ConcurrentDictionary<int, PipeWriter> _streams = new();
+        private int _openings;
+
+        public int Openings => Volatile.Read(ref _openings);
+
+        public TaskCompletionSource Hold(int opening) =>
+            _holds[opening] = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task Lose(int opening, Func<bool> noticed)
+        {
+            _streams[opening].Complete();
+            await Until(noticed);
+        }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var opening = Interlocked.Increment(ref _openings);
+            if (_holds.TryGetValue(opening, out var hold)) await hold.Task.WaitAsync(cancellationToken);
+
+            var (response, stream) = await RegisteredStreamAsync($"c-{opening}", cancellationToken);
+            _streams[opening] = stream;
+            return response;
+        }
+    }
+
     private static ControlChannel Create(ClientOptions options, Func<CancellationToken, Task<string>>? provider = null) =>
         new("http://hub", Guid.NewGuid(), new HttpClient(), options, NullLogger.Instance, initialAccessToken: null, tokenProvider: provider);
 
@@ -362,13 +538,16 @@ public class ControlChannelTests
     }
 
     /// <summary>A stream that opens with the registration under <paramref name="connectionId"/>, then carries nothing.</summary>
-    private static async Task<HttpResponseMessage> RegisteredAsync(string connectionId, CancellationToken cancellationToken)
+    private static async Task<HttpResponseMessage> RegisteredAsync(string connectionId, CancellationToken cancellationToken) =>
+        (await RegisteredStreamAsync(connectionId, cancellationToken)).Response;
+
+    private static async Task<(HttpResponseMessage Response, PipeWriter Stream)> RegisteredStreamAsync(string connectionId, CancellationToken cancellationToken)
     {
         var pipe = new Pipe();
         var registered = $"event: {ControlPlane.Registered}\ndata: {{\"connectionId\":\"{connectionId}\"}}\n\n";
         await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(registered), cancellationToken);
 
-        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(pipe.Reader.AsStream()) };
+        return (new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(pipe.Reader.AsStream()) }, pipe.Writer);
     }
 
     [Fact]
