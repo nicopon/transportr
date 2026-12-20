@@ -177,6 +177,7 @@ public interface IDataSender<T> : IDataClient
     /// The hub refused the transfer, or the handshake failed: the receiver is unknown, unreachable or
     /// refused it, or it timed out.
     /// </exception>
+    /// <exception cref="HttpRequestException">The hub could not be reached, or its answer could not be read.</exception>
     Task<Send<T>> InitTransferAsync(Guid targetClientId, int? batchSize = null, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -227,6 +228,7 @@ public interface IDataSender<T> : IDataClient
     /// <exception cref="InvalidOperationException">The client is not connected or has disconnected.</exception>
     /// <exception cref="ObjectDisposedException">The client has been disposed.</exception>
     /// <exception cref="HubRequestFailedException">The hub refused the request.</exception>
+    /// <exception cref="HttpRequestException">The hub could not be reached, or its answer could not be read.</exception>
     Task<List<ClientInfo>> GetReceiversAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -247,6 +249,7 @@ public interface IDataSender<T> : IDataClient
     /// <exception cref="InvalidOperationException">The client is not connected or has disconnected.</exception>
     /// <exception cref="ObjectDisposedException">The client has been disposed.</exception>
     /// <exception cref="HubRequestFailedException">The hub refused the request.</exception>
+    /// <exception cref="HttpRequestException">The hub could not be reached, or its answer could not be read.</exception>
     Task<List<ClientInfo>> GetReceiversAsync(string group, CancellationToken cancellationToken = default);
 }
 
@@ -303,6 +306,7 @@ public interface IByteSender : IDataClient
     /// The hub refused the transfer, or the handshake failed: the receiver is unknown, unreachable or
     /// refused it, or it timed out.
     /// </exception>
+    /// <exception cref="HttpRequestException">The hub could not be reached, or its answer could not be read.</exception>
     Task<ByteSend> InitTransferAsync(Guid targetClientId, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -346,6 +350,7 @@ public interface IByteSender : IDataClient
     /// <exception cref="InvalidOperationException">The client is not connected or has disconnected.</exception>
     /// <exception cref="ObjectDisposedException">The client has been disposed.</exception>
     /// <exception cref="HubRequestFailedException">The hub refused the request.</exception>
+    /// <exception cref="HttpRequestException">The hub could not be reached, or its answer could not be read.</exception>
     Task<List<ClientInfo>> GetReceiversAsync(CancellationToken cancellationToken = default);
 
     /// <inheritdoc cref="IDataSender{T}.GetReceiversAsync(string, CancellationToken)"/>

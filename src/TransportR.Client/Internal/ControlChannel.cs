@@ -36,8 +36,11 @@ internal sealed class ControlChannel : IAsyncDisposable
     /// <summary>The message of a 404 that does not carry <see cref="WireRoutes.RefusedHeader"/>.</summary>
     internal const string NoHubRouteMessage = "The response did not come from a TransportR route (404).";
 
-    /// <summary>The message of a 409 whose category is absent, or one this version does not know.</summary>
+    /// <summary>The message of a 409 whose category is absent, one this version does not know, or in a body that cannot be read.</summary>
     internal const string UnreadableRefusalMessage = "The hub refused the request with a category this client cannot read (409).";
+
+    /// <summary>The message of an answer whose body is not what the request asked for.</summary>
+    internal const string UnreadableAnswerMessage = "The response to the request could not be read.";
 
     // Twice the hub's keepalive interval: a stream that carried nothing for this long is taken as cut.
     private static readonly TimeSpan StreamSilenceLimit = TimeSpan.FromSeconds(30);
@@ -269,7 +272,8 @@ internal sealed class ControlChannel : IAsyncDisposable
     /// <summary>
     /// Fails with a <see cref="HubRequestFailedException"/> when the hub refused the request or could
     /// not carry it out, and with an <see cref="HttpRequestException"/> on any other failure: a 409
-    /// whose category is absent or unknown to this version is one, an answer this client cannot read.
+    /// whose category is absent, unknown to this version or in a body that is no JSON of the hub's is one,
+    /// an answer this client cannot read (<see cref="HttpRequestError.InvalidResponse"/>).
     /// </summary>
     public static async Task EnsureAcceptedAsync(HttpResponseMessage response, CancellationToken cancellationToken = default)
     {
@@ -281,39 +285,63 @@ internal sealed class ControlChannel : IAsyncDisposable
             throw new HubRequestFailedException(HubRequestFailureCategory.Refused, RefusedMessage);
         }
 
-        if (response.StatusCode == HttpStatusCode.Conflict
-            && await response.Content.ReadFromJsonAsync<HubError>(ControlPlane.Json, cancellationToken) is { } error)
+        if (response.StatusCode == HttpStatusCode.Conflict)
         {
-            var category = HubErrorCodes.CategoryOf(error.Code)
-                ?? throw new HttpRequestException(HttpRequestError.InvalidResponse, UnreadableRefusalMessage, inner: null, HttpStatusCode.Conflict);
-            throw new HubRequestFailedException(category, error.Message);
+            if (await ReadErrorAsync(response, cancellationToken) is { } error && HubErrorCodes.CategoryOf(error.Code) is { } refusal)
+            {
+                throw new HubRequestFailedException(refusal, error.Message);
+            }
+
+            throw new HttpRequestException(HttpRequestError.InvalidResponse, UnreadableRefusalMessage, inner: null, HttpStatusCode.Conflict);
         }
 
         // A proxy in front of the hub that limits the rate or answers 503 answers without the hub's refusal header.
         if ((response.StatusCode == HttpStatusCode.TooManyRequests
                 || (response.StatusCode == HttpStatusCode.ServiceUnavailable && response.Headers.Contains(WireRoutes.RefusedHeader)))
-            && response.Content.Headers.ContentType?.MediaType == MediaTypeNames.Application.Json)
+            && response.Content.Headers.ContentType?.MediaType == MediaTypeNames.Application.Json
+            && await ReadErrorAsync(response, cancellationToken) is { Message: { } message })
         {
-            HubError? hubError = null;
-            try
-            {
-                hubError = await response.Content.ReadFromJsonAsync<HubError>(ControlPlane.Json, cancellationToken);
-            }
-            catch (JsonException) when (response.StatusCode == HttpStatusCode.ServiceUnavailable)
-            {
-            }
-
-            if (hubError is { Message: { } message })
-            {
-                var category = response.StatusCode == HttpStatusCode.TooManyRequests
-                    ? HubRequestFailureCategory.RateLimited
-                    : HubRequestFailureCategory.Refused;
-                throw new HubRequestFailedException(category, message);
-            }
+            var category = response.StatusCode == HttpStatusCode.TooManyRequests
+                ? HubRequestFailureCategory.RateLimited
+                : HubRequestFailureCategory.Refused;
+            throw new HubRequestFailedException(category, message);
         }
 
         response.EnsureSuccessStatusCode();
     }
+
+    /// <summary>
+    /// The body of an answer the hub accepted the request with, null when it is a JSON <c>null</c>. A body
+    /// that cannot be read fails with an <see cref="HttpRequestException"/>
+    /// (<see cref="HttpRequestError.InvalidResponse"/>) that carries the status of the answer.
+    /// </summary>
+    public static async Task<T?> ReadAnswerAsync<T>(HttpResponseMessage response, CancellationToken cancellationToken) where T : class
+    {
+        try
+        {
+            return await response.Content.ReadFromJsonAsync<T>(ControlPlane.Json, cancellationToken);
+        }
+        catch (Exception ex) when (IsUnreadable(ex))
+        {
+            throw new HttpRequestException(HttpRequestError.InvalidResponse, UnreadableAnswerMessage, ex, response.StatusCode);
+        }
+    }
+
+    private static async Task<HubError?> ReadErrorAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await response.Content.ReadFromJsonAsync<HubError>(ControlPlane.Json, cancellationToken);
+        }
+        catch (Exception ex) when (IsUnreadable(ex))
+        {
+            return null;
+        }
+    }
+
+    // An InvalidOperationException is how a charset .NET does not know is reported, and a caller of the
+    // client reads that type as "not connected".
+    private static bool IsUnreadable(Exception ex) => ex is JsonException or InvalidOperationException;
 
     /// <summary>
     /// Fails with an <see cref="HttpRequestException"/> on a 404 without <see cref="WireRoutes.RefusedHeader"/>:

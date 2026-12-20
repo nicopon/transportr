@@ -194,6 +194,68 @@ public class ControlChannelTests
     }
 
     [Theory]
+    [InlineData("<html>Conflict</html>", "text/html")]
+    [InlineData("", "application/json")]
+    [InlineData("null", "application/json")]
+    [InlineData("""{"message":"Refused.","code":"refused"}""", "application/json")]
+    [InlineData("""{"message":"Refused.","code":1}""", "application/json; charset=unknown")]
+    public async Task AConflictWhoseBodyCannotBeRead_IsAnAnswerTheClientCannotRead(string body, string contentType)
+    {
+        using var response = Answer(HttpStatusCode.Conflict, body, contentType);
+
+        var failure = await Assert.ThrowsAsync<HttpRequestException>(() => ControlChannel.EnsureAcceptedAsync(response));
+
+        Assert.Equal(HttpRequestError.InvalidResponse, failure.HttpRequestError);
+        Assert.Equal(HttpStatusCode.Conflict, failure.StatusCode);
+        Assert.Equal(ControlChannel.UnreadableRefusalMessage, failure.Message);
+    }
+
+    [Theory]
+    [InlineData("{not-json", "application/json")]
+    [InlineData("""{"message":42}""", "application/json")]
+    [InlineData("""{"message":"Too many."}""", "application/json; charset=unknown")]
+    public async Task ATooManyRequestsWhoseBodyCannotBeRead_IsNoRefusalOfTheHubs(string body, string contentType)
+    {
+        using var response = Answer(HttpStatusCode.TooManyRequests, body, contentType);
+
+        var failure = await Assert.ThrowsAsync<HttpRequestException>(() => ControlChannel.EnsureAcceptedAsync(response));
+
+        Assert.Equal(HttpStatusCode.TooManyRequests, failure.StatusCode);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.OK, false)]
+    [InlineData(HttpStatusCode.OK, true)]
+    [InlineData(HttpStatusCode.MisdirectedRequest, true)]
+    public async Task AnAnswerWhoseBodyCannotBeRead_ReachesTheCallerAsAnInvalidResponse(HttpStatusCode status, bool opensATransfer)
+    {
+        await using var client = TestClients.Create(new UnreadableHub(status), "http://hub");
+        await client.ConnectAsync();
+
+        var failure = await Assert.ThrowsAsync<HttpRequestException>(() =>
+            opensATransfer ? client.InitTransferAsync(Guid.NewGuid()) : client.GetReceiversAsync());
+
+        Assert.Equal(HttpRequestError.InvalidResponse, failure.HttpRequestError);
+        Assert.Equal(status, failure.StatusCode);
+    }
+
+    private static HttpResponseMessage Answer(HttpStatusCode status, string body, string contentType)
+    {
+        var response = new HttpResponseMessage(status) { Content = new ByteArrayContent(Encoding.UTF8.GetBytes(body)) };
+        response.Content.Headers.TryAddWithoutValidation("Content-Type", contentType);
+        return response;
+    }
+
+    /// <summary>Registers the client, and answers every other request with a page that is not the hub's.</summary>
+    private sealed class UnreadableHub(HttpStatusCode status) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            request.RequestUri!.AbsolutePath.EndsWith("/" + WireRoutes.EventsSegment, StringComparison.Ordinal)
+                ? await RegisteredAsync("c-1", cancellationToken)
+                : Answer(status, "<html>Sign in</html>", "text/html");
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task AProbeAnsweredWithANotFound_HearsTheHub_OnlyWhenTheHubMarkedIt(bool marked)

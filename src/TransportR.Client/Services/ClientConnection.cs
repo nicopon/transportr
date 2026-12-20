@@ -425,7 +425,7 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
         EnsureRegistered();
         using var response = await _channel.SendAsync(HttpMethod.Get, WireRoutes.ReceiversSegment, body: null, affinity: null, cancellationToken);
         await ControlChannel.EnsureAcceptedAsync(response, cancellationToken);
-        return await response.Content.ReadFromJsonAsync<List<ClientInfo>>(ControlPlane.Json, cancellationToken) ?? [];
+        return await ControlChannel.ReadAnswerAsync<List<ClientInfo>>(response, cancellationToken) ?? [];
     }
 
     // Not async itself, so that a blank group is refused by the call rather than by the task it returns.
@@ -471,7 +471,7 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
             {
                 // The receiver is on another instance. Only this request goes there: the client's own
                 // stream, and its other transfers, stay where they are.
-                var redirect = await response.Content.ReadFromJsonAsync<AffinityRedirect>(ControlPlane.Json, deadline.Token)
+                var redirect = await ControlChannel.ReadAnswerAsync<AffinityRedirect>(response, deadline.Token)
                     ?? throw new HubRequestFailedException(HubRequestFailureCategory.Other, "The hub redirected the transfer without saying where.");
                 _logger.LogInformation("The receiver is on another hub instance. Sending the transfer request there (cookie {CookieName}).", redirect.CookieName);
 
@@ -486,7 +486,7 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
             }
 
             await ControlChannel.EnsureAcceptedAsync(response, deadline.Token);
-            opened = await response.Content.ReadFromJsonAsync<InitTransferResponse>(ControlPlane.Json, deadline.Token)
+            opened = await ControlChannel.ReadAnswerAsync<InitTransferResponse>(response, deadline.Token)
                 ?? throw new HubRequestFailedException(HubRequestFailureCategory.Other, "The hub opened the transfer without naming it.");
 
             activity?.SetTag("transportr.transfer.id", opened.TransferId);
