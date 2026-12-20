@@ -3,7 +3,9 @@ using System.IO.Pipelines;
 using System.Net;
 using System.Text;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 using TransportR.Client.Configuration;
 using TransportR.Client.Internal;
 using TransportR.Client.Sessions;
@@ -372,6 +374,118 @@ public class ControlChannelTests
         await channel.DisposeAsync();
     }
 
+    [Fact]
+    public async Task AStreamLostWhileItIsReplaced_IsSaidToBeBack_AndRunsReopened_Once()
+    {
+        var hub = new HeldHub();
+        var log = new LogRecorder();
+        var clock = new FakeTimeProvider();
+        await using var channel = Create(hub, clock, log);
+        var reopened = 0;
+        channel.Reopened = _ => { Interlocked.Increment(ref reopened); return Task.CompletedTask; };
+        await channel.OpenAsync(groups: null, CancellationToken.None);
+
+        var replacement = hub.Hold(2);
+        var replacing = channel.ReplaceAsync(token: null, CancellationToken.None);
+        await hub.Lose(1, () => log.Has(LogLevel.Warning, "The stream of events from the hub ended"));
+        replacement.SetResult();
+        await replacing;
+
+        // The reopening wakes up to find the stream replaced. Several steps: it may arm its delay after the first.
+        for (var i = 0; i < 5; i++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(1));
+            await Task.Delay(50);
+        }
+
+        Assert.True(channel.IsOpen);
+        Assert.Equal(1, Volatile.Read(ref reopened));
+        Assert.Single(log.MessagesFrom(LogLevel.Information), m => m.Contains("The stream of events from the hub is back."));
+        Assert.Equal(2, hub.Openings);
+    }
+
+    [Fact]
+    public async Task AReopeningOvertakenByAReplacement_DoesNotSayItFailed_OnceTheStreamIsBack()
+    {
+        var hub = new HeldHub();
+        var log = new LogRecorder();
+        var clock = new FakeTimeProvider();
+        await using var channel = Create(hub, clock, log);
+        await channel.OpenAsync(groups: null, CancellationToken.None);
+
+        var replacement = hub.Hold(2);
+        var reopening = hub.Hold(3);
+        var replacing = channel.ReplaceAsync(token: null, CancellationToken.None);
+        await hub.Lose(1, () => log.Has(LogLevel.Warning, "The stream of events from the hub ended"));
+        await Until(() =>
+        {
+            // In steps: the reopening may arm its delay after the first.
+            if (hub.Openings < 3) clock.Advance(TimeSpan.FromMilliseconds(100));
+            return hub.Openings == 3;
+        });
+
+        replacement.SetResult();
+        await replacing;
+        reopening.SetException(new HttpRequestException("The hub is out of reach."));
+        await Task.Delay(200);
+
+        Assert.EndsWith("The stream of events from the hub is back.", log.MessagesFrom(LogLevel.Information)[^1]);
+    }
+
+    [Fact]
+    public async Task AReplacementOfAStreamThatHolds_SaysNothing_AndDoesNotRunReopened()
+    {
+        var log = new LogRecorder();
+        await using var channel = Create(new HeldHub(), new FakeTimeProvider(), log);
+        var reopened = 0;
+        channel.Reopened = _ => { Interlocked.Increment(ref reopened); return Task.CompletedTask; };
+        await channel.OpenAsync(groups: null, CancellationToken.None);
+
+        await channel.ReplaceAsync(token: null, CancellationToken.None);
+        await Task.Delay(200);
+
+        Assert.Empty(log.MessagesFrom(LogLevel.Information));
+        Assert.Equal(0, Volatile.Read(ref reopened));
+    }
+
+    private static async Task Until(Func<bool> condition)
+    {
+        for (var i = 0; i < 1000 && !condition(); i++) await Task.Delay(5);
+        Assert.True(condition());
+    }
+
+    private static ControlChannel Create(HttpMessageHandler hub, TimeProvider clock, LogRecorder log) =>
+        new("http://hub", Guid.NewGuid(), new HttpClient(hub), new ClientOptions { TimeProvider = clock }, log.Factory.CreateLogger("channel"));
+
+    /// <summary>Registers every opening of a stream (the first is 1), one held until its hold is settled, and can lose one.</summary>
+    private sealed class HeldHub : HttpMessageHandler
+    {
+        private readonly ConcurrentDictionary<int, TaskCompletionSource> _holds = new();
+        private readonly ConcurrentDictionary<int, PipeWriter> _streams = new();
+        private int _openings;
+
+        public int Openings => Volatile.Read(ref _openings);
+
+        public TaskCompletionSource Hold(int opening) =>
+            _holds[opening] = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task Lose(int opening, Func<bool> noticed)
+        {
+            _streams[opening].Complete();
+            await Until(noticed);
+        }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var opening = Interlocked.Increment(ref _openings);
+            if (_holds.TryGetValue(opening, out var hold)) await hold.Task.WaitAsync(cancellationToken);
+
+            var (response, stream) = await RegisteredStreamAsync($"c-{opening}", cancellationToken);
+            _streams[opening] = stream;
+            return response;
+        }
+    }
+
     private static ControlChannel Create(ClientOptions options, Func<CancellationToken, Task<string>>? provider = null) =>
         new("http://hub", Guid.NewGuid(), new HttpClient(), options, NullLogger.Instance, initialAccessToken: null, tokenProvider: provider);
 
@@ -424,13 +538,16 @@ public class ControlChannelTests
     }
 
     /// <summary>A stream that opens with the registration under <paramref name="connectionId"/>, then carries nothing.</summary>
-    private static async Task<HttpResponseMessage> RegisteredAsync(string connectionId, CancellationToken cancellationToken)
+    private static async Task<HttpResponseMessage> RegisteredAsync(string connectionId, CancellationToken cancellationToken) =>
+        (await RegisteredStreamAsync(connectionId, cancellationToken)).Response;
+
+    private static async Task<(HttpResponseMessage Response, PipeWriter Stream)> RegisteredStreamAsync(string connectionId, CancellationToken cancellationToken)
     {
         var pipe = new Pipe();
         var registered = $"event: {ControlPlane.Registered}\ndata: {{\"connectionId\":\"{connectionId}\"}}\n\n";
         await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(registered), cancellationToken);
 
-        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(pipe.Reader.AsStream()) };
+        return (new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(pipe.Reader.AsStream()) }, pipe.Writer);
     }
 
     [Fact]

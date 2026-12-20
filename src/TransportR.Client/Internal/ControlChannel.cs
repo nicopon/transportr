@@ -181,7 +181,8 @@ internal sealed class ControlChannel : IAsyncDisposable
     /// <summary>
     /// Registers the client again on a new stream, with <paramref name="token"/> or the one held now,
     /// and closes the old one once the new one is registered: the client stays reachable throughout.
-    /// A refusal leaves the old stream, and the registration it holds, as they were.
+    /// A refusal leaves the old stream, and the registration it holds, as they were. When the old stream
+    /// was lost meanwhile, and the loss logged, this is its return: it is said, and <see cref="Reopened"/> run.
     /// </summary>
     public async Task ReplaceAsync(string? token, CancellationToken cancellationToken)
     {
@@ -194,6 +195,9 @@ internal sealed class ControlChannel : IAsyncDisposable
             await stream.DisposeAsync();
             throw new InvalidOperationException("The stream was lost while it was being replaced.");
         }
+
+        // Settled by the installation: a stream that is no longer the client's announces nothing.
+        if (old.LossAnnounced) await AnnounceReturnAsync(old);
     }
 
     /// <summary>
@@ -492,6 +496,7 @@ internal sealed class ControlChannel : IAsyncDisposable
             // A hub that ends the stream on purpose (a token that ran out) is no exception: nothing else
             // would bring the client back.
             _logger.LogWarning("The stream of events from the hub ended ({Why}). Opening it again.", why);
+            stream.LossAnnounced = true;
             _reopening = ReopenAsync(stream, _lifetime.Token);
         }
     }
@@ -515,8 +520,15 @@ internal sealed class ControlChannel : IAsyncDisposable
             }
             catch (Exception ex)
             {
-                _logger.LogWarning("Could not open the stream of events again, next attempt in at most {Delay}s: {Message}",
-                    ceiling.TotalSeconds, ex.Message);
+                lock (_lock)
+                {
+                    // Under the lock, so that no failure is logged after the return a replacement announced.
+                    if (!ReferenceEquals(_current, lost)) return;
+
+                    _logger.LogWarning("Could not open the stream of events again, next attempt in at most {Delay}s: {Message}",
+                        ceiling.TotalSeconds, ex.Message);
+                }
+
                 failures++;
             }
         }
@@ -551,6 +563,11 @@ internal sealed class ControlChannel : IAsyncDisposable
             _reopenTurn.Release();
         }
 
+        await AnnounceReturnAsync(lost);
+    }
+
+    private async Task AnnounceReturnAsync(EventStream lost)
+    {
         _logger.LogInformation("The stream of events from the hub is back.");
         if (Reopened is { } reopened) await reopened(lost.Cookies);
     }
@@ -728,6 +745,9 @@ internal sealed class ControlChannel : IAsyncDisposable
         public Task? Reading { get; set; }
 
         public volatile bool Replaced;
+
+        /// <summary>Set under the channel's lock, with the warning that says the stream was lost.</summary>
+        public bool LossAnnounced { get; set; }
 
         public volatile bool Ended;
 
