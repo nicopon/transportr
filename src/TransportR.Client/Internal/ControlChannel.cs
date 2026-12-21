@@ -57,6 +57,7 @@ internal sealed class ControlChannel : IAsyncDisposable
     private readonly ClientOptions _options;
     private readonly ILogger _logger;
     private readonly Func<CancellationToken, Task<string>>? _tokenProvider;
+    private readonly Action<string>? _forgetToken;
     private readonly TimeProvider _time;
     private readonly CookieContainer _cookies = new();
 
@@ -74,6 +75,9 @@ internal sealed class ControlChannel : IAsyncDisposable
     private IReadOnlyList<string>? _groups;
     private bool _disposed;
 
+    /// <param name="forgetToken">
+    /// Tells a <paramref name="tokenProvider"/> that caches not to hand out again a token the hub refused.
+    /// </param>
     public ControlChannel(
         string hubUrl,
         Guid clientId,
@@ -81,7 +85,8 @@ internal sealed class ControlChannel : IAsyncDisposable
         ClientOptions options,
         ILogger logger,
         string? initialAccessToken = null,
-        Func<CancellationToken, Task<string>>? tokenProvider = null)
+        Func<CancellationToken, Task<string>>? tokenProvider = null,
+        Action<string>? forgetToken = null)
     {
         var root = hubUrl.TrimEnd('/');
         ClientId = clientId;
@@ -92,6 +97,7 @@ internal sealed class ControlChannel : IAsyncDisposable
         _logger = logger;
         _time = options.TimeProvider;
         _tokenProvider = tokenProvider;
+        _forgetToken = forgetToken;
         if (initialAccessToken != null) _token = new HeldToken(initialAccessToken, options.TokenRefreshThreshold, _time);
     }
 
@@ -361,6 +367,10 @@ internal sealed class ControlChannel : IAsyncDisposable
         }
     }
 
+    /// <param name="forceRefresh">
+    /// Asks for another token than the one held, which the hub refused. The one held is still returned when
+    /// no other can be had.
+    /// </param>
     public async Task<string?> GetAccessTokenAsync(bool forceRefresh = false, CancellationToken cancellationToken = default)
     {
         var held = _token;
@@ -371,6 +381,7 @@ internal sealed class ControlChannel : IAsyncDisposable
             try
             {
                 _logger.LogDebug("Acquiring token (Force={Force})...", forceRefresh);
+                if (forceRefresh && held != null) _forgetToken?.Invoke(held.Value);
                 await AcquireTokenAsync(cancellationToken);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
