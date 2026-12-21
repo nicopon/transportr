@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using TransportR.Client.Auth;
 using TransportR.Client.Builder;
 using TransportR.Client.Internal;
 
@@ -288,7 +289,7 @@ public sealed class TransportRClientBuilder<T>
     /// the builder's logger factory, and its time provider.
     /// </summary>
     internal TransportRClientBuilder<T> WithTokenProviderFactory(
-        Func<HttpMessageHandler, ILoggerFactory, TimeProvider, (Func<CancellationToken, Task<string>> Provider, IDisposable? Lifetime)> factory)
+        Func<HttpMessageHandler, ILoggerFactory, TimeProvider, ClientCredentialsTokenProvider> factory)
     {
         _state.SetTokenProviderFactory(factory);
         return this;

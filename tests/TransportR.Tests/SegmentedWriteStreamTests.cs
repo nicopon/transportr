@@ -99,6 +99,49 @@ public class SegmentedWriteStreamTests
         Assert.Equal((0L, "abc", "Bearer renewed"), (hub.Segments[1].Offset, hub.Segments[1].Body, hub.Segments[1].Authorization));
     }
 
+    /// <summary>
+    /// A segment the hub holds at its bound goes again for as long as the peer reads slowly. The token
+    /// renewed after a refusal is the one held from then on: asking for another at each of those would
+    /// turn a slow peer into a load on the identity provider.
+    /// </summary>
+    [Fact]
+    public async Task ASegmentRefusedForItsToken_ThenHeldAtTheHubsBound_AsksForOneRenewedToken()
+    {
+        var hub = new ScriptedHub();
+        hub.Answers.Enqueue(_ => new HttpResponseMessage(HttpStatusCode.Unauthorized));
+        for (var relayed = 1; relayed <= 3; relayed++)
+        {
+            var upTo = relayed;
+            hub.Answers.Enqueue(_ => TestHelpers.Segments.Answer(HttpStatusCode.Accepted, upTo));
+        }
+
+        var transport = new Transport(hub);
+        var stream = Open(transport);
+
+        await WriteAsync(stream, "abcd");
+        await stream.FlushAsync();
+
+        Assert.Equal([0L, 0L, 1L, 2L, 3L], hub.Segments.Select(s => s.Offset));
+        Assert.Equal([false, true, false, false, false], transport.Asked);
+    }
+
+    /// <summary>A second refusal ends the attempt, however far the segment went in between.</summary>
+    [Fact]
+    public async Task ASegmentRefusedAgainAfterItWasHeld_EndsTheAttempt_AsRetryable()
+    {
+        var hub = new ScriptedHub();
+        hub.Answers.Enqueue(_ => new HttpResponseMessage(HttpStatusCode.Unauthorized));
+        hub.Answers.Enqueue(_ => TestHelpers.Segments.Answer(HttpStatusCode.Accepted, 1));
+        hub.Answers.Enqueue(_ => new HttpResponseMessage(HttpStatusCode.Unauthorized));
+        var stream = Open(hub);
+
+        await WriteAsync(stream, "abc");
+        var refused = await Assert.ThrowsAsync<StreamRefusedException>(() => stream.FlushAsync());
+
+        Assert.Equal(StreamOutcome.Retryable, refused.Outcome);
+        Assert.Equal(3, hub.Segments.Count);
+    }
+
     [Fact]
     public async Task ASegmentRefusedForItsTokenTwice_EndsTheAttempt_AsRetryable()
     {
@@ -247,7 +290,13 @@ public class SegmentedWriteStreamTests
     {
         public HttpClient HttpClient { get; } = new(hub);
 
-        public Task<string?> GetAccessTokenAsync(bool forceRefresh = false, CancellationToken cancellationToken = default) =>
-            Task.FromResult<string?>(forceRefresh ? "renewed" : "initial");
+        /// <summary>Each request for a token, true where it asked for another than the one held.</summary>
+        public List<bool> Asked { get; } = [];
+
+        public Task<string?> GetAccessTokenAsync(bool forceRefresh = false, CancellationToken cancellationToken = default)
+        {
+            Asked.Add(forceRefresh);
+            return Task.FromResult<string?>(forceRefresh ? "renewed" : "initial");
+        }
     }
 }

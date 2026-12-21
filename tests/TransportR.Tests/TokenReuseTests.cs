@@ -2,9 +2,11 @@ using System.Net;
 using System.Net.Http.Json;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
+using TransportR.Client;
 using TransportR.Client.Auth;
 using TransportR.Client.Configuration;
 using TransportR.Client.Internal;
+using TransportR.Serialization.MessagePack;
 using TransportR.Tests.Infrastructure;
 
 namespace TransportR.Tests;
@@ -73,6 +75,83 @@ public class TokenReuseTests
         current = StubJwt.Create("new", Start.UtcDateTime.AddMinutes(120), "group");
         for (var i = 0; i < 3; i++) Assert.Equal(current, await channel.GetAccessTokenAsync());
         Assert.Equal(5, asked);
+    }
+
+    /// <summary>
+    /// A hub can refuse a token that is not due: revoked, or signed with a key since withdrawn. What asks
+    /// for another after a 401 must get another, and not the one the cache of
+    /// <c>WithClientCredentials</c> would hand out until it is due.
+    /// </summary>
+    [Theory]
+    [InlineData("items")]
+    [InlineData("bytes")]
+    public async Task ATokenTheHubRefused_IsNotHandedOutAgain_ByWithClientCredentials(string client)
+    {
+        var issued = 0;
+        var idp = new HttpClient(new IdentityProvider(
+            () => StubJwt.Create($"token-{++issued}", DateTime.UtcNow.AddMinutes(60), "group")));
+        var (channel, disposable) = Build(client, idp);
+        await using var _ = disposable;
+
+        var refused = await channel.GetAccessTokenAsync();
+        var renewed = await channel.GetAccessTokenAsync(forceRefresh: true);
+
+        Assert.NotEqual(refused, renewed);
+        Assert.Equal(renewed, await channel.GetAccessTokenAsync());
+        Assert.Equal(2, issued);
+    }
+
+    /// <summary>An identity provider out of reach when a token is refused costs that token's renewal, not the next one's.</summary>
+    [Fact]
+    public async Task ATokenTheHubRefused_WhileTheIdentityProviderIsDown_IsReplacedOnceItAnswers()
+    {
+        var issued = 0;
+        var down = false;
+        var idp = new HttpClient(new IdentityProvider(() => down
+            ? throw new HttpRequestException("The identity provider is down.")
+            : StubJwt.Create($"token-{++issued}", DateTime.UtcNow.AddMinutes(60), "group")));
+        var (channel, disposable) = Build("items", idp);
+        await using var _ = disposable;
+        var refused = await channel.GetAccessTokenAsync();
+
+        down = true;
+        Assert.Equal(refused, await channel.GetAccessTokenAsync(forceRefresh: true));
+
+        down = false;
+        Assert.NotEqual(refused, await channel.GetAccessTokenAsync(forceRefresh: true));
+    }
+
+    /// <summary>Two streams refused on the same token ask one after the other: the second keeps what the first obtained.</summary>
+    [Fact]
+    public async Task ForgettingAToken_KeepsOneObtainedSince()
+    {
+        var issued = 0;
+        using var credentials = new ClientCredentialsTokenProvider(
+            new ClientCredentialsOptions { TokenEndpoint = "http://idp/connect/token", ClientId = "id", ClientSecret = "secret" },
+            httpClient: new HttpClient(new IdentityProvider(
+                () => StubJwt.Create($"token-{++issued}", DateTime.UtcNow.AddMinutes(60), "group"))));
+        var refused = await credentials.GetTokenAsync();
+
+        credentials.Forget(refused);
+        var renewed = await credentials.GetTokenAsync();
+        credentials.Forget(refused);
+
+        Assert.Equal(renewed, await credentials.GetTokenAsync());
+        Assert.Equal(2, issued);
+    }
+
+    private static (ControlChannel Channel, IAsyncDisposable Client) Build(string client, HttpClient idp)
+    {
+        if (client == "bytes")
+        {
+            var bytes = new ByteStreamClientBuilder(4096).WithUrl("http://hub")
+                .WithClientCredentials("http://idp/connect/token", "id", "secret", httpClient: idp).Build();
+            return (bytes.Channel, bytes);
+        }
+
+        var items = new TransportRClientBuilder<string>().WithUrl("http://hub").WithMessagePackSerialization()
+            .WithClientCredentials("http://idp/connect/token", "id", "secret", httpClient: idp).Build();
+        return (items.Channel, items);
     }
 
     private static ControlChannel ChannelOver(TimeProvider clock, Func<string> issue) =>

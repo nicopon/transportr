@@ -2,6 +2,7 @@ using System.Net;
 using System.Security.Cryptography;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using TransportR.Client.Auth;
 using TransportR.Client.Configuration;
 using TransportR.Client.Internal;
 using TransportR.Protocol;
@@ -37,7 +38,7 @@ internal sealed class ClientBuilderState
     private TimeProvider? _timeProvider;
     private string? _accessToken;
     private Func<CancellationToken, Task<string>>? _tokenProvider;
-    private Func<HttpMessageHandler, ILoggerFactory, TimeProvider, (Func<CancellationToken, Task<string>> Provider, IDisposable? Lifetime)>? _tokenProviderFactory;
+    private Func<HttpMessageHandler, ILoggerFactory, TimeProvider, ClientCredentialsTokenProvider>? _tokenProviderFactory;
     private Action<SocketsHttpHandler>? _configureHttpHandler;
     private HttpMessageHandler? _customHttpHandler;
     private bool _disposeHttpHandler;
@@ -134,7 +135,7 @@ internal sealed class ClientBuilderState
         _tokenProviderFactory = null;
     }
 
-    public void SetTokenProviderFactory(Func<HttpMessageHandler, ILoggerFactory, TimeProvider, (Func<CancellationToken, Task<string>> Provider, IDisposable? Lifetime)> factory)
+    public void SetTokenProviderFactory(Func<HttpMessageHandler, ILoggerFactory, TimeProvider, ClientCredentialsTokenProvider> factory)
     {
         _tokenProviderFactory = factory;
         _tokenProvider = null;
@@ -259,7 +260,7 @@ internal sealed class ClientBuilderState
             Timeout = Timeout.InfiniteTimeSpan
         };
 
-        var resolvedTokenProvider = _tokenProviderFactory?.Invoke(httpHandler, loggerFactory, timeProvider);
+        var credentials = _tokenProviderFactory?.Invoke(httpHandler, loggerFactory, timeProvider);
         var channel = new ControlChannel(
             hubUrl,
             _clientId ?? Guid.NewGuid(),
@@ -267,9 +268,10 @@ internal sealed class ClientBuilderState
             options,
             loggerFactory.CreateLogger<ControlChannel>(),
             _accessToken,
-            resolvedTokenProvider?.Provider ?? _tokenProvider);
+            credentials?.AsTokenProvider() ?? _tokenProvider,
+            credentials is null ? null : credentials.Forget);
 
-        return new ClientWiring(channel, options, dataUrl, httpClient, resolvedTokenProvider?.Lifetime);
+        return new ClientWiring(channel, options, dataUrl, httpClient, credentials);
     }
 
     private static void ValidateHandlerChain(HttpMessageHandler handler)

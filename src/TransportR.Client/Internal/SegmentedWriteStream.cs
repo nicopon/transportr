@@ -90,13 +90,15 @@ internal sealed class SegmentedWriteStream : WriteStream
         var buffer = _buffer ?? throw new ObjectDisposedException(nameof(SegmentedWriteStream));
         var relayed = 0;
         var refreshed = false;
+        var askAnother = false;
         while (true)
         {
             var offset = _offset + relayed;
             using var request = _newRequest(Query(offset, final));
             request.Content = new ReadOnlyMemoryContent(buffer.AsMemory(relayed, _count - relayed));
 
-            var token = await _transport.GetAccessTokenAsync(refreshed, cancellationToken).ConfigureAwait(false);
+            var token = await _transport.GetAccessTokenAsync(askAnother, cancellationToken).ConfigureAwait(false);
+            askAnother = false;
             if (!string.IsNullOrEmpty(token))
             {
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
@@ -119,6 +121,7 @@ internal sealed class SegmentedWriteStream : WriteStream
                     // A refused segment took nothing: it goes again, at the same offset.
                     _logger.LogWarning("Stream Unauthorized (401). Refreshing token and retrying...");
                     refreshed = true;
+                    askAnother = true;
                     continue;
                 case HttpStatusCode.Unauthorized:
                     throw new StreamRefusedException(StreamOutcome.Retryable, "Unauthorized (401) - Check credentials");

@@ -87,6 +87,15 @@ internal class ClientCredentialsTokenProvider : IDisposable
         _cached is { } held && _time.GetUtcNow().UtcDateTime < held.RenewalDue ? held.Value : null;
 
     /// <summary>
+    /// Stops handing out <paramref name="token"/>, which the hub refused: the next request asks the identity
+    /// provider, however long the token still had. One obtained since is kept.
+    /// </summary>
+    public void Forget(string token)
+    {
+        if (_cached is { } held && held.Value == token) Interlocked.CompareExchange(ref _cached, null, held);
+    }
+
+    /// <summary>
     /// Gets the token provider delegate for use with TransportRClient.
     /// </summary>
     public Func<CancellationToken, Task<string>> AsTokenProvider() => GetTokenAsync;
