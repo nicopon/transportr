@@ -36,6 +36,12 @@ internal class DataSessionStateMachine
     /// </summary>
     public bool IsCompleting => _currentState == SessionState.ReceiverCompleteReceived;
 
+    /// <summary>
+    /// True once nothing more will happen to the session, which includes one released before it could
+    /// reach an outcome: whoever waits on an outcome waits on this, and reads the state for what it was.
+    /// </summary>
+    public bool IsStopped => IsFinal(_currentState);
+
     public DataSessionStateMachine(string transferId, ILogger logger)
     {
         _transferId = transferId;
