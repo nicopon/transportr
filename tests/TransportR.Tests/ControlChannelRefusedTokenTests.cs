@@ -150,6 +150,48 @@ public class ControlChannelRefusedTokenTests
         Assert.Equal([("GET api/client/events", 1, 401), ("GET api/client/events", 2, 0)], node.Seen.Take(2));
     }
 
+    /// <summary>The token the stream opened with is refused by the first renewal, which presents it.</summary>
+    [Theory]
+    [InlineData("provider")]
+    [InlineData("credentials")]
+    public async Task ARenewalRefused_PresentsAnotherToken(string kind)
+    {
+        await using var node = await Node.StartAsync(kind, connect: false, refuseOnceOpen: true);
+        await node.Client.ConnectAsync().WaitAsync(Bound);
+
+        await UntilAsync(() => node.Seen.Contains(("PUT api/client/token", 2, 0)), "the renewal kept presenting the refused token");
+
+        Assert.Single(node.Seen, s => s.Status == 401);
+        Assert.True(node.Client.Channel.IsOpen);
+    }
+
+    /// <summary>The token a renewal brings is itself the refused one.</summary>
+    [Theory]
+    [InlineData("provider")]
+    [InlineData("credentials")]
+    public async Task ARenewalThatBringsARefusedToken_PresentsTheNextOne_BeforeTheStreamCloses(string kind)
+    {
+        await using var node = await Node.StartAsync(kind, refuseNumber: 2, firstLifetime: 10);
+
+        await UntilAsync(() => node.Seen.Contains(("PUT api/client/token", 3, 0)), "the renewal kept presenting the refused token");
+
+        Assert.False(node.Log.Has(LogLevel.Warning, "The stream of events from the hub ended"));
+    }
+
+    /// <summary>A hub can refuse a good token for a while: with no other to be had, the same one is presented again.</summary>
+    [Fact]
+    public async Task ARenewalRefused_WithNoOtherToken_PresentsTheSameOneAgain()
+    {
+        await using var node = await Node.StartAsync("provider", connect: false, refuseOnceOpen: true);
+        node.Same = true;
+        await node.Client.ConnectAsync().WaitAsync(Bound);
+        await UntilAsync(() => node.Seen.Contains(("PUT api/client/token", 1, 401)), "the first renewal was not refused");
+
+        node.Gate.Refused.Clear();
+
+        await UntilAsync(() => node.Seen.Contains(("PUT api/client/token", 1, 0)), "the renewal gave up");
+    }
+
     private static async Task UntilAsync(Func<bool> condition, string otherwise)
     {
         var deadline = DateTime.UtcNow + Bound;

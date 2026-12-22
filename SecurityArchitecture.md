@@ -158,6 +158,7 @@ A client keeps the hub holding a token that has not run out, and the hub closes 
   3. A failed attempt keeps the old token and is retried, with growing and jittered delays, until the expiry. A
      provider that hands back the token it gave before (a caching one) is asked again.
 
+     A `401` drops the token: the next attempt presents another one, or the same one when the provider has no other.
 
   The first renewal presents the token held just after `ConnectAsync` returns. A right the host withdraws in between
   is applied by it, and a withdrawal that leaves no group closes the stream then.
