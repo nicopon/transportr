@@ -109,14 +109,26 @@ public abstract class ByteSend : Transfer, IAsyncDisposable
     /// </summary>
     /// <param name="cancellationToken">Token to cancel the completion wait.</param>
     /// <remarks>
+    /// <para>
     /// Returning normally is the success signal, and the only one: there is no counter a caller can
     /// compare after the fact to learn whether the receiver got everything.
+    /// </para>
+    /// <para>
+    /// After a normal return, every further call returns at once, on a released handle and with a
+    /// token already cancelled alike.
+    /// </para>
+    /// <para>
+    /// Cancelling a call does not end the transfer: nothing more can be sent on it, and another call
+    /// resumes the wait. One call waits at a time.
+    /// </para>
     /// </remarks>
     /// <exception cref="TransferFailedException">
     /// The receiver stopped acknowledging for the client's acknowledgement timeout
     /// (<see cref="ByteStreamClientBuilder.WithAcknowledgementTimeout"/>, 60 s by default), or the
-    /// session failed. The handle is dead; dispose it.
+    /// session failed. The handle is dead; dispose it. Every further call throws this again, in the
+    /// same category.
     /// </exception>
+    /// <exception cref="InvalidOperationException">Another call is still waiting on this transfer.</exception>
     public abstract Task CompleteAsync(CancellationToken cancellationToken = default);
 
     /// <summary>

@@ -256,6 +256,9 @@ internal class DataSession : IDataSession
 
     private int _completeStarted;
 
+    /// <summary>Held by the one <see cref="CompleteAsync"/> running the closing sequence.</summary>
+    private int _completeRunning;
+
     /// <summary>
     /// What a send made once <see cref="CompleteAsync"/> has begun is answered with, or null when the
     /// send may go on. The accumulators are gone, or about to be, and a send they no longer see is
@@ -380,13 +383,34 @@ internal class DataSession : IDataSession
 
     public async Task CompleteAsync(CancellationToken cancellationToken = default)
     {
-        // A released session has nothing left to complete, and draining an accumulator that is
-        // already gone raises a disposal error the caller can do nothing with.
-        if (_fsm.CurrentState == SessionState.Disposed)
+        // Claimed before the state is read: only the holder of the claim completes a sender's session,
+        // so the closing sequence never starts on a transfer another call has just completed.
+        var claimed = Interlocked.CompareExchange(ref _completeRunning, 1, 0) == 0;
+        try
         {
-            throw new TransferFailedException(TransferId, TransferFailureCategory.HandleReleased, ReleasedBeforeCompletion);
-        }
+            // A settled transfer answers every call, whatever its token and whoever else is waiting:
+            // one that arrived stays arrived, released since or not.
+            if (_fsm.CurrentState == SessionState.Completed) return;
 
+            // Draining an accumulator already given up would raise an error the caller can do
+            // nothing with.
+            if (HasFailedOrBeenReleased) throw FailureOfStoppedSession();
+
+            if (!claimed)
+            {
+                throw new InvalidOperationException("CompleteAsync is already waiting on this transfer.");
+            }
+
+            await RunCompletionAsync(cancellationToken);
+        }
+        finally
+        {
+            if (claimed) Volatile.Write(ref _completeRunning, 0);
+        }
+    }
+
+    private async Task RunCompletionAsync(CancellationToken cancellationToken)
+    {
         Volatile.Write(ref _completeStarted, 1);
 
         // The partial batch handed off here takes a slot like any other, so a full window parks this
