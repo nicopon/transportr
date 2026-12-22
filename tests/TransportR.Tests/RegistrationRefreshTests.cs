@@ -135,8 +135,8 @@ public class RegistrationRefreshTests
     {
         await using var node = await Node.StartAsync(["alpha"]);
 
-        // The host's authentication turns a token past its expiry away.
-        node.Tokens.NextIsExpired = true;
+        // The host's authentication turns a token past its expiry away, and the one asked for in its place too.
+        node.Tokens.Expired = true;
         await Assert.ThrowsAsync<HttpRequestException>(() => node.Client.RefreshRegistrationAsync());
 
         var after = await node.RegistrationAsync();
@@ -464,17 +464,16 @@ public class RegistrationRefreshTests
 
         public Exception? Failure { get; set; }
 
-        public bool NextIsExpired { get; set; }
+        public bool Expired { get; set; }
 
         public Task<string> GetAsync(CancellationToken cancellationToken = default)
         {
             if (Failure is { } failure) throw failure;
 
             var opening = Interlocked.Increment(ref _calls) == 1;
-            var lifetime = NextIsExpired ? TimeSpan.FromSeconds(-5)
+            var lifetime = Expired ? TimeSpan.FromSeconds(-5)
                 : opening ? _opening
                 : TimeSpan.FromHours(1);
-            NextIsExpired = false;
             return Task.FromResult(StubJwt.Create(_subject, DateTime.UtcNow + lifetime, opening ? _openingGroups : _groups));
         }
     }

@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using Microsoft.Extensions.Logging;
@@ -15,7 +16,8 @@ namespace TransportR.Client.Internal;
 /// not from the presence heartbeat, so a short-lived token does not depend on how often that beats.
 /// A failed attempt (no token from the provider, the same one again, a refusal, a hub out of reach)
 /// leaves the old token in place and is tried again with a growing, jittered delay until the token
-/// the hub holds has run out. After that the connection is the hub's to close, and the restart
+/// the hub holds has run out. A token refused with a 401 is replaced for the next attempt when the
+/// provider has another. After that the connection is the hub's to close, and the restart
 /// that follows registers the client again and starts this over.
 /// </para>
 /// <para>
@@ -47,6 +49,7 @@ internal sealed class TokenRenewer : IAsyncDisposable
 
     // Touched by the loop only.
     private string? _pending;
+    private string? _refused;
     private string? _accepted;
     private DateTime? _heldExpiry;
     private int _unchanged;
@@ -251,6 +254,12 @@ internal sealed class TokenRenewer : IAsyncDisposable
     {
         var token = requested ?? _pending;
 
+        // The refused one again when no other can be had: a hub may refuse a good token for a while.
+        if (token == null && _refused != null)
+        {
+            token = await _tokens.ReplaceRefusedTokenAsync(_refused, ct) ?? _refused;
+        }
+
         if (token == null && pushCurrent)
         {
             token = await _tokens.GetAccessTokenAsync(cancellationToken: ct);
@@ -286,6 +295,7 @@ internal sealed class TokenRenewer : IAsyncDisposable
 
         _unchanged = 0;
         _pending = token;
+        _refused = null;
         return await PushAsync(token, ct);
     }
 
@@ -304,6 +314,12 @@ internal sealed class TokenRenewer : IAsyncDisposable
             if (!response.IsSuccessStatusCode)
             {
                 _logger.LogWarning("Token renewal refused by the hub with {Status}. The old token stays in place.", (int)response.StatusCode);
+
+                if (response.StatusCode == HttpStatusCode.Unauthorized)
+                {
+                    _refused = token;
+                    _pending = null;
+                }
 
                 // A token past its own expiry cannot be accepted by anyone; asking the provider again is the way on.
                 if (JwtHelper.ExtractExpiry(token) is { } own && own <= _time.GetUtcNow().UtcDateTime) _pending = null;

@@ -63,6 +63,9 @@ internal sealed class ControlChannel : IAsyncDisposable
 
     private volatile HeldToken? _token;
 
+    // One replacement of a refused token at a time: requests refused together take the one the first obtained.
+    private readonly SemaphoreSlim _refusedTurn = new(1, 1);
+
     private readonly CancellationTokenSource _lifetime = new();
     private readonly object _lock = new();
 
@@ -129,6 +132,9 @@ internal sealed class ControlChannel : IAsyncDisposable
 
     public Func<CancellationToken, Task<string>>? TokenProvider => _tokenProvider;
 
+    /// <summary>The token held now, whatever it is worth.</summary>
+    public string? HeldTokenValue => _token?.Value;
+
     /// <summary>The expiry the current token declares, when this client can read it.</summary>
     public DateTime? TokenExpiry => _token?.Expiry;
 
@@ -164,9 +170,11 @@ internal sealed class ControlChannel : IAsyncDisposable
         var delay = FirstOpenDelay;
         for (var attempt = 1; ; attempt++)
         {
+            string? token = null;
             try
             {
-                var stream = await OpenStreamAsync(await GetAccessTokenAsync(cancellationToken: cancellationToken), cancellationToken);
+                token = await GetAccessTokenAsync(cancellationToken: cancellationToken);
+                var stream = await OpenStreamAsync(token, cancellationToken);
                 if (!Install(stream, expected: null))
                 {
                     await stream.DisposeAsync();
@@ -175,7 +183,7 @@ internal sealed class ControlChannel : IAsyncDisposable
 
                 return;
             }
-            catch (Exception ex) when (attempt < FirstOpenAttempts && IsTransient(ex) && !cancellationToken.IsCancellationRequested)
+            catch (Exception ex) when (attempt < FirstOpenAttempts && IsTransient(ex) && !IsRefusal(ex, token) && !cancellationToken.IsCancellationRequested)
             {
                 _logger.LogWarning("Connection attempt {Attempt}/{MaxRetries} failed, retrying in {Delay}ms: {Message}",
                     attempt, FirstOpenAttempts, delay.TotalMilliseconds, ex.Message);
@@ -245,36 +253,62 @@ internal sealed class ControlChannel : IAsyncDisposable
 
     /// <summary>
     /// Sends a request under the client's path, <c>{ClientBase}/{clientId}/{path}</c>, with
-    /// <paramref name="body"/> as JSON.
+    /// <paramref name="body"/> as JSON. Refused with a 401, it is sent again with another token, once,
+    /// when one can be had: the host's authentication answers that 401 before the hub's route runs, so
+    /// a <c>POST</c> is not carried out twice.
     /// </summary>
     /// <param name="affinity">
     /// The cookies of the transfer it is about; null for the client's own, which a response may update.
     /// </param>
-    public Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, object? body, string? affinity, CancellationToken cancellationToken)
+    public async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, object? body, string? affinity, CancellationToken cancellationToken)
     {
-        var request = new HttpRequestMessage(method, $"{_clientUrl}/{path}");
-        if (body != null)
+        var token = await GetAccessTokenAsync(cancellationToken: cancellationToken);
+        var response = await SendAsync(NewRequest(method, path, body, token), affinity, cancellationToken);
+        if (response.StatusCode != HttpStatusCode.Unauthorized) return response;
+
+        string? another;
+        try
         {
-            request.Content = JsonContent.Create(body, body.GetType(), options: ControlPlane.Json);
+            another = await ReplaceRefusedTokenAsync(token, cancellationToken);
+        }
+        catch
+        {
+            response.Dispose();
+            throw;
         }
 
-        return SendAsync(request, affinity, cancellationToken);
+        if (another == null) return response;
+
+        response.Dispose();
+        return await SendAsync(NewRequest(method, path, body, another), affinity, cancellationToken);
     }
 
     /// <summary>
-    /// Sends <paramref name="request"/> over HTTP/1.1, with the token held now unless it carries one,
-    /// and with <paramref name="affinity"/> or the client's own cookies. The request is disposed.
+    /// Sends <paramref name="request"/> once over HTTP/1.1, with the token it carries and with
+    /// <paramref name="affinity"/> or the client's own cookies. The request is disposed.
     /// </summary>
     public async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, string? affinity, CancellationToken cancellationToken)
     {
         using (request)
         {
-            await PrepareAsync(request, affinity ?? CookieHeader(), cancellationToken);
+            Prepare(request, affinity ?? CookieHeader());
 
             var response = await _http.SendAsync(request, cancellationToken);
             if (affinity == null) Absorb(response);
             return response;
         }
+    }
+
+    private HttpRequestMessage NewRequest(HttpMethod method, string path, object? body, string? token)
+    {
+        var request = new HttpRequestMessage(method, UrlOf(path));
+        if (!string.IsNullOrEmpty(token)) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        if (body != null)
+        {
+            request.Content = JsonContent.Create(body, body.GetType(), options: ControlPlane.Json);
+        }
+
+        return request;
     }
 
     /// <summary>The path of a request under the client's own, for a caller that builds the request itself.</summary>
@@ -408,6 +442,35 @@ internal sealed class ControlChannel : IAsyncDisposable
 
         _logger.LogDebug("Token acquired, new expiry: {Expiry}", TokenExpiry?.ToString("u") ?? "unknown");
         return token;
+    }
+
+    /// <summary>
+    /// Another token than <paramref name="refused"/>, which the hub answered with a 401: the one held when it
+    /// has been replaced since, or else one asked of the provider. Null when no other can be had.
+    /// </summary>
+    public async Task<string?> ReplaceRefusedTokenAsync(string? refused, CancellationToken cancellationToken)
+    {
+        if (_tokenProvider == null || string.IsNullOrEmpty(refused)) return null;
+
+        await _refusedTurn.WaitAsync(cancellationToken);
+        try
+        {
+            if (_token?.Value is { Length: > 0 } held && held != refused) return held;
+
+            _logger.LogWarning("The hub refused the token (401). Asking the token provider for another...");
+            _forgetToken?.Invoke(refused);
+            var token = await AcquireTokenAsync(cancellationToken);
+            return string.IsNullOrEmpty(token) || token == refused ? null : token;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "Failed to acquire another token than the one the hub refused");
+            return null;
+        }
+        finally
+        {
+            _refusedTurn.Release();
+        }
     }
 
     public async ValueTask DisposeAsync()
@@ -597,15 +660,31 @@ internal sealed class ControlChannel : IAsyncDisposable
     }
 
     /// <summary>
-    /// Opens a stream and waits for the hub to register the client on it.
+    /// Opens a stream and waits for the hub to register the client on it. Refused with a 401, it is tried
+    /// with another token, once, when one can be had.
     /// </summary>
+    private async Task<EventStream> OpenStreamAsync(string? token, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await OpenStreamWithAffinityAsync(token, cancellationToken);
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            if (await ReplaceRefusedTokenAsync(token, cancellationToken) is not { } another) throw;
+
+            return await OpenStreamWithAffinityAsync(another, cancellationToken);
+        }
+    }
+
+    /// <summary>Opens a stream carrying the cookies a proxy with affinity gives the client.</summary>
     /// <remarks>
     /// A proxy with affinity gives a client its cookie on the response to a request that carried none,
     /// while the hub, which read the request, registered the client without it, and nobody could be
     /// sent to that client's instance. So a stream whose response changed the cookies is opened once
     /// more, carrying them. Once: a proxy that sets a new cookie on every response is not followed.
     /// </remarks>
-    private async Task<EventStream> OpenStreamAsync(string? token, CancellationToken cancellationToken)
+    private async Task<EventStream> OpenStreamWithAffinityAsync(string? token, CancellationToken cancellationToken)
     {
         var sent = CookieHeader();
         var stream = await OpenStreamOnceAsync(token, sent, cancellationToken);
@@ -645,7 +724,7 @@ internal sealed class ControlChannel : IAsyncDisposable
         HttpResponseMessage? response = null;
         try
         {
-            await PrepareAsync(request, cookies, cancel.Token);
+            Prepare(request, cookies);
             cancel.CancelAfter(StreamSilenceLimit);
 
             response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancel.Token);
@@ -680,17 +759,12 @@ internal sealed class ControlChannel : IAsyncDisposable
         }
     }
 
-    private async Task PrepareAsync(HttpRequestMessage request, string? cookies, CancellationToken cancellationToken)
+    private static void Prepare(HttpRequestMessage request, string? cookies)
     {
         // HTTP/1.1, as on the data plane: a proxy that buffers or multiplexes HTTP/2 has not been tried
         // with the stream.
         request.Version = HttpVersion.Version11;
         request.VersionPolicy = HttpVersionPolicy.RequestVersionExact;
-
-        if (request.Headers.Authorization == null && await GetAccessTokenAsync(cancellationToken: cancellationToken) is { Length: > 0 } token)
-        {
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        }
 
         if (!string.IsNullOrEmpty(cookies))
         {
@@ -717,6 +791,11 @@ internal sealed class ControlChannel : IAsyncDisposable
     }
 
     private static bool IsTransient(Exception ex) => ex is HttpRequestException or IOException or OperationCanceledException;
+
+    // A 401 to a request that went without a token, its provider having failed, refuses nothing: the
+    // provider may answer the next attempt.
+    private bool IsRefusal(Exception ex, string? token) =>
+        ex is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized } && (_tokenProvider == null || !string.IsNullOrEmpty(token));
 
     private static void CancelQuietly(CancellationTokenSource cts)
     {
