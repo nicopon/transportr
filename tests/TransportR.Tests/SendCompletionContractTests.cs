@@ -78,7 +78,8 @@ public class SendCompletionContractTests
         await cancel.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.WaitAsync(Bound));
         Assert.Equal(fullWindow, !pair.SentComplete);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => pair.SendAsync(5, 1));
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => pair.SendAsync(5, 1));
+        Assert.StartsWith("Completion of the transfer has begun", refused.Message);
 
         var consumer = pair.ReceiveAllAsync();
         await pair.CompleteAsync(default).WaitAsync(Bound);

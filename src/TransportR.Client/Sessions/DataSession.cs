@@ -273,7 +273,7 @@ internal class DataSession : IDataSession
             return null;
         }
 
-        return Task.FromException(new InvalidOperationException("The transfer was completed: nothing can be sent on it any more."));
+        return Task.FromException(new InvalidOperationException("Completion of the transfer has begun: nothing can be sent on it any more."));
     }
 
     /// <summary>
