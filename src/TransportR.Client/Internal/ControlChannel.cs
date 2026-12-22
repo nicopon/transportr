@@ -170,9 +170,11 @@ internal sealed class ControlChannel : IAsyncDisposable
         var delay = FirstOpenDelay;
         for (var attempt = 1; ; attempt++)
         {
+            string? token = null;
             try
             {
-                var stream = await OpenStreamAsync(await GetAccessTokenAsync(cancellationToken: cancellationToken), cancellationToken);
+                token = await GetAccessTokenAsync(cancellationToken: cancellationToken);
+                var stream = await OpenStreamAsync(token, cancellationToken);
                 if (!Install(stream, expected: null))
                 {
                     await stream.DisposeAsync();
@@ -181,7 +183,7 @@ internal sealed class ControlChannel : IAsyncDisposable
 
                 return;
             }
-            catch (Exception ex) when (attempt < FirstOpenAttempts && IsTransient(ex) && !cancellationToken.IsCancellationRequested)
+            catch (Exception ex) when (attempt < FirstOpenAttempts && IsTransient(ex) && !IsRefusal(ex, token) && !cancellationToken.IsCancellationRequested)
             {
                 _logger.LogWarning("Connection attempt {Attempt}/{MaxRetries} failed, retrying in {Delay}ms: {Message}",
                     attempt, FirstOpenAttempts, delay.TotalMilliseconds, ex.Message);
@@ -789,6 +791,11 @@ internal sealed class ControlChannel : IAsyncDisposable
     }
 
     private static bool IsTransient(Exception ex) => ex is HttpRequestException or IOException or OperationCanceledException;
+
+    // A 401 to a request that went without a token, its provider having failed, refuses nothing: the
+    // provider may answer the next attempt.
+    private bool IsRefusal(Exception ex, string? token) =>
+        ex is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized } && (_tokenProvider == null || !string.IsNullOrEmpty(token));
 
     private static void CancelQuietly(CancellationTokenSource cts)
     {

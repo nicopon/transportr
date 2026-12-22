@@ -19,6 +19,10 @@ public interface IDataClient : IAsyncDisposable
     /// The hub refused the registration. The client is left as it was before the call, and may connect
     /// again.
     /// </exception>
+    /// <exception cref="HttpRequestException">
+    /// The hub could not be reached after a few attempts, or it refused the token with a 401, and another one
+    /// when the provider had one: that is raised without further attempts.
+    /// </exception>
     Task ConnectAsync(IEnumerable<string>? groups = null, CancellationToken cancellationToken = default);
 
     /// <summary>

@@ -150,6 +150,36 @@ public class ControlChannelRefusedTokenTests
         Assert.Equal([("GET api/client/events", 1, 401), ("GET api/client/events", 2, 0)], node.Seen.Take(2));
     }
 
+    [Theory]
+    [InlineData("provider", 2)]
+    [InlineData("credentials", 2)]
+    [InlineData("static", 1)]
+    public async Task AFirstConnection_RefusedOnEveryToken_IsRaisedAtOnce(string kind, int attempts)
+    {
+        await using var node = await Node.StartAsync(kind, connect: false);
+        node.Gate.RefuseAll = true;
+
+        var ex = await Assert.ThrowsAsync<HttpRequestException>(() => node.Client.ConnectAsync().WaitAsync(Bound));
+
+        Assert.Equal(HttpStatusCode.Unauthorized, ex.StatusCode);
+        Assert.Equal(attempts, node.Seen.Count);
+    }
+
+    /// <summary>The 401 is then the answer to a request without a token, not to one the hub refused.</summary>
+    [Fact]
+    public async Task AFirstConnection_WaitsForAProviderThatIsStarting()
+    {
+        await using var node = await Node.StartAsync("provider", connect: false);
+        node.Down = true;
+
+        var connecting = node.Client.ConnectAsync();
+        await UntilAsync(() => node.Log.Has(LogLevel.Warning, "Connection attempt 1/5 failed"), "the first attempt never failed");
+        node.Down = false;
+
+        await connecting.WaitAsync(Bound);
+        Assert.True(node.Client.Channel.IsOpen);
+    }
+
     /// <summary>The token the stream opened with is refused by the first renewal, which presents it.</summary>
     [Theory]
     [InlineData("provider")]
