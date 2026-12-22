@@ -129,6 +129,9 @@ Only a provider is renewed (see "Token Renewal" in `SecurityArchitecture.md`). T
 events stream of a client whose token it was not given a new one for, and a static token's client is closed
 when it expires. `WithTokenRefreshThreshold` sets how far ahead of the expiry the renewal starts.
 
+When the hub refuses a token with a `401`, the client asks the provider for another and sends the request again, once. A
+provider of your own that caches is not told which token was refused: until it returns another, the `401` is raised.
+
 A host that owns the rights of its clients (its own `IClientIdentityProvider` on the hub) and changes
 them while they run applies the change without waiting for a renewal:
 ```csharp

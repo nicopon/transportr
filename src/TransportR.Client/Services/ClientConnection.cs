@@ -234,7 +234,8 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
 
                 try
                 {
-                    await renewer.PushNowAsync(token, cancellationToken);
+                    // Not the one acquired above when the hub refused it: the stream then opened with another.
+                    await renewer.PushNowAsync(_channel.HeldTokenValue ?? token, cancellationToken);
                 }
                 catch (ObjectDisposedException ex)
                 {
