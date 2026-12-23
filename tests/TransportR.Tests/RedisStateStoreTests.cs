@@ -127,20 +127,6 @@ public class RedisStateStoreTests : IClassFixture<RedisFixture>
     }
 
     [RedisAvailableFact]
-    public async Task DeleteClient_RemovesFromBothIndexes()
-    {
-        var clientId = Guid.NewGuid();
-        var connectionId = $"conn-del-{Guid.NewGuid()}";
-        var client = CreateClient(clientId, connectionId);
-        await _store.SaveClientAsync(client);
-
-        await _store.DeleteClientAsync(clientId);
-
-        Assert.Null(await _store.GetClientAsync(clientId));
-        Assert.Null(await _store.GetClientByConnectionIdAsync(connectionId));
-    }
-
-    [RedisAvailableFact]
     public async Task RenewClient_ReplacesTheGroupsAndTheExpiry_AndNothingElse()
     {
         var clientId = Guid.NewGuid();

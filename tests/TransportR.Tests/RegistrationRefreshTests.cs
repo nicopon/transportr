@@ -385,7 +385,7 @@ public class RegistrationRefreshTests
 
         await client.ConnectAsync(["dev-group"]);
         var before = await store.GetClientAsync(client.ClientId);
-        await store.DeleteClientAsync(client.ClientId);
+        await store.ExpireClientAsync(client.ClientId);
 
         await client.RefreshRegistrationAsync();
 
@@ -520,7 +520,6 @@ public class RegistrationRefreshTests
         }
         public Task<IReadOnlyList<ClientRegistration>> GetAllClientsAsync() => _inner.GetAllClientsAsync();
         public Task MarkDisconnectedAsync(string connectionId, DateTime whenUtc) => _inner.MarkDisconnectedAsync(connectionId, whenUtc);
-        public Task DeleteClientAsync(Guid clientId) => _inner.DeleteClientAsync(clientId);
         public Task SaveSessionAsync(TransferSession session) => _inner.SaveSessionAsync(session);
         public Task<TransferSession?> GetSessionAsync(string transferId) => _inner.GetSessionAsync(transferId);
         public Task<int> CountTransfersOpenedByAsync(Guid senderId) => _inner.CountTransfersOpenedByAsync(senderId);

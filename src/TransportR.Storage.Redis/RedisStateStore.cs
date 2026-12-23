@@ -432,26 +432,6 @@ public sealed class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
     }
 
     /// <inheritdoc />
-    public async Task DeleteClientAsync(Guid clientId)
-    {
-        var json = await _db.StringGetDeleteAsync(ClientKey(clientId));
-        var client = !json.IsNullOrEmpty
-            ? JsonSerializer.Deserialize<ClientRegistration>(json.ToString()!)
-            : null;
-
-        if (client != null)
-        {
-            await Task.WhenAll(
-                _db.SortedSetRemoveAsync(ClientIdsKey(), clientId.ToString()),
-                _db.KeyDeleteAsync(ConnKey(client.ConnectionId)));
-        }
-        else
-        {
-            await _db.SortedSetRemoveAsync(ClientIdsKey(), clientId.ToString());
-        }
-    }
-
-    /// <inheritdoc />
     public Task<ClientRegistration?> RenewClientAsync(
         Guid clientId, string? expectedSubject, IReadOnlySet<string> groups, DateTime? tokenExpiry) =>
         // The connection index is left alone: only the groups and the expiry change, and what a

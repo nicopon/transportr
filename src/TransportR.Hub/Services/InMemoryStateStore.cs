@@ -85,7 +85,7 @@ public sealed class InMemoryStateStore : IStateStore
     /// <summary>
     /// Evicts a registration whose connection dropped more than the grace period ago, the way
     /// sessions are expired lazily below. Without this a registration lives for the lifetime of
-    /// the process: nothing calls <see cref="DeleteClientAsync"/> on a disconnect, by design.
+    /// the process: a disconnect marks it and removes nothing, by design.
     /// </summary>
     private bool GraceElapsed(ClientRegistration client) =>
         client.DisconnectedAtUtc is { } disconnectedAt && Now - disconnectedAt > _disconnectedGrace;
@@ -127,16 +127,6 @@ public sealed class InMemoryStateStore : IStateStore
     {
         var live = _clients.Values.Where(c => !IsExpired(c)).ToList();
         return Task.FromResult<IReadOnlyList<ClientRegistration>>(live);
-    }
-
-    /// <inheritdoc />
-    public Task DeleteClientAsync(Guid clientId)
-    {
-        if (_clients.TryRemove(clientId, out var client))
-        {
-            _connectionIndex.TryRemove(client.ConnectionId, out _);
-        }
-        return Task.CompletedTask;
     }
 
     /// <inheritdoc />
