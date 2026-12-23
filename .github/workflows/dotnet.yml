@@ -61,6 +61,24 @@ jobs:
       run: dotnet test --no-build --configuration Release --verbosity normal
     - name: Pack NuGet packages
       run: dotnet pack TransportR.sln --configuration Release --no-build --output ./artifacts ${{ steps.version.outputs.tag_arg }}
+    # Directory.Build.targets pins them through a target of the SDK that is not documented, which an update may rename.
+    - name: Check that sibling packages are pinned
+      run: |
+        pinned=0
+        for package in ./artifacts/TransportR*.nupkg; do
+          while read -r dependency; do
+            if [[ "$dependency" != *'version="['*']"'* ]]; then
+              echo "$package does not pin a sibling: $dependency"
+              exit 1
+            fi
+            pinned=$((pinned + 1))
+          done < <(unzip -p "$package" '*.nuspec' | grep -o '<dependency id="TransportR[^>]*')
+        done
+        if [ "$pinned" -eq 0 ]; then
+          echo "No reference between packages was found."
+          exit 1
+        fi
+        echo "$pinned references between packages, all pinned."
     - name: Upload NuGet packages
       uses: actions/upload-artifact@v4
       with:

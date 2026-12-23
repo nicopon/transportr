@@ -1,0 +1,15 @@
+<Project>
+  <!-- The packages of one release go together: they call each other's internal members, so a mix of two
+       releases fails at run time, on a missing type or method. A project reference is packed as a minimum
+       version, which lets such a mix through in silence; an exact one has NuGet warn (NU1608).
+       The SDK has no documented setting for this. The workflow checks the packed result. -->
+  <Target Name="PinSiblingPackages" AfterTargets="_GetProjectReferenceVersions" Condition="'$(IsPackable)' != 'false'">
+    <ItemGroup>
+      <_PinnedSibling Include="@(_ProjectReferencesWithVersions)">
+        <ProjectVersion>[%(ProjectVersion)]</ProjectVersion>
+      </_PinnedSibling>
+      <_ProjectReferencesWithVersions Remove="@(_ProjectReferencesWithVersions)" />
+      <_ProjectReferencesWithVersions Include="@(_PinnedSibling)" />
+    </ItemGroup>
+  </Target>
+</Project>
