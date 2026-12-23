@@ -293,9 +293,11 @@ hub. See the [Security guide](./SecurityArchitecture.md).
 
 ## Project status
 
-- **Preview (0.x).** The API can still change between minor versions. One downstream project integrates it so far:
-  [DtPipe](https://github.com/nicopon/dtpipe), a CLI that streams, transforms and anonymizes data across databases
-  and file formats.
+- **Stable (1.x).** No 1.x release breaks the public API or a documented contract: a breaking change waits for 2.0.
+  Every 1.x hub works with every 1.x client; which to update first is under
+  ["Deploying the hub"](./src/TransportR.Hub/README.md#deploying-the-hub).
+- **One downstream project integrates it so far**: [DtPipe](https://github.com/nicopon/dtpipe), a CLI that streams,
+  transforms and anonymizes data across databases and file formats.
 - **The hub is on the path.** All traffic crosses it. High availability needs the Redis state store and
   effective session affinity at the load balancer, not merely preferred affinity
   (see [Architecture](./TransportRArchitecture.md#high-availability-ha)).

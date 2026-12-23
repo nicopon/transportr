@@ -66,8 +66,11 @@ app.Run();
   `TransportR.Auth.SimpleIdp` has the same shape for development only (clients and secrets in memory).
 - **Register the group access rules** with `UseFlowControl`. Without an `IFlowControlService`, any client holding a
   group may open a transfer to any other ("Group Access Rules" in `SecurityArchitecture.md`).
-- **Update the hub and its clients together.** They negotiate no protocol version; a release that needs one before the
-  other says so in its notes.
+- **Update the hubs before the clients.** Every 1.x hub works with every 1.x client, and hubs of different 1.x releases
+  can share a Redis state store, so neither update has to be done all at once. A feature that needs both sides works
+  once both have it.
+- **Update the TransportR packages of one application together.** Each asks for the exact version of the others, and
+  NuGet warns about a mix (`NU1608`).
 - **Two hubs or more** need the Redis state store and effective session affinity at the load balancer ("High
   Availability" in `TransportRArchitecture.md`). A transfer survives the loss of its instance only behind a load balancer
   whose health check drops that instance: with two instances it resumes on the other one, with three or more it may

@@ -139,7 +139,7 @@ await client.RefreshRegistrationAsync();
 ```
 The client registers again under the same id, with the groups its identity holds now and a token from its
 provider, and returns once the hub has recorded both. It stays reachable and its transfers are not
-interrupted; the hub ends those the new groups no longer allow. The hub must be of the same release.
+interrupted; the hub ends those the new groups no longer allow.
 
 It raises:
 
