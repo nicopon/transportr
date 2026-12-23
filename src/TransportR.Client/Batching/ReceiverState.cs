@@ -25,6 +25,10 @@ internal class ReceiverState
 
     private readonly IChunkSink _sink;
 
+    // A lost stream attempt is cancelled, not awaited: its last batch may still be decoding when the
+    // next attempt brings the same one, and both would find it expected.
+    private readonly SemaphoreSlim _turn = new(1, 1);
+
     public int NextExpectedBatchId { get; private set; } = 0;
 
     public ReceiverState(IChunkSink sink, int startBatchId = 0)
@@ -34,7 +38,7 @@ internal class ReceiverState
     }
 
     /// <summary>
-    /// Processes an incoming batch.
+    /// Processes an incoming batch, once the one being processed is done.
     /// </summary>
     /// <param name="batchId">The batch identifier.</param>
     /// <param name="owner">Memory owner for the batch payload (will be disposed after processing).</param>
@@ -44,6 +48,28 @@ internal class ReceiverState
     /// The batch is ahead of <see cref="NextExpectedBatchId"/>. Its memory has been returned.
     /// </exception>
     public async Task<ReceiveResult> ProcessBatchAsync(int batchId, IMemoryOwner<byte> owner, ReadOnlyMemory<byte> compressedBody, CancellationToken ct = default)
+    {
+        try
+        {
+            await _turn.WaitAsync(ct);
+        }
+        catch
+        {
+            owner.Dispose();
+            throw;
+        }
+
+        try
+        {
+            return await ProcessInTurnAsync(batchId, owner, compressedBody, ct);
+        }
+        finally
+        {
+            _turn.Release();
+        }
+    }
+
+    private async Task<ReceiveResult> ProcessInTurnAsync(int batchId, IMemoryOwner<byte> owner, ReadOnlyMemory<byte> compressedBody, CancellationToken ct)
     {
         if (batchId < NextExpectedBatchId)
         {

@@ -192,6 +192,81 @@ public class ReceiverStateOwnershipTests
         Assert.Equal(1, owners[0].Disposals);
     }
 
+    [Fact]
+    public async Task ABatchReadAgainWhileItIsStillBeingDecoded_IsDeliveredOnce_AndTheNextOneIsNotLost()
+    {
+        // A cut cancels the attempt that reads without waiting for it, and a decode may not read its
+        // token: the next attempt then brings the same batch while the first is still at it.
+        var decoding = new ParkedSink();
+        var state = StateOver(decoding);
+        using var lost = new CancellationTokenSource();
+        var first = new CountingOwner(Payload(1));
+        var again = new CountingOwner(Payload(1));
+
+        var before = state.ProcessBatchAsync(0, first, first.Memory, lost.Token);
+        await lost.CancelAsync();
+        var after = state.ProcessBatchAsync(0, again, again.Memory);
+        decoding.Release();
+
+        Assert.False((await before).IsDuplicate);
+        Assert.True((await after).IsDuplicate);
+        Assert.Equal(1, decoding.Calls);
+        Assert.Equal(1, state.NextExpectedBatchId);
+        Assert.Equal((1, 1), (first.Disposals, again.Disposals));
+
+        var next = new CountingOwner(Payload(2));
+        Assert.False((await state.ProcessBatchAsync(1, next, next.Memory)).IsDuplicate);
+        Assert.Equal(2, decoding.Calls);
+    }
+
+    [Fact]
+    public async Task ABatchCancelledWhileItWaitsForTheOneBeingDecoded_ReturnsItsMemoryOnce_AndLeavesTheTurn()
+    {
+        var decoding = new ParkedSink();
+        var state = StateOver(decoding);
+        using var lost = new CancellationTokenSource();
+        var first = new CountingOwner(Payload(1));
+        var waiting = new CountingOwner(Payload(1));
+
+        var before = state.ProcessBatchAsync(0, first, first.Memory);
+        var cancelled = state.ProcessBatchAsync(0, waiting, waiting.Memory, lost.Token);
+        await lost.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled.WaitAsync(TimeSpan.FromSeconds(10)));
+        decoding.Release();
+        await before;
+
+        Assert.Equal(1, waiting.Disposals);
+        Assert.Equal(1, state.NextExpectedBatchId);
+        var next = new CountingOwner(Payload(2));
+        await state.ProcessBatchAsync(1, next, next.Memory).WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    /// <summary>A sink that decodes until it is released, whatever its token says.</summary>
+    private sealed class ParkedSink : IChunkSink
+    {
+        private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _calls;
+
+        public int Calls => Volatile.Read(ref _calls);
+
+        public ChunkType BatchType => ChunkType.Batch;
+
+        public void Release() => _released.TrySetResult();
+
+        public async Task<bool> WriteAsync(IMemoryOwner<byte> owner, ReadOnlyMemory<byte> body, CancellationToken ct)
+        {
+            Interlocked.Increment(ref _calls);
+            await _released.Task;
+            return false;
+        }
+
+        public void Complete() { }
+
+        public void Fail(Exception error) { }
+
+        public void DiscardUnread() { }
+    }
+
     private sealed class ScriptedSink(Func<int, IMemoryOwner<byte>, bool> onWrite) : IChunkSink
     {
         public int Calls { get; private set; }

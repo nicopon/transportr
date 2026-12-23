@@ -61,7 +61,10 @@ public interface IBatchSerializer<T>
     /// Deserializes a batch of items from the source stream.
     /// </summary>
     /// <param name="source">The stream to read the serialized data from.</param>
-    /// <param name="cancellationToken">Token to cancel deserialization.</param>
+    /// <param name="cancellationToken">
+    /// Cancelled when the stream that carried the batch is lost. The transfer resumes once this method has
+    /// returned: one that ignores the token holds the resumption up for as long as it decodes.
+    /// </param>
     /// <returns>
     /// A task containing the deserialized list of items, or null if the stream is empty.
     /// </returns>
