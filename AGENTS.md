@@ -132,6 +132,18 @@ Each is described where its pointer leads. A change that undoes one is the owner
   transcript, a label or a size breaks the wire, and the frozen vector of `EndToEndCipherTests` is then recomputed by
   `tests/vectors/end_to_end_kat.py`, not by the C# code.
 
+### Compatibility within 1.x
+
+- **Every 1.x hub works with every 1.x client, and hubs of different 1.x releases share one Redis store** ("Deploying the
+  hub" in `src/TransportR.Hub/README.md`). The control plane's routes and records, the chunk format, the end-to-end
+  transcript, and the Redis keys and values are therefore frozen for 1.x, internal or not. A JSON record may gain an
+  optional field, provided nothing breaks when an older side ignores it or an older hub rewrites the record without it.
+  A chunk header has no such room: a client refuses any `CurrentVersion` but its own. Each release is tried against the
+  earlier ones, mixed hubs included.
+- **No 1.x release breaks the public API or a documented contract.** A member added to an interface that hosts implement,
+  such as `IStateStore`, breaks them unless it has a default implementation. What the packages share as `internal` stays
+  free to change, since `Directory.Build.targets` pins them to one another.
+
 ## Working conventions
 
 - English only, in code, comments, and docs.
