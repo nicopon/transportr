@@ -154,7 +154,9 @@ internal class HttpStreamManager : IAsyncDisposable
     /// <summary>
     /// What the session waits on: the first of the attempt's streams to fail, or the end of both. A
     /// failure cancels the other stream without waiting for it, so that the session reconnects at once;
-    /// the attempt is then still unwinding, which <see cref="EndAsync"/> waits for.
+    /// the attempt is then still unwinding, which <see cref="EndAsync"/> waits for. An attempt cancelled
+    /// before both streams ended is <see cref="StreamOutcome.Cancelled"/>, never <see cref="StreamOutcome.Ended"/>:
+    /// a closing receiver takes the end of its streams for the end of the transfer.
     /// </summary>
     private async Task<StreamResult> RunDualStreamAsync(StreamAttempt attempt)
     {
@@ -163,6 +165,7 @@ internal class HttpStreamManager : IAsyncDisposable
             ? new List<Task<StreamResult>> { written, read }
             : new List<Task<StreamResult>> { read, written };
 
+        var outcome = StreamOutcome.Ended;
         while (tasks.Count > 0)
         {
             var completedTask = await Task.WhenAny(tasks);
@@ -193,9 +196,11 @@ internal class HttpStreamManager : IAsyncDisposable
                 attempt.Cancel();
                 return result;
             }
+
+            if (result.Outcome == StreamOutcome.Cancelled) outcome = StreamOutcome.Cancelled;
         }
 
-        return new StreamResult(StreamOutcome.Ended);
+        return new StreamResult(outcome);
     }
 
     /// <summary>
@@ -230,6 +235,31 @@ internal class HttpStreamManager : IAsyncDisposable
     /// </summary>
     public Task<StreamResult> EndDataStreamAsync(CancellationToken token) =>
         RunWriteStreamAsync(ConnectionType.Data, static (_, _) => Task.CompletedTask, token);
+
+    /// <summary>
+    /// Opens a completed receiver's data GET again, outside any attempt, and reads it to its end. A hub that
+    /// still holds the transfer accepts it, and <paramref name="writeAcknowledgement"/> then runs on a control
+    /// stream; one that has retired it answers <see cref="StreamOutcome.Gone"/>, and nothing is written.
+    /// </summary>
+    public Task<StreamResult> AcknowledgeAgainAsync(Func<Stream, CancellationToken, Task> writeAcknowledgement, CancellationToken token) =>
+        RunReadStreamAsync(ConnectionType.Data, async (input, readToken) =>
+        {
+            using var both = CancellationTokenSource.CreateLinkedTokenSource(readToken);
+            var write = RunWriteStreamAsync(ConnectionType.Control, writeAcknowledgement, both.Token);
+            var read = input.CopyToAsync(Stream.Null, both.Token);
+            try
+            {
+                // Written, the acknowledgement may still be lost on its way to the sender: only the end of the
+                // GET says that something changed.
+                if (await Task.WhenAny(read, write) == read || (await write).IsSuccess) await read;
+            }
+            finally
+            {
+                both.Cancel();
+                await write;
+                await read.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
+        }, token);
 
     public void CancelStreams() => _current?.Cancel();
 

@@ -135,6 +135,66 @@ public class CompletedSessionReleaseTests
         Assert.Equal(SessionState.Completed, session.State);
     }
 
+    [Fact]
+    public async Task AClosingReceiver_WhoseStreamsAreReplaced_SendsItsAcknowledgementAgain()
+    {
+        var hub = new CuttingHub { HoldsAcknowledgements = true };
+        await using var session = NewSession(hub);
+        await session.StartReceiverAsync();
+        await hub.AcknowledgementsReach(1);
+
+        // The events stream came back: the session replaces its streams before the hub has answered the
+        // end of the control stream, which is all that says the acknowledgement was read.
+        session.TriggerReconnect();
+
+        await hub.AcknowledgementsReach(2);
+        Assert.Equal(SessionState.ReceiverCompleteReceived, session.State);
+
+        hub.HoldsAcknowledgements = false;
+        session.TriggerReconnect();
+        await DrainAsync(session).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(SessionState.Completed, session.State);
+        hub.Retire();
+    }
+
+    [Fact]
+    public async Task ACompletedReceiver_WhoseSenderWasCut_SendsItsAcknowledgementAgain()
+    {
+        var hub = new CuttingHub();
+        await using var session = NewSession(hub);
+        await session.StartReceiverAsync();
+        await DrainAsync(session).WaitAsync(TimeSpan.FromSeconds(10));
+        await hub.AcknowledgementsReach(1);
+
+        // The sender replaced its streams before it read the acknowledgement: the hub ends the data GET, as
+        // it does at the end of the transfer, but still holds the transfer.
+        hub.CutTheDataGet();
+        await hub.AcknowledgementsReach(2);
+
+        hub.Retire();
+        await session.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(2, hub.Acknowledgements);
+        Assert.Equal(SessionState.Completed, session.State);
+    }
+
+    [Fact]
+    public async Task ACompletedReceiver_WhoseTransferIsRetired_AsksOnceAndWritesNothing()
+    {
+        var hub = new CuttingHub();
+        var session = NewSession(hub);
+        await session.StartReceiverAsync();
+        await DrainAsync(session).WaitAsync(TimeSpan.FromSeconds(10));
+
+        hub.Retire();
+        await session.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(1, hub.Acknowledgements);
+        Assert.Equal(2, hub.DataGets);
+    }
+
+    private static TestSession NewSession(HttpMessageHandler hub) => new(
+        new StubSessionContext(new HttpClient(hub)), Guid.NewGuid().ToString(), batchSize: 10, dataUrl: "http://test/data", affinity: null);
+
     private static async Task DrainAsync(TestSession session)
     {
         await foreach (var _ in session.ReceiveAsync(CancellationToken.None)) { }
@@ -143,7 +203,7 @@ public class CompletedSessionReleaseTests
     /// <summary>
     /// The hub as a receiver meets it at the end of a transfer: the data GET carries a Complete for a
     /// transfer of no batch, then stays open until the test ends it, as the hub does once the sender's
-    /// data stream has ended; the segments of the control stream are relayed.
+    /// data stream has ended, and is Gone from then on; the segments of the control stream are relayed.
     /// </summary>
     private sealed class CompletingHub : HttpMessageHandler
     {
@@ -161,12 +221,82 @@ public class CompletedSessionReleaseTests
                 return await Segments.RelayAsync(request, Stream.Null, cancellationToken);
             }
 
+            if (_end.Task.IsCompleted) return new HttpResponseMessage(HttpStatusCode.Gone);
+
             var transferId = Guid.Parse(request.RequestUri!.Segments[^2].TrimEnd('/'));
             using var wire = new MemoryStream();
             await ChunkIO.WriteControlAsync(wire, transferId, -1, ChunkType.Complete, cancellationToken);
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StreamContent(new ThenOpenUntil(wire.ToArray(), _end.Task, () => _closedBeforeItsEnd = true)),
+            };
+        }
+    }
+
+    /// <summary>
+    /// The hub as a receiver meets it when a cut falls on the end of a transfer. Every data GET carries a
+    /// Complete and ends when the test cuts it, with nothing to tell that from the end of the transfer; once
+    /// retired, the transfer is Gone. The ends of control streams are counted, and held unanswered on demand.
+    /// </summary>
+    private sealed class CuttingHub : HttpMessageHandler
+    {
+        private readonly Lock _lock = new();
+        private TaskCompletionSource _cut = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _acknowledgements;
+        private int _dataGets;
+        private volatile bool _retired;
+
+        public volatile bool HoldsAcknowledgements;
+
+        public int Acknowledgements => Volatile.Read(ref _acknowledgements);
+
+        public int DataGets => Volatile.Read(ref _dataGets);
+
+        public void CutTheDataGet()
+        {
+            lock (_lock)
+            {
+                _cut.TrySetResult();
+                _cut = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+        }
+
+        public void Retire()
+        {
+            _retired = true;
+            CutTheDataGet();
+        }
+
+        public async Task AcknowledgementsReach(int count)
+        {
+            for (var i = 0; i < 1000 && Acknowledgements < count; i++) await Task.Delay(10);
+            Assert.True(Acknowledgements >= count, $"{Acknowledgements} acknowledgement(s) reached the hub, {count} expected");
+        }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.Method == HttpMethod.Post)
+            {
+                if (Segments.IsFinal(request))
+                {
+                    Interlocked.Increment(ref _acknowledgements);
+                    if (HoldsAcknowledgements) await Task.Delay(Timeout.Infinite, cancellationToken);
+                }
+
+                return await Segments.RelayAsync(request, Stream.Null, cancellationToken);
+            }
+
+            Task cut;
+            lock (_lock) cut = _cut.Task;
+            Interlocked.Increment(ref _dataGets);
+            if (_retired) return new HttpResponseMessage(HttpStatusCode.Gone);
+
+            var transferId = Guid.Parse(request.RequestUri!.Segments[^2].TrimEnd('/'));
+            using var wire = new MemoryStream();
+            await ChunkIO.WriteControlAsync(wire, transferId, -1, ChunkType.Complete, cancellationToken);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StreamContent(new ThenOpenUntil(wire.ToArray(), cut, static () => { })),
             };
         }
     }

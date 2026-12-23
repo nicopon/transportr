@@ -465,7 +465,7 @@ sequenceDiagram
     Note over H: CleanEOF: bridge.Complete(), then RetireAsync
 ```
 
-Steps 3 and 4 have no order between them. A receiver whose stream fails before step 3 reopens both and writes the acknowledgement again first; a reopened stream answered `404` means step 5 has happened, which is the end as well. A consumer waits for that closing phase at most `CompleteStallTimeout` (`WaitForCompletionAsync`).
+Steps 3 and 4 have no order between them. A receiver whose stream fails before step 3 reopens both and writes the acknowledgement again first; a reopened stream answered `404` means step 5 has happened, which is the end as well. So does a receiver that replaces its own streams before step 3, because its events stream came back: streams it cancelled are not streams the hub ended. A consumer waits for that closing phase at most `CompleteStallTimeout` (`WaitForCompletionAsync`).
 
 In encrypted mode, `Complete` and `CompleteAck` also carry receipts ("End-to-End Encryption" in `TransportRArchitecture.md`).
 
@@ -503,8 +503,13 @@ waits. A release cuts that short at `AbortWriteTimeout`: after a cut that outlas
 **A receiver in its closing phase reads its data GET to the end**, which the hub reaches after step 5. `DisposeAsync`
 of a completed receiver waits for that end (at most 2 s) before it cancels the streams. The receiver is `Completed` at
 step 3, which may come before step 4, and the hub cuts a source whose destination has gone. A receiver that closed its
-data GET then would take the end of the sender's stream down before the sender read the acknowledgement, and nobody
-would send it again.
+data GET then would take the end of the sender's stream down before the sender read the acknowledgement.
+
+**A completed receiver opens its data GET once more when it ends.** The hub also ends that GET when the sender replaces
+its streams between steps 3 and 4, which loses the acknowledgement. `404` or `410` says that the transfer is over, at the
+cost of one request per transfer. A transfer the hub still holds is sent the acknowledgement again, at `ReopenPace`, for
+`CompleteStallTimeout` at most. A release cuts that short after the same 2 s: a sender that comes back later fails with
+`AcknowledgementTimedOut` although everything was delivered.
 
 ### Why Not Control Plane?
 

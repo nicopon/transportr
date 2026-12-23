@@ -633,6 +633,14 @@ internal class BatchProcessor : IAsyncDisposable
     public void EnqueueAbort(AbortReason reason) =>
         _sendChannel.Writer.TryWrite(new ControlChunkMessage(ChunkType.Abort, (int)reason));
 
+    /// <summary>Writes the acknowledgement of Complete to a stream that carries nothing else.</summary>
+    public Task WriteCompleteAckAsync(Stream destination, CancellationToken token)
+    {
+        var acknowledgement = Volatile.Read(ref _completeAck) ?? new ControlChunkMessage(ChunkType.CompleteAck, 0);
+        return ChunkIO.WriteControlAsync(
+            destination, Guid.Parse(_transferId), acknowledgement.BatchId, acknowledgement.Type, acknowledgement.Payload, token);
+    }
+
     public async Task ResendCompleteAckAsync()
     {
         _context.Logger.LogInformation("Resending CompleteAck for Transfer={TransferId}", _transferId);

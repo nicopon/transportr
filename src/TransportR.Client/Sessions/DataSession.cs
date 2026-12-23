@@ -642,12 +642,13 @@ internal class DataSession : IDataSession
         // A receiver completes when the hub has read its acknowledgement, which the sender may not have
         // read yet. The hub ends the receiver's data GET once the sender's data stream has ended cleanly,
         // and a GET cut before that takes that stream down with it: the sender then loses the
-        // acknowledgement with its streams, and nobody sends it again.
-        if (!IsSender && _fsm.CurrentState == SessionState.Completed && _httpStreamManager.ReadTask is { } readTask)
+        // acknowledgement with its streams. The session loop reads that GET to its end, and sends the
+        // acknowledgement again if the sender lost it (ConfirmAcknowledgementAsync).
+        if (!IsSender && _fsm.CurrentState == SessionState.Completed && _sessionLoop is { } confirming)
         {
             try
             {
-                await readTask.WaitAsync(HttpStreamManager.ReadSideEndTimeout, _time);
+                await confirming.WaitAsync(HttpStreamManager.ReadSideEndTimeout, _time);
             }
             catch (TimeoutException)
             {
@@ -820,9 +821,9 @@ internal class DataSession : IDataSession
             }
         }
 
-        if (IsSender && _fsm.CurrentState == SessionState.Completed)
+        if (_fsm.CurrentState == SessionState.Completed)
         {
-            await ConfirmDataStreamEndAsync(token);
+            await (IsSender ? ConfirmDataStreamEndAsync(token) : ConfirmAcknowledgementAsync(token));
         }
 
         _config.Logger.LogInformation("Session Loop ENDED. FinalState={State}", _fsm.CurrentState);
@@ -861,6 +862,51 @@ internal class DataSession : IDataSession
         {
             // Left to rise, it would come out of the release, which awaits this loop.
             _config.Logger.LogWarning(ex, "The data stream could not be ended (Transfer={TransferId})", TransferId);
+        }
+    }
+
+    /// <summary>
+    /// Sees a completed receiver's acknowledgement through to the sender. The hub having read it is not the
+    /// sender having read it: a sender that replaces its streams in between loses it, and has only this end
+    /// to ask again. The hub ends the data GET in both cases, a cut and the end of the transfer, so the
+    /// receiver opens it once more: a transfer the hub has retired is over, and one it still holds is sent
+    /// the acknowledgement again.
+    /// </summary>
+    private async Task ConfirmAcknowledgementAsync(CancellationToken token)
+    {
+        if (_httpStreamManager.ReadTask is not { } readTask) return;
+
+        try
+        {
+            using var bound = new LinkedTimeout(_config.Options.CompleteStallTimeout, _time, token);
+            var ended = await readTask.WaitAsync(bound.Token);
+            var pace = new ReopenPace();
+            while (ended.Outcome is not (StreamOutcome.Gone or StreamOutcome.Fatal))
+            {
+                await Task.Delay(Backoff.Jittered(pace.CeilingAfterLoss(0, TimeSpan.Zero)), _time, bound.Token);
+                ended = await _httpStreamManager.AcknowledgeAgainAsync(
+                    (stream, writeToken) =>
+                    {
+                        _config.Logger.LogInformation(
+                            "The hub still holds the completed transfer: acknowledging it again (Transfer={TransferId})", TransferId);
+                        return _batchProcessor.WriteCompleteAckAsync(stream, writeToken);
+                    },
+                    bound.Token);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            if (!token.IsCancellationRequested)
+            {
+                _config.Logger.LogWarning(
+                    "The hub never confirmed the end of the transfer: the sender may report it as unfinished (Transfer={TransferId})",
+                    TransferId);
+            }
+        }
+        catch (Exception ex)
+        {
+            // Left to rise, it would come out of the release, which awaits this loop.
+            _config.Logger.LogWarning(ex, "The end of the transfer could not be confirmed (Transfer={TransferId})", TransferId);
         }
     }
 
@@ -958,7 +1004,13 @@ internal class DataSession : IDataSession
                 // this stream unwound; there is nothing left to decide.
                 if (_fsm.CurrentState != SessionState.Completed)
                 {
-                    if (IsInCompletingPhase)
+                    if (IsInCompletingPhase && result.Outcome == StreamOutcome.Cancelled)
+                    {
+                        // The session cut them itself (TriggerReconnect): nothing says the hub has read
+                        // the acknowledgement, which the streams opened next carry again.
+                        _config.Logger.LogInformation("Streams replaced while in completing phase. Opening them again.");
+                    }
+                    else if (IsInCompletingPhase)
                     {
                         _config.Logger.LogInformation("Stream finished while in completing phase (Domino effect). Transfer confirmed Completed.");
                         _fsm.TransitionTo(SessionState.Completed);
