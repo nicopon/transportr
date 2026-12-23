@@ -395,7 +395,6 @@ public class HubHealthAndDrainTests
         public Task<ClientRegistration?> GetClientByConnectionIdAsync(string connectionId) => Task.FromResult<ClientRegistration?>(null);
         public Task<ClientRegistration?> RenewClientAsync(Guid clientId, string? expectedSubject, IReadOnlySet<string> groups, DateTime? tokenExpiry) => Task.FromResult<ClientRegistration?>(null);
         public Task<IReadOnlyList<ClientRegistration>> GetAllClientsAsync() => Task.FromResult<IReadOnlyList<ClientRegistration>>([]);
-        public Task DeleteClientAsync(Guid clientId) => Task.CompletedTask;
         public Task SaveSessionAsync(TransferSession session) => Task.CompletedTask;
         public Task<TransferSession?> GetSessionAsync(string transferId) => Task.FromResult<TransferSession?>(null);
         public Task<int> CountTransfersOpenedByAsync(Guid senderId) => Task.FromResult(0);
@@ -415,7 +414,6 @@ public class HubHealthAndDrainTests
         public Task<ClientRegistration?> GetClientByConnectionIdAsync(string connectionId) => Task.FromResult<ClientRegistration?>(null);
         public Task<ClientRegistration?> RenewClientAsync(Guid clientId, string? expectedSubject, IReadOnlySet<string> groups, DateTime? tokenExpiry) => Task.FromResult<ClientRegistration?>(null);
         public Task<IReadOnlyList<ClientRegistration>> GetAllClientsAsync() => Task.FromResult<IReadOnlyList<ClientRegistration>>([]);
-        public Task DeleteClientAsync(Guid clientId) => Task.CompletedTask;
         public Task SaveSessionAsync(TransferSession session) => Task.CompletedTask;
         public Task<TransferSession?> GetSessionAsync(string transferId) => Task.FromResult<TransferSession?>(null);
         public Task<int> CountTransfersOpenedByAsync(Guid senderId) => Task.FromResult(0);

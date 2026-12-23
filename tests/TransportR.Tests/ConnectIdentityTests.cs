@@ -150,6 +150,5 @@ public class ConnectIdentityTests
         public Task<ClientRegistration?> GetClientByConnectionIdAsync(string connectionId) => _inner.GetClientByConnectionIdAsync(connectionId);
         public Task<IReadOnlyList<ClientRegistration>> GetAllClientsAsync() => _inner.GetAllClientsAsync();
         public Task MarkDisconnectedAsync(string connectionId, DateTime whenUtc) => _inner.MarkDisconnectedAsync(connectionId, whenUtc);
-        public Task DeleteClientAsync(Guid clientId) => _inner.DeleteClientAsync(clientId);
     }
 }

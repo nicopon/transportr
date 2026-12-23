@@ -216,6 +216,7 @@ read:
 ```csharp
 var client = new TransportRClientBuilder<Order>()
     .WithUrl(hubUrl)
+    .WithMessagePackSerialization()
     .WithEndToEndEncryption(peerId => nodeKey) // 32 bytes from this node's own configuration
     .Build();
 ```

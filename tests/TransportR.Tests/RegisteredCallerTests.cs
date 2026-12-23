@@ -64,7 +64,6 @@ public class RegisteredCallerTests
         public Task<ClientRegistration?> GetClientAsync(Guid clientId) => _inner.GetClientAsync(clientId);
         public Task<IReadOnlyList<ClientRegistration>> GetAllClientsAsync() => _inner.GetAllClientsAsync();
         public Task MarkDisconnectedAsync(string connectionId, DateTime whenUtc) => _inner.MarkDisconnectedAsync(connectionId, whenUtc);
-        public Task DeleteClientAsync(Guid clientId) => _inner.DeleteClientAsync(clientId);
         public Task<ClientRegistration?> RenewClientAsync(Guid clientId, string? expectedSubject, IReadOnlySet<string> groups, DateTime? tokenExpiry) =>
             _inner.RenewClientAsync(clientId, expectedSubject, groups, tokenExpiry);
         public Task SaveSessionAsync(TransferSession session) => _inner.SaveSessionAsync(session);

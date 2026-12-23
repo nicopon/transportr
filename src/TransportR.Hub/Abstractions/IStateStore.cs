@@ -59,11 +59,6 @@ public interface IStateStore
     Task MarkDisconnectedAsync(string connectionId, DateTime whenUtc);
 
     /// <summary>
-    /// Removes a client from the store.
-    /// </summary>
-    Task DeleteClientAsync(Guid clientId);
-
-    /// <summary>
     /// Replaces the groups and the token expiry of a registration, and nothing else, provided it
     /// still belongs to <paramref name="expectedSubject"/>.
     /// </summary>

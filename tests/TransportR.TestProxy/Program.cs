@@ -158,12 +158,6 @@ stateApi.MapPost("/connections/{connectionId}/disconnected", async (string conne
     return Results.NoContent();
 });
 
-stateApi.MapDelete("/clients/{clientId:guid}", async (Guid clientId, ProxyStateStore store) =>
-{
-    await store.DeleteClientAsync(clientId);
-    return Results.NoContent();
-});
-
 stateApi.MapPost("/clients/{clientId:guid}/renewal", async (Guid clientId, RenewalRequest renewal, ProxyStateStore store) =>
 {
     var renewed = await store.RenewClientAsync(clientId, renewal.ExpectedSubject, renewal.Groups, renewal.TokenExpiry);
@@ -323,15 +317,6 @@ public class ProxyStateStore : IStateStore
     public Task<IReadOnlyList<ClientRegistration>> GetAllClientsAsync()
     {
         return Task.FromResult<IReadOnlyList<ClientRegistration>>(_clients.Values.ToList());
-    }
-
-    public Task DeleteClientAsync(Guid clientId)
-    {
-        if (_clients.TryRemove(clientId, out var client))
-        {
-            _connectionIndex.TryRemove(client.ConnectionId, out _);
-        }
-        return Task.CompletedTask;
     }
 
     public Task<ClientRegistration?> RenewClientAsync(

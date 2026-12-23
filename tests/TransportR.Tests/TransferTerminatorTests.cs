@@ -48,6 +48,27 @@ public class TransferTerminatorTests
     }
 
     [Fact]
+    public async Task TerminateAsync_WhenTheStoreDoesNotDeleteTheSession_StillCutsTheStreams_AndNotifiesBothParticipants()
+    {
+        // Ending a transfer is how a withdrawn right takes effect: a store that is down must not leave
+        // the data flowing.
+        const string transferId = "transfer-1";
+        await RegisterBothClientsAsync(out var senderId, out var receiverId);
+        await _transferManager.RegisterParticipantsAsync(transferId, senderId, receiverId);
+        var transfers = new TransferManagerSpy(_transferManager, () => throw new IOException("the store is down"));
+        var terminator = new TransferTerminator(
+            transfers, _bridgeManager, _stateStore, _notifier, _epochs, NullLogger<TransferTerminator>.Instance);
+        var data = _bridgeManager.GetOrCreate(transferId, ConnectionType.Data);
+        var control = _bridgeManager.GetOrCreate(transferId, ConnectionType.Control);
+
+        await terminator.TerminateAsync(transferId);
+
+        Assert.Empty(_bridgeManager.Bridges);
+        Assert.Equal((BridgeState.Cancelled, BridgeState.Cancelled), (data.State, control.State));
+        Assert.Equal(["conn-sender", "conn-receiver"], _notifier.NotifiedConnectionIds);
+    }
+
+    [Fact]
     public async Task TerminateAsync_UnknownTransfer_DoesNothingAndDoesNotThrow()
     {
         await _terminator.TerminateAsync("no-such-transfer");

@@ -1504,7 +1504,7 @@ public class TransferIntegrationTests
 
         // Drop the registration the way an expiry would - the stream stays up.
         var store = host.Services.GetRequiredService<IStateStore>();
-        await store.DeleteClientAsync(clientId);
+        await store.ExpireClientAsync(clientId);
 
         // Connected but unknown: the client must know to register again.
         using var unknown = await RawHub.SendAsync(host, HttpMethod.Post, clientId, presence, token: null);
@@ -1523,7 +1523,7 @@ public class TransferIntegrationTests
         await client.ConnectAsync();
         Assert.True(await client.IsRegisteredAsync());
 
-        await store.DeleteClientAsync(client.ClientId);
+        await store.ExpireClientAsync(client.ClientId);
         Assert.False(await client.IsRegisteredAsync());
 
         await client.DisconnectAsync();
@@ -1551,7 +1551,7 @@ public class TransferIntegrationTests
         // 2. Lose the receiver's registration while it stays connected - a hub restart, or an
         //    eviction past the grace period.
         var store = host.Services.GetRequiredService<IStateStore>();
-        await store.DeleteClientAsync(receiver.ClientId);
+        await store.ExpireClientAsync(receiver.ClientId);
         Assert.DoesNotContain(await sender.GetReceiversAsync(), c => c.ClientId == receiver.ClientId);
 
         // 3. The presence heartbeat notices and registers again, with no transfer in flight and

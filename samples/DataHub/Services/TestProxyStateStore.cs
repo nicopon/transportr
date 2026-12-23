@@ -56,12 +56,6 @@ public class TestProxyStateStore : IStateStore
         response.EnsureSuccessStatusCode();
     }
 
-    public async Task DeleteClientAsync(Guid clientId)
-    {
-        var response = await _httpClient.DeleteAsync($"/api/state/clients/{clientId}");
-        response.EnsureSuccessStatusCode();
-    }
-
     public async Task<ClientRegistration?> RenewClientAsync(
         Guid clientId, string? expectedSubject, IReadOnlySet<string> groups, DateTime? tokenExpiry)
     {

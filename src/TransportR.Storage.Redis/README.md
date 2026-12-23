@@ -49,7 +49,7 @@ it on shutdown.
 
 ## Requirements
 
-- Tested against Redis 7.0: the test suite runs on a `redis:7.0` container.
+- Redis 6.2 or later: ending a transfer uses `GETDEL`. The test suite runs on a `redis:7.0` container.
 - Sticky sessions at the load balancer, because the per-transfer progress counters are not stored here ("High Availability" in
   `TransportRArchitecture.md`).
 

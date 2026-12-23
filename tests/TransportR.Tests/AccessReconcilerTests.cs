@@ -339,7 +339,6 @@ public class AccessReconcilerTests
         public Task<IReadOnlyList<ClientRegistration>> GetAllClientsAsync() =>
             throw new InvalidOperationException("GetAllClientsAsync must not be called by local reconciliation.");
         public Task MarkDisconnectedAsync(string connectionId, DateTime whenUtc) => inner.MarkDisconnectedAsync(connectionId, whenUtc);
-        public Task DeleteClientAsync(Guid clientId) => inner.DeleteClientAsync(clientId);
         public Task<ClientRegistration?> RenewClientAsync(Guid clientId, string? expectedSubject, IReadOnlySet<string> groups, DateTime? tokenExpiry) =>
             inner.RenewClientAsync(clientId, expectedSubject, groups, tokenExpiry);
         public Task SaveSessionAsync(TransferSession session) => inner.SaveSessionAsync(session);

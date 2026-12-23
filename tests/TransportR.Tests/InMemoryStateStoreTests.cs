@@ -70,23 +70,6 @@ public class InMemoryStateStoreTests
     }
 
     [Fact]
-    public async Task DeleteClient_RemovesFromBothIndexes()
-    {
-        // Arrange
-        var clientId = Guid.NewGuid();
-        var connectionId = "conn-del";
-        var client = CreateClient(clientId, connectionId);
-        await _store.SaveClientAsync(client);
-
-        // Act
-        await _store.DeleteClientAsync(clientId);
-
-        // Assert
-        Assert.Null(await _store.GetClientAsync(clientId));
-        Assert.Null(await _store.GetClientByConnectionIdAsync(connectionId));
-    }
-
-    [Fact]
     public async Task RenewClient_ReplacesTheGroupsAndTheExpiry_AndNothingElse()
     {
         var clientId = Guid.NewGuid();
