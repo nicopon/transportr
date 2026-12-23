@@ -22,7 +22,8 @@ public interface ITransferTerminator
     /// <summary>
     /// Removes <paramref name="transferId"/>'s state and bridges, and tells both participants to
     /// cancel. Never throws: a failure at any step is logged and swallowed, since the caller has no
-    /// action to take beyond what it already did.
+    /// action to take beyond what it already did. The streams this instance holds are cut even when the
+    /// state store fails to delete the transfer.
     /// </summary>
     Task TerminateAsync(string transferId, CancellationToken cancellationToken = default);
 

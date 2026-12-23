@@ -52,7 +52,20 @@ internal class TransferTerminator : ITransferTerminator, ITransferRetirer, ITran
             // Participants are read first: removing the transfer takes them with it.
             var participants = await _transferManager.GetParticipantsAsync(transferId);
 
-            var (removedTransfer, bridges) = await RemoveAsync(transferId);
+            bool removedTransfer;
+            List<ConnectionBridge> bridges;
+            try
+            {
+                (removedTransfer, bridges) = await RemoveAsync(transferId);
+            }
+            catch (Exception ex)
+            {
+                // A withdrawn right takes effect here, so the streams are cut whatever the store answers.
+                // The session left there expires: nothing extends it any more.
+                _logger.LogError(ex, "The state store did not delete the session of transfer {TransferId}", transferId);
+                (removedTransfer, bridges) = (true, RemoveBridges(transferId));
+            }
+
             if (removedTransfer || bridges.Count > 0)
             {
                 _metrics?.RecordTransferEnded(reason);
