@@ -6,8 +6,8 @@ Only the latest release receives security updates.
 
 | Version | Supported |
 |---------|-----------|
-| 0.18.x  | :white_check_mark: |
-| < 0.18  | :x: |
+| 1.0.x   | :white_check_mark: |
+| < 1.0   | :x: |
 
 ## Scope
 
