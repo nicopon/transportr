@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Runtime.CompilerServices;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
@@ -235,24 +236,19 @@ public class HubHealthAndDrainTests
         Assert.Equal(HealthStatus.Degraded, draining.Status);
 
         // Timed-out store probe must observe late exceptions instead of surfacing UnobservedTaskException.
+        // The event is the process's: the tests running beside this one raise it for tasks of their own.
+        var lateFailure = new InvalidOperationException("late store failure");
         var unobserved = 0;
         EventHandler<UnobservedTaskExceptionEventArgs> onUnobserved = (_, e) =>
         {
+            if (!e.Exception.Flatten().InnerExceptions.Contains(lateFailure)) return;
             Interlocked.Increment(ref unobserved);
             e.SetObserved();
         };
         TaskScheduler.UnobservedTaskException += onUnobserved;
         try
         {
-            var pendingProbe = new TaskCompletionSource<ClientRegistration?>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var slowCheck = new DataHubHealthCheck(new HangingStore(pendingProbe.Task), new HubDrainState(), HealthStatus.Degraded);
-            using var cts = new CancellationTokenSource();
-            cts.Cancel();
-
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-                slowCheck.CheckHealthAsync(new HealthCheckContext(), cts.Token));
-
-            pendingProbe.SetException(new InvalidOperationException("late store failure"));
+            await FailAfterTheTimeoutAsync(lateFailure);
             await Task.Yield();
             GC.Collect();
             GC.WaitForPendingFinalizers();
@@ -263,6 +259,24 @@ public class HubHealthAndDrainTests
         {
             TaskScheduler.UnobservedTaskException -= onUnobserved;
         }
+    }
+
+    /// <summary>
+    /// Fails a probe the health check has stopped waiting for. Apart from the test, whose own locals would
+    /// keep the failed task alive through the collection that has to find it.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static async Task FailAfterTheTimeoutAsync(Exception lateFailure)
+    {
+        var pendingProbe = new TaskCompletionSource<ClientRegistration?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var slowCheck = new DataHubHealthCheck(new HangingStore(pendingProbe.Task), new HubDrainState(), HealthStatus.Degraded);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            slowCheck.CheckHealthAsync(new HealthCheckContext(), cts.Token));
+
+        pendingProbe.SetException(lateFailure);
     }
 
     [Fact]
