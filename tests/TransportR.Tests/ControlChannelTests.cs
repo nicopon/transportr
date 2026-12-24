@@ -71,6 +71,47 @@ public class ControlChannelTests
         Assert.Equal(1, hub.Openings);
     }
 
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest, 1)]
+    [InlineData(HttpStatusCode.Unauthorized, 1)]
+    [InlineData(HttpStatusCode.Forbidden, 1)]
+    [InlineData(HttpStatusCode.MethodNotAllowed, 1)]
+    [InlineData(HttpStatusCode.NotFound, 5)] // Without the hub's mark: nothing forwards the control plane yet.
+    [InlineData(HttpStatusCode.RequestTimeout, 5)]
+    [InlineData(HttpStatusCode.MisdirectedRequest, 5)]
+    [InlineData(HttpStatusCode.TooManyRequests, 5)]
+    [InlineData(HttpStatusCode.ServiceUnavailable, 5)]
+    public async Task AnOpeningRefusedWithAClientError_IsRaisedAtOnce_UnlessAnotherAttemptMayPass(HttpStatusCode status, int attempts)
+    {
+        var hub = new AnsweringHub(status);
+        var clock = new FakeTimeProvider();
+        await using var channel = Create(hub, clock, new LogRecorder());
+
+        var opening = channel.OpenAsync(groups: null, CancellationToken.None);
+        for (var i = 0; i < 1000 && !opening.IsCompleted; i++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(1));
+            await Task.Delay(5);
+        }
+
+        var refusal = await Assert.ThrowsAsync<HttpRequestException>(() => opening);
+        Assert.Equal(status, refusal.StatusCode);
+        Assert.Equal(attempts, hub.Openings);
+    }
+
+    private sealed class AnsweringHub(HttpStatusCode status) : HttpMessageHandler
+    {
+        private int _openings;
+
+        public int Openings => Volatile.Read(ref _openings);
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _openings);
+            return Task.FromResult(new HttpResponseMessage(status));
+        }
+    }
+
     [Fact]
     public async Task AReplacementAnsweredWithAnUnmarkedNotFound_RaisesAnHttpRequestException()
     {

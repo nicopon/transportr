@@ -20,8 +20,9 @@ public interface IDataClient : IAsyncDisposable
     /// again.
     /// </exception>
     /// <exception cref="HttpRequestException">
-    /// The hub could not be reached after a few attempts, or it refused the token with a 401, and another one
-    /// when the provider had one: that is raised without further attempts.
+    /// The hub could not be reached after a few attempts, or what answered refused the request with a client
+    /// error that another attempt would get again, a 403 for instance, or a 401 to the token and to another
+    /// one when the provider had one: that is raised without further attempts.
     /// </exception>
     Task ConnectAsync(IEnumerable<string>? groups = null, CancellationToken cancellationToken = default);
 

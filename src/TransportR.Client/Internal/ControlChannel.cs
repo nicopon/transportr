@@ -807,10 +807,16 @@ internal sealed class ControlChannel : IAsyncDisposable
 
     private static bool IsTransient(Exception ex) => ex is HttpRequestException or IOException or OperationCanceledException;
 
-    // A 401 to a request that went without a token, its provider having failed, refuses nothing: the
-    // provider may answer the next attempt.
+    // A client error, which every attempt would get again, but for those another may get past: a timeout, a
+    // rate limit, a 421, which only a front end answers here and may route elsewhere next, and a 404 without
+    // the hub's mark, from a path that does not forward the control plane yet. One to a request that went
+    // without a token, its provider having failed, refuses nothing: the provider may answer the next attempt.
     private bool IsRefusal(Exception ex, string? token) =>
-        ex is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized } && (_tokenProvider == null || !string.IsNullOrEmpty(token));
+        ex is HttpRequestException { StatusCode: { } status }
+        && (int)status is >= 400 and < 500
+        && status is not (HttpStatusCode.NotFound or HttpStatusCode.RequestTimeout
+            or HttpStatusCode.MisdirectedRequest or HttpStatusCode.TooManyRequests)
+        && (_tokenProvider == null || !string.IsNullOrEmpty(token));
 
     private static void CancelQuietly(CancellationTokenSource cts)
     {
