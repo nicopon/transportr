@@ -64,6 +64,8 @@ public class StreamOpeningTests
         var receiving = pair.ReceiveAsync();
         for (var i = 0; i < 2; i++) await pair.Sender.SendAsync($"item-{i}", CancellationToken.None);
         await lost.Task.WaitAsync(Bound);
+        // Cut any earlier, the sender rightly writes batch 0 again: nothing told it that the receiver has it.
+        Assert.True(SpinWait.SpinUntil(() => pair.Sender.AcksReceived >= 1, Bound), "Batch 0 was not acknowledged in time.");
 
         pair.Sender.TriggerReconnect();
         for (var i = 2; i < 4; i++) await pair.Sender.SendAsync($"item-{i}", CancellationToken.None);
