@@ -463,8 +463,10 @@ internal class DataSession : IDataSession
                 _config.Logger.LogInformation("CompleteAck received - transfer complete (Transfer={TransferId})", TransferId);
                 _fsm.TransitionTo(SessionState.Completed);
 
-                // Allow WriteLoop to exit
+                // Allow WriteLoop to exit. On a stream reopened after a cut it may be waiting for a Pong, which a
+                // receiver that has finished never sends. Let go only now: it reads the state to know why.
                 _batchProcessor.CompleteSenderChannel();
+                _reconnectionHandler.AbandonHandshake();
 
                 // The hub learns the transfer is over from the end of the data stream, which the
                 // completed channel above lets the write loop produce.

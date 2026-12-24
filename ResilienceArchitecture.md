@@ -511,6 +511,10 @@ cost of one request per transfer. A transfer the hub still holds is sent the ack
 `CompleteStallTimeout` at most. A release cuts that short after the same 2 s: a sender that comes back later fails with
 `AcknowledgementTimedOut` although everything was delivered.
 
+**That acknowledgement comes without a `Pong`**, since a completed receiver no longer answers a `Ping`. It ends the
+handshake the sender's reopened stream was waiting on (§2): the sender resends nothing, and ends the stream cleanly at
+once (step 5) rather than after `PongTimeout`, which a release would not wait for.
+
 ### Why Not Control Plane?
 
 | Approach | Issue |

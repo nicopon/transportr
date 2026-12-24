@@ -87,8 +87,8 @@ internal class ReconnectionHandler : IDisposable
     }
 
     /// <summary>
-    /// Lets a handshake that waits for a Pong go on without one: the session refused what came instead,
-    /// and its write loop has an Abort to write.
+    /// Lets a handshake that waits for a Pong go on without one. Either the session refused what came instead,
+    /// and its write loop has an Abort to write, or the transfer was acknowledged whole, and it has nothing to.
     /// </summary>
     public void AbandonHandshake() => _streamPongReceived?.TrySetResult();
 

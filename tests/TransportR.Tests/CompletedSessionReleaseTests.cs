@@ -97,6 +97,31 @@ public class CompletedSessionReleaseTests
         Assert.Equal(asked, hub.Ends.Length);
     }
 
+    /// <summary>
+    /// A receiver that has finished answers a reopened stream with its acknowledgement alone: the Pong the
+    /// sender's write loop waits for never comes.
+    /// </summary>
+    [Fact]
+    public async Task ASenderAcknowledgedInsteadOfThePong_EndsItsStreamAtOnce_AndSendsNothingAgain()
+    {
+        var hub = new FinishedReceiverHub();
+        var context = new StubSessionContext(new HttpClient(hub)) { ProbeAnswers = true };
+        await using var session = new TestSession(context, Guid.NewGuid().ToString(), batchSize: 1, dataUrl: "http://test/data", affinity: null);
+        await session.StartSenderAsync();
+        await session.SendAsync("item", CancellationToken.None);
+        for (var i = 0; i < 1000 && !hub.Streams.Any(stream => stream.Length > ChunkHeader.Size); i++) await Task.Delay(10);
+
+        var completing = session.CompleteAsync();
+        hub.CutTheControlStream();
+        await completing.WaitAsync(TimeSpan.FromSeconds(10));
+        await session.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+
+        // The Ping, then the clean end: neither the batch, which was never acknowledged on its own, nor a Complete.
+        Assert.Equal(2, hub.Streams.Length);
+        Assert.Equal((ChunkHeader.Size, true), hub.Streams[1]);
+        Assert.Equal(SessionState.Completed, session.State);
+    }
+
     [Fact]
     public async Task DisposeAsync_OfACompletedReceiver_WaitsForTheHubToEndTheDataGet()
     {
@@ -409,6 +434,54 @@ public class CompletedSessionReleaseTests
             }
 
             throw new InvalidOperationException("Unreachable.");
+        }
+    }
+
+    /// <summary>
+    /// Takes every data stream. The first control stream carries nothing until the test cuts it, and those
+    /// after it the acknowledgement alone.
+    /// </summary>
+    private sealed class FinishedReceiverHub : HttpMessageHandler
+    {
+        private readonly TaskCompletionSource _cut = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly List<Guid> _epochs = [];
+        private readonly List<(int Length, bool Ended)> _streams = [];
+        private int _controlStreams;
+
+        /// <summary>What each data stream carried, in the order they opened.</summary>
+        public (int Length, bool Ended)[] Streams
+        {
+            get { lock (_streams) return [.. _streams]; }
+        }
+
+        public void CutTheControlStream() => _cut.TrySetResult();
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.Method != HttpMethod.Post)
+            {
+                var transferId = Guid.Parse(request.RequestUri!.Segments[^2].TrimEnd('/'));
+                Stream body = Interlocked.Increment(ref _controlStreams) == 1
+                    ? new ThenOpenUntil([], _cut.Task, static () => { })
+                    : new RepeatedAck(transferId);
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(body) };
+            }
+
+            var answer = await Segments.RelayAsync(request, Stream.Null, cancellationToken);
+            lock (_streams)
+            {
+                var epoch = Segments.Epoch(request);
+                if (!_epochs.Contains(epoch))
+                {
+                    _epochs.Add(epoch);
+                    _streams.Add(default);
+                }
+
+                var length = Segments.Offset(request) + request.Content!.Headers.ContentLength!.Value;
+                _streams[_epochs.IndexOf(epoch)] = ((int)length, Segments.IsFinal(request));
+            }
+
+            return answer;
         }
     }
 

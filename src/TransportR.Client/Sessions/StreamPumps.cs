@@ -80,6 +80,10 @@ internal sealed class StreamPumps
             int nextExpectedFromPong = await _reconnectionHandler.ExecuteHandshakeAsync(outputStream, transferGuid, PingPayload, token);
             bool didPingPong = nextExpectedFromPong >= 0;
 
+            // Acknowledged whole while the handshake ran: the stream only has to end cleanly, which is how the
+            // hub learns that the transfer is over. What is still queued is the release's to give back.
+            if (_fsm.CurrentState == SessionState.Completed) return;
+
             // Step 2: Resend unacked batches (targeted if ping/pong succeeded)
             resentUpTo = await _batchProcessor.ResendUnackedBatchesAsync(outputStream, transferGuid, didPingPong, nextExpectedFromPong, token);
         }
