@@ -1,10 +1,12 @@
 using System.Net;
 using Microsoft.Extensions.Logging;
 using Microsoft.IO;
+using TransportR.Client;
 using TransportR.Client.Configuration;
 using TransportR.Client.Internal;
 using TransportR.Client.Protocol;
 using TransportR.Client.Sessions;
+using TransportR.Protocol;
 using TransportR.Tests.TestHelpers;
 
 namespace TransportR.Tests;
@@ -189,6 +191,70 @@ public class HttpStreamManagerTests
         });
         Assert.Equal(TransportR.WriteTransport.Segments, manager.WriteTransport);
         Assert.Contains("200", manager.WriteTransportFallback);
+    }
+
+    // ========== A CONNECTION THAT TIMES OUT ==========
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AReadStreamWhoseConnectionTimesOut_IsRetryable_NotCancelled(bool isSender)
+    {
+        var context = new StubSessionContext(new HttpClient(new UnreachableHandler(WireRoutes.ReceiveSegment)));
+        await using var manager = new HttpStreamManager(context, context, _transferId, "http://test/data", affinity: null);
+
+        manager.StartStreams(
+            isSender,
+            writeAction: (s, t) => Task.Delay(Timeout.Infinite, t),
+            readAction: (s, t) => Task.CompletedTask,
+            sessionToken: CancellationToken.None);
+
+        var result = await (isSender ? manager.SenderTask! : manager.ReceiverTask!).WaitAsync(Bound);
+        Assert.Equal(StreamOutcome.Retryable, result.Outcome);
+    }
+
+    [Theory]
+    [InlineData(true, WriteTransportPolicy.SegmentsOnly)]
+    [InlineData(false, WriteTransportPolicy.SegmentsOnly)]
+    [InlineData(true, WriteTransportPolicy.PreferWebSocket)]
+    public async Task AWriteStreamWhoseConnectionTimesOut_IsRetryable_NotCancelled(bool isSender, WriteTransportPolicy policy)
+    {
+        var context = new StubSessionContext(new HttpClient(new UnreachableHandler(WireRoutes.SendSegment)));
+        context.Options.WriteTransportPolicy = policy;
+        await using var manager = new HttpStreamManager(context, context, _transferId, "http://test/data", affinity: null);
+
+        manager.StartStreams(
+            isSender,
+            writeAction: async (s, t) =>
+            {
+                await s.WriteAsync(new byte[] { 1 }, t);
+                await s.FlushAsync(t);
+            },
+            readAction: (s, t) => Task.Delay(Timeout.Infinite, t),
+            sessionToken: CancellationToken.None);
+
+        var result = await (isSender ? manager.SenderTask! : manager.ReceiverTask!).WaitAsync(Bound);
+        Assert.Equal(StreamOutcome.Retryable, result.Outcome);
+    }
+
+    /// <summary>
+    /// Never connects for a request to <c>segment</c>, and answers any other 200. The timeout is .NET's own,
+    /// which reports it as a cancellation nobody asked for.
+    /// </summary>
+    private sealed class UnreachableHandler(string segment) : DelegatingHandler(new SocketsHttpHandler
+    {
+        ConnectTimeout = TimeSpan.FromMilliseconds(100),
+        ConnectCallback = static async (_, token) =>
+        {
+            await Task.Delay(Timeout.Infinite, token);
+            return Stream.Null;
+        },
+    })
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            request.RequestUri!.AbsolutePath.EndsWith("/" + segment, StringComparison.Ordinal)
+                ? base.SendAsync(request, cancellationToken)
+                : Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([]) });
     }
 
     // ========== ATTEMPTS ==========

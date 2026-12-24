@@ -317,7 +317,8 @@ internal class HttpStreamManager : IAsyncDisposable
                 await stream.CompleteAsync(writing.Token);
                 return new StreamResult(StreamOutcome.Ended);
             }
-            catch (OperationCanceledException) when (stream.Failure is null || token.IsCancellationRequested)
+            // On the attempt's token alone: .NET reports a connection that timed out as a cancellation too.
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
                 _config.Logger.LogDebug("WriteLoop closed ({Type}) - Transfer={TransferId}", type, _transferId);
                 return new StreamResult(StreamOutcome.Cancelled);
@@ -522,7 +523,8 @@ internal class HttpStreamManager : IAsyncDisposable
                 await readAction(stream, token);
                 return new StreamResult(StreamOutcome.Ended);
             }
-            catch (OperationCanceledException)
+            // On the attempt's token alone, as for the write stream.
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
                 return new StreamResult(StreamOutcome.Cancelled);
             }
