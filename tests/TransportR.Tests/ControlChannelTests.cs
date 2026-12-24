@@ -404,8 +404,12 @@ public class ControlChannelTests
         Assert.Equal(2, hub.Openings);
     }
 
+    /// <summary>
+    /// Two openings under way together register the client twice, and closing the one that lost the place can
+    /// mark the client disconnected.
+    /// </summary>
     [Fact]
-    public async Task AReopeningOvertakenByAReplacement_DoesNotSayItFailed_OnceTheStreamIsBack()
+    public async Task AReopeningOvertakenByAReplacement_OpensNothing_AndSaysNothingOnceTheStreamIsBack()
     {
         var hub = new HeldHub();
         var log = new LogRecorder();
@@ -414,21 +418,24 @@ public class ControlChannelTests
         await channel.OpenAsync(groups: null, CancellationToken.None);
 
         var replacement = hub.Hold(2);
-        var reopening = hub.Hold(3);
         var replacing = channel.ReplaceAsync(token: null, CancellationToken.None);
         await hub.Lose(1, () => log.Has(LogLevel.Warning, "The stream of events from the hub ended"));
-        await Until(() =>
+
+        // Past the reopening's delay, by steps: it may arm it after the first.
+        for (var i = 0; i < 5; i++)
         {
-            // In steps: the reopening may arm its delay after the first.
-            if (hub.Openings < 3) clock.Advance(TimeSpan.FromMilliseconds(100));
-            return hub.Openings == 3;
-        });
+            clock.Advance(TimeSpan.FromSeconds(1));
+            await Task.Delay(50);
+        }
+
+        Assert.Equal(2, hub.Openings);
 
         replacement.SetResult();
         await replacing;
-        reopening.SetException(new HttpRequestException("The hub is out of reach."));
         await Task.Delay(200);
 
+        Assert.True(channel.IsOpen);
+        Assert.Equal(2, hub.Openings);
         Assert.EndsWith("The stream of events from the hub is back.", log.MessagesFrom(LogLevel.Information)[^1]);
     }
 

@@ -394,6 +394,34 @@ public class RegistrationRefreshTests
         Assert.Equal(before!.Groups.Order(), after.Groups.Order());
     }
 
+    [Fact]
+    public async Task Refresh_WhoseStreamIsLostWhileItIsReplaced_LeavesTheClientRegistered()
+    {
+        await using var hub = await TestHubServerFactory.StartLoopbackAsync();
+        var store = hub.Services.GetRequiredService<IStateStore>();
+        var handler = new HeldEvents();
+        await using var client = TestClients.Create(handler, hub.BaseUrl);
+        await client.ConnectAsync();
+        var first = (await store.GetClientAsync(client.ClientId))!.ConnectionId;
+
+        // The hub registers the client on each opening, whose answer is held on its way back.
+        var replacement = handler.Hold(2);
+        var reopening = handler.Hold(3);
+        var refreshing = client.RefreshRegistrationAsync();
+        Assert.True(await handler.AnsweredAsync(2, TimeSpan.FromSeconds(10)));
+        hub.Services.GetRequiredService<ClientStreams>().TryClose(first);
+
+        // A reopening that did not wait for the replacement comes within its first delay, 1 s at most.
+        await handler.AnsweredAsync(3, TimeSpan.FromSeconds(2));
+        replacement.SetResult();
+        await refreshing.WaitAsync(TimeSpan.FromSeconds(10));
+        reopening.SetResult();
+        await Task.Delay(200);
+
+        Assert.True(await client.IsRegisteredAsync());
+        Assert.Null((await store.GetClientAsync(client.ClientId))!.DisconnectedAtUtc);
+    }
+
     // ========== The hub ==========
 
     [Fact]
@@ -423,6 +451,38 @@ public class RegistrationRefreshTests
     }
 
     // ========== Harness ==========
+
+    /// <summary>Holds the answers to chosen openings of the events stream (the first is 1), which the hub has registered by then.</summary>
+    private sealed class HeldEvents() : DelegatingHandler(new SocketsHttpHandler { UseCookies = false })
+    {
+        private readonly ConcurrentDictionary<int, TaskCompletionSource> _holds = new();
+        private int _sent;
+        private int _answered;
+
+        public TaskCompletionSource Hold(int opening) =>
+            _holds[opening] = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task<bool> AnsweredAsync(int openings, TimeSpan within)
+        {
+            var deadline = DateTime.UtcNow + within;
+            while (Volatile.Read(ref _answered) < openings && DateTime.UtcNow < deadline) await Task.Delay(10);
+            return Volatile.Read(ref _answered) >= openings;
+        }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (!request.RequestUri!.AbsolutePath.EndsWith("/" + WireRoutes.EventsSegment, StringComparison.Ordinal))
+            {
+                return await base.SendAsync(request, cancellationToken);
+            }
+
+            var opening = Interlocked.Increment(ref _sent);
+            var response = await base.SendAsync(request, cancellationToken);
+            Interlocked.Increment(ref _answered);
+            if (_holds.TryGetValue(opening, out var hold)) await hold.Task.WaitAsync(cancellationToken);
+            return response;
+        }
+    }
 
     /// <summary>Groups per subject, read at every call: the rights document of a host that owns them.</summary>
     private sealed class Rights : IClientIdentityProvider

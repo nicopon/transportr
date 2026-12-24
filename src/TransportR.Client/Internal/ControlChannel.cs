@@ -69,9 +69,9 @@ internal sealed class ControlChannel : IAsyncDisposable
     private readonly CancellationTokenSource _lifetime = new();
     private readonly object _lock = new();
 
-    // One attempt at a time to open a lost stream again, the reopening's or a refresh's: a second
-    // stream would register the client over the first, and closing it would then mark the client
-    // disconnected. Never disposed, like the client's own turn.
+    // One attempt at a time to open a stream in place of the client's, a reopening, a refresh or a
+    // replacement: a second stream would register the client over the first, and closing it would then
+    // mark the client disconnected. Never disposed, like the client's own turn.
     private readonly SemaphoreSlim _reopenTurn = new(1, 1);
     private EventStream? _current;
     private Task? _reopening;
@@ -201,14 +201,29 @@ internal sealed class ControlChannel : IAsyncDisposable
     /// </summary>
     public async Task ReplaceAsync(string? token, CancellationToken cancellationToken)
     {
-        var old = _current;
-        if (old is not { Ended: false }) throw new InvalidOperationException("The client holds no stream to replace.");
+        // Judged before the wait: a reopening runs only while the client holds no stream, so what is waited
+        // for here is one that has just installed its own, never one still trying.
+        if (!IsOpen) throw new InvalidOperationException("The client holds no stream to replace.");
 
-        var stream = await OpenStreamAsync(token ?? await GetAccessTokenAsync(cancellationToken: cancellationToken), cancellationToken);
-        if (!Install(stream, old))
+        // Before the turn: a provider slow to answer must not hold back a reopening.
+        token ??= await GetAccessTokenAsync(cancellationToken: cancellationToken);
+
+        EventStream old;
+        await _reopenTurn.WaitAsync(cancellationToken);
+        try
         {
-            await stream.DisposeAsync();
-            throw new InvalidOperationException("The stream was lost while it was being replaced.");
+            // Read once the turn is ours: the attempt before it may have installed another.
+            old = _current!;
+            var stream = await OpenStreamAsync(token, cancellationToken);
+            if (!Install(stream, old))
+            {
+                await stream.DisposeAsync();
+                throw new InvalidOperationException("The stream was lost while it was being replaced.");
+            }
+        }
+        finally
+        {
+            _reopenTurn.Release();
         }
 
         // Settled by the installation: a stream that is no longer the client's announces nothing.
@@ -597,7 +612,7 @@ internal sealed class ControlChannel : IAsyncDisposable
             {
                 lock (_lock)
                 {
-                    // Under the lock, so that no failure is logged after the return a replacement announced.
+                    // Under the lock, so that no failure is logged after the return another attempt announced.
                     if (!ReferenceEquals(_current, lost)) return;
 
                     _logger.LogWarning("Could not open the stream of events again, next attempt in at most {Delay}s: {Message}",
