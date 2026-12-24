@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
@@ -69,6 +70,40 @@ public class ConnectRefusalTests
         using var response = await host.GetTestClient().SendAsync(request);
 
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
+    }
+
+    /// <summary>On Kestrel, which would otherwise read the rest of a refused body to keep the connection.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ControlRoute_WithOversizedJsonBody_ClosesTheConnection(bool knownContentLength)
+    {
+        await using var hub = await TestHubServerFactory.StartLoopbackAsync();
+        var clientId = Guid.NewGuid();
+        await hub.Services.GetRequiredService<IStateStore>().SaveClientAsync(
+            new ClientRegistration(clientId, "conn-1", ["test"], null, null, DateTime.UtcNow));
+
+        const int size = 100 * 1024;
+        var spaces = new string(' ', size);
+        var (length, body) = knownContentLength
+            ? ($"Content-Length: {size}", spaces)
+            : ("Transfer-Encoding: chunked", $"{size:x}\r\n{spaces}\r\n0\r\n\r\n");
+        using var client = new TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback, new Uri(hub.BaseUrl).Port);
+        var connection = client.GetStream();
+        await connection.WriteAsync(Encoding.ASCII.GetBytes(
+            $"POST {WireRoutes.ClientBase}/{clientId}/{WireRoutes.TransfersSegment} HTTP/1.1\r\nHost: hub\r\nContent-Type: application/json\r\n{length}\r\n\r\n"));
+
+        using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            await connection.WriteAsync(Encoding.ASCII.GetBytes(body), bound.Token);
+            while (await connection.ReadAsync(new byte[1024], bound.Token) > 0) { }
+        }
+        catch (IOException)
+        {
+            // Closed with some of the body unread, which the system reports as a reset.
+        }
     }
 
     private sealed class UnboundedLengthContent(byte[] payload) : HttpContent

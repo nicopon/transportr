@@ -442,6 +442,8 @@ internal sealed class ClientEndpoints
 
     private static async Task<(T? Value, IResult? Error)> TryReadJsonAsync<T>(HttpContext context)
     {
+        // The checks below refuse the body; this has Kestrel close the connection then, rather than read the
+        // rest of the body, up to its own 30 MB, to keep it.
         var maxSizeFeature = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
         if (maxSizeFeature is { IsReadOnly: false })
         {
