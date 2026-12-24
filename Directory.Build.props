@@ -38,4 +38,13 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);1701;1702;CS1573</NoWarn>
   </PropertyGroup>
+
+  <!-- Packing fails on a public API that breaks callers of the baseline, parameter names included, since a
+       caller may name them. The baseline is the last published release: raise it after each one, or what that
+       release added is not guarded. -->
+  <PropertyGroup Condition="!$(MSBuildProjectFullPath.Contains('samples')) and !$(MSBuildProjectFullPath.Contains('tests'))">
+    <EnablePackageValidation>true</EnablePackageValidation>
+    <PackageValidationBaselineVersion>1.0.0</PackageValidationBaselineVersion>
+    <ApiCompatEnableRuleCannotChangeParameterName>true</ApiCompatEnableRuleCannotChangeParameterName>
+  </PropertyGroup>
 </Project>
