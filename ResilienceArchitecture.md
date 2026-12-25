@@ -236,7 +236,9 @@ The replacement is then the return of the lost stream, with its log line and its
 **The levels of the second path's log lines are a contract**, since a host filters on their category,
 `TransportR.Client.Internal.ControlChannel`, to show a loss and the return that answers it:
 
--   `Warning`: the stream was lost, then each attempt to open it again that failed.
+-   `Warning`: the stream was lost, then each attempt to open it again that failed. Not every `Warning` of the
+    category is a loss: a first connection tried again, a token the hub refused on either plane or the provider
+    did not give, and a cookie the client could not use have this level too.
 -   `Information`: the stream is back. No other line of the category has this level, and none that recurs (one per
     renewal, per request) may take it: it would bury this one.
 -   `Debug`: each token acquired.

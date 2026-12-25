@@ -278,6 +278,11 @@ public sealed class TransportRClientBuilder<T>
     /// <summary>
     /// Sets the authentication token provider (dynamic).
     /// </summary>
+    /// <remarks>
+    /// <paramref name="provider"/> has to bear concurrent calls: requests that find the token due at the
+    /// same moment each make one. Sharing one request to the identity provider between them is its own to
+    /// do, as <c>WithClientCredentials</c> does.
+    /// </remarks>
     public TransportRClientBuilder<T> WithTokenProvider(Func<CancellationToken, Task<string>> provider)
     {
         _state.SetTokenProvider(provider);
