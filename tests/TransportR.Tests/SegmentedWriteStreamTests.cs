@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using Microsoft.Extensions.Logging;
+using TransportR.Client.Configuration;
 using TransportR.Client.Internal;
 using TransportR.Client.Protocol;
 using TransportR.Client.Sessions;
@@ -85,7 +86,7 @@ public class SegmentedWriteStreamTests
     }
 
     [Fact]
-    public async Task ASegmentRefusedForItsToken_GoesAgainOnce_AtTheSameOffset_WithARenewedToken()
+    public async Task ASegmentRefusedForItsToken_GoesAgainOnce_AtTheSameOffset_WithAnotherToken()
     {
         var hub = new ScriptedHub();
         hub.Answers.Enqueue(_ => new HttpResponseMessage(HttpStatusCode.Unauthorized));
@@ -96,16 +97,16 @@ public class SegmentedWriteStreamTests
         await stream.FlushAsync();
 
         Assert.Equal(2, hub.Segments.Count);
-        Assert.Equal((0L, "abc", "Bearer renewed"), (hub.Segments[1].Offset, hub.Segments[1].Body, hub.Segments[1].Authorization));
+        Assert.Equal((0L, "abc", "Bearer token-2"), (hub.Segments[1].Offset, hub.Segments[1].Body, hub.Segments[1].Authorization));
     }
 
     /// <summary>
-    /// A segment the hub holds at its bound goes again for as long as the peer reads slowly. The token
-    /// renewed after a refusal is the one held from then on: asking for another at each of those would
+    /// A segment the hub holds at its bound goes again for as long as the peer reads slowly. The token that
+    /// replaced the refused one is the one held from then on: asking for another at each of those would
     /// turn a slow peer into a load on the identity provider.
     /// </summary>
     [Fact]
-    public async Task ASegmentRefusedForItsToken_ThenHeldAtTheHubsBound_AsksForOneRenewedToken()
+    public async Task ASegmentRefusedForItsToken_ThenHeldAtTheHubsBound_AsksForOneOtherToken()
     {
         var hub = new ScriptedHub();
         hub.Answers.Enqueue(_ => new HttpResponseMessage(HttpStatusCode.Unauthorized));
@@ -122,7 +123,10 @@ public class SegmentedWriteStreamTests
         await stream.FlushAsync();
 
         Assert.Equal([0L, 0L, 1L, 2L, 3L], hub.Segments.Select(s => s.Offset));
-        Assert.Equal([false, true, false, false, false], transport.Asked);
+        Assert.Equal(
+            ["Bearer token-1", "Bearer token-2", "Bearer token-2", "Bearer token-2", "Bearer token-2"],
+            hub.Segments.Select(s => s.Authorization));
+        Assert.Equal(2, transport.Issued);
     }
 
     /// <summary>A second refusal ends the attempt, however far the segment went in between.</summary>
@@ -154,6 +158,7 @@ public class SegmentedWriteStreamTests
         var refused = await Assert.ThrowsAsync<StreamRefusedException>(() => stream.FlushAsync());
 
         Assert.Equal(StreamOutcome.Retryable, refused.Outcome);
+        Assert.Equal(2, hub.Segments.Count);
     }
 
     [Theory]
@@ -247,9 +252,9 @@ public class SegmentedWriteStreamTests
         Open(transport, bufferSize, TimeSpan.FromSeconds(15));
 
     private static SegmentedWriteStream Open(Transport transport, int bufferSize, TimeSpan? heartbeat, ILogger? logger = null) =>
-        new(transport, logger ?? new StubLogger(), query =>
+        new(transport, logger ?? new StubLogger(), (query, accessToken) =>
         {
-            var request = new HttpRequestMessage(HttpMethod.Post, $"http://test/data/t-1/send?{query}");
+            var request = HubRequest.Create(HttpMethod.Post, $"http://test/data/t-1/send?{query}", cookies: null, accessToken);
             request.Headers.Add("X-Connection-Type", nameof(ConnectionType.Data));
             return request;
         }, bufferSize, heartbeat);
@@ -286,17 +291,19 @@ public class SegmentedWriteStreamTests
         }
     }
 
-    private sealed class Transport(HttpMessageHandler hub) : IStreamTransport
+    private sealed class Transport : IStreamTransport
     {
-        public HttpClient HttpClient { get; } = new(hub);
-
-        /// <summary>Each request for a token, true where it asked for another than the one held.</summary>
-        public List<bool> Asked { get; } = [];
-
-        public Task<string?> GetAccessTokenAsync(bool forceRefresh = false, CancellationToken cancellationToken = default)
+        public Transport(HttpMessageHandler hub)
         {
-            Asked.Add(forceRefresh);
-            return Task.FromResult<string?>(forceRefresh ? "renewed" : "initial");
+            HttpClient = new HttpClient(hub);
+            Tokens = new AccessTokens(new ClientOptions(), new StubLogger(), provider: _ => Task.FromResult($"token-{++Issued}"));
         }
+
+        public HttpClient HttpClient { get; }
+
+        public AccessTokens Tokens { get; }
+
+        /// <summary>How many tokens the provider was asked for.</summary>
+        public int Issued { get; private set; }
     }
 }

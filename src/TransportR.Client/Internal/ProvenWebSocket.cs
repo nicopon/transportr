@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.WebSockets;
-using Microsoft.Extensions.Logging;
 using TransportR.Client.Sessions;
 using TransportR.Protocol;
 
@@ -19,24 +18,23 @@ internal static class ProvenWebSocket
     /// <summary>
     /// Opens a socket on <paramref name="uri"/> and proves it, the upgrade and the proof together within
     /// <paramref name="bound"/>. Anything short of a proven socket that is not the hub's own verdict says
-    /// the path does not carry one. A token refused with a 401 is renewed once.
+    /// the path does not carry one. A token refused with a 401 is replaced once, when another can be had.
     /// </summary>
     /// <param name="newSocket">The socket to open, its request headers set, given the access token to present.</param>
-    /// <exception cref="StreamRefusedException">The hub refused the request, or refused the renewed token too.</exception>
+    /// <exception cref="StreamRefusedException">The hub refused the request, or its token with no other left to present.</exception>
     public static async Task<Opening> OpenAsync(
         IStreamTransport transport,
         Uri uri,
         Func<string?, ClientWebSocket> newSocket,
         TimeSpan bound,
-        ILogger logger,
         CancellationToken token,
         TimeProvider? timeProvider = null)
     {
         var time = timeProvider ?? TimeProvider.System;
-        var refreshed = false;
+        string? another = null;
         while (true)
         {
-            var accessToken = await transport.GetAccessTokenAsync(refreshed, token);
+            var accessToken = another ?? await transport.Tokens.GetAsync(token);
             var socket = newSocket(accessToken);
             using var opening = new LinkedTimeout(bound, time, token);
 
@@ -62,13 +60,10 @@ internal static class ProvenWebSocket
                     case HttpStatusCode.NotFound when CarriesRefusal(socket):
                         throw new StreamRefusedException(StreamOutcome.Gone, $"Transfer Gone ({socket.HttpStatusCode})");
 
-                    case HttpStatusCode.Unauthorized when !refreshed:
-                        logger.LogWarning("Stream Unauthorized (401). Refreshing token and retrying...");
-                        refreshed = true;
-                        continue;
-
                     case HttpStatusCode.Unauthorized:
-                        throw new StreamRefusedException(StreamOutcome.Retryable, "Unauthorized (401) - Check credentials");
+                        another = another == null ? await transport.Tokens.ReplaceRefusedAsync(accessToken, token) : null;
+                        if (another == null) throw new StreamRefusedException(StreamOutcome.Retryable, StreamRefusedException.Unauthorized);
+                        continue;
 
                     case HttpStatusCode.SwitchingProtocols:
                         return new Opening(null, "the path accepted the upgrade but did not carry its probe");

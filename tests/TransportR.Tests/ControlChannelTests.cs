@@ -337,7 +337,7 @@ public class ControlChannelTests
     }
 
     [Fact]
-    public async Task GetAccessTokenAsync_ShouldCacheToken()
+    public async Task AToken_IsAskedForOnce_ThenHeld()
     {
         // Arrange
         var options = new ClientOptions();
@@ -351,14 +351,14 @@ public class ControlChannelTests
         await using var channel = Create(options, provider);
 
         // Act 1: Fetch (initial)
-        var token1 = await channel.GetAccessTokenAsync(forceRefresh: false);
+        var token1 = await channel.Tokens.GetAsync();
 
         // Assert 1
         Assert.Equal("token_1", token1);
         Assert.Equal(1, callCount);
 
         // Act 2: Fetch again (should be cached)
-        var token2 = await channel.GetAccessTokenAsync(forceRefresh: false);
+        var token2 = await channel.Tokens.GetAsync();
 
         // Assert 2
         Assert.Equal("token_1", token2);
@@ -366,7 +366,7 @@ public class ControlChannelTests
     }
 
     [Fact]
-    public async Task GetAccessTokenAsync_ShouldForceRefresh()
+    public async Task AcquireAsync_AsksForAnotherToken_WhateverTheOneHeldIsWorth()
     {
         // Arrange
         var options = new ClientOptions();
@@ -380,11 +380,11 @@ public class ControlChannelTests
         await using var channel = Create(options, provider);
 
         // Fill cache
-        await channel.GetAccessTokenAsync(false);
+        await channel.Tokens.GetAsync();
         Assert.Equal(1, callCount);
 
-        // Act: Force Refresh
-        var token = await channel.GetAccessTokenAsync(forceRefresh: true);
+        // Act
+        var token = await channel.Tokens.AcquireAsync();
 
         // Assert
         Assert.Equal("token_2", token);

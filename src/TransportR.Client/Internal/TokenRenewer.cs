@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using Microsoft.Extensions.Logging;
 
@@ -35,8 +34,8 @@ internal sealed class TokenRenewer : IAsyncDisposable
     // is worth trusting, so a long one is taken in pieces.
     private static readonly TimeSpan MaxWait = TimeSpan.FromHours(6);
 
-    private readonly ControlChannel _tokens;
-    private readonly string _url;
+    private readonly ControlChannel _channel;
+    private readonly AccessTokens _tokens;
     private readonly TimeSpan _threshold;
     private readonly ILogger _logger;
     private readonly TimeProvider _time;
@@ -60,8 +59,8 @@ internal sealed class TokenRenewer : IAsyncDisposable
     /// </param>
     public TokenRenewer(ControlChannel channel, TimeSpan threshold, ILogger logger, TimeProvider? timeProvider = null)
     {
-        _tokens = channel;
-        _url = channel.UrlOf(WireRoutes.TokenSegment);
+        _channel = channel;
+        _tokens = channel.Tokens;
         _threshold = threshold;
         _logger = logger;
         _time = timeProvider ?? TimeProvider.System;
@@ -257,18 +256,18 @@ internal sealed class TokenRenewer : IAsyncDisposable
         // The refused one again when no other can be had: a hub may refuse a good token for a while.
         if (token == null && _refused != null)
         {
-            token = await _tokens.ReplaceRefusedTokenAsync(_refused, ct) ?? _refused;
+            token = await _tokens.ReplaceRefusedAsync(_refused, ct) ?? _refused;
         }
 
         if (token == null && pushCurrent)
         {
-            token = await _tokens.GetAccessTokenAsync(cancellationToken: ct);
+            token = await _tokens.GetAsync(ct);
         }
         else if (token == null)
         {
             try
             {
-                token = await _tokens.AcquireTokenAsync(ct);
+                token = await _tokens.AcquireAsync(ct);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -301,15 +300,12 @@ internal sealed class TokenRenewer : IAsyncDisposable
 
     private async Task<Attempt> PushAsync(string token, CancellationToken ct)
     {
-        var request = new HttpRequestMessage(HttpMethod.Put, _url);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-
         using var timeout = new LinkedTimeout(RequestTimeout, _time, ct);
 
         TokenRenewalResponse? body;
         try
         {
-            using var response = await _tokens.SendAsync(request, affinity: null, timeout.Token);
+            using var response = await _channel.SendOnceAsync(HttpMethod.Put, WireRoutes.TokenSegment, body: null, token, affinity: null, timeout.Token);
             ControlChannel.EnsureFromHub(response);
             if (!response.IsSuccessStatusCode)
             {

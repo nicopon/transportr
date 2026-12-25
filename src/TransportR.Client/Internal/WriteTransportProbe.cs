@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Http.Headers;
 using System.Net.WebSockets;
 using Microsoft.Extensions.Logging;
 using TransportR.Client.Configuration;
@@ -114,7 +113,6 @@ internal sealed class WriteTransportProbe : IAsyncDisposable
                 ProvenWebSocket.UriOf(_url, query),
                 accessToken => ProvenWebSocket.NewSocket(type: null, _affinity(), accessToken, _options.PresenceHeartbeatInterval),
                 _options.WebSocketOpenBound,
-                _logger,
                 token,
                 _options.TimeProvider);
 
@@ -170,54 +168,25 @@ internal sealed class WriteTransportProbe : IAsyncDisposable
     /// <returns>Null once the hub took the empty <c>POST</c>, or why it did not.</returns>
     private async Task<string?> PostAsync(string query, CancellationToken token)
     {
-        var refreshed = false;
-        while (true)
+        HttpResponseMessage response;
+        try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Post, $"{_url}?{query}")
+            response = await HubRequest.SendAsync(
+                _transport, accessToken => HubRequest.Create(HttpMethod.Post, $"{_url}?{query}", _affinity(), accessToken), token);
+        }
+        catch (HttpRequestException ex)
+        {
+            return $"segments, {ex.Message}";
+        }
+
+        using (response)
+        {
+            return response.StatusCode switch
             {
-                Version = HttpVersion.Version11,
-                VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+                HttpStatusCode.NoContent => null,
+                HttpStatusCode.NotFound when DataPlaneResponses.IsHubRefusal(response) => "the hub refused the probe",
+                _ => $"segments, the POST was answered {(int)response.StatusCode}",
             };
-
-            if (_affinity() is { Length: > 0 } cookies)
-            {
-                request.Headers.TryAddWithoutValidation("Cookie", cookies);
-            }
-
-            if (await _transport.GetAccessTokenAsync(refreshed, token) is { Length: > 0 } accessToken)
-            {
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-            }
-
-            HttpResponseMessage response;
-            try
-            {
-                response = await _transport.HttpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
-            }
-            catch (HttpRequestException ex)
-            {
-                return $"segments, {ex.Message}";
-            }
-
-            using (response)
-            {
-                switch (response.StatusCode)
-                {
-                    case HttpStatusCode.NoContent:
-                        return null;
-
-                    case HttpStatusCode.Unauthorized when !refreshed:
-                        _logger.LogWarning("Stream Unauthorized (401). Refreshing token and retrying...");
-                        refreshed = true;
-                        continue;
-
-                    case HttpStatusCode.NotFound when DataPlaneResponses.IsHubRefusal(response):
-                        return "the hub refused the probe";
-
-                    default:
-                        return $"segments, the POST was answered {(int)response.StatusCode}";
-                }
-            }
         }
     }
 }

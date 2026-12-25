@@ -100,8 +100,7 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
 
     public ClientOptions Options => _options;
 
-    public Task<string?> GetAccessTokenAsync(bool forceRefresh = false, CancellationToken cancellationToken = default) =>
-        _channel.GetAccessTokenAsync(forceRefresh, cancellationToken);
+    public AccessTokens Tokens => _channel.Tokens;
 
     public void RemoveSession(string transferId) => _removeSession(transferId);
 
@@ -200,7 +199,7 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
 
             // Asked of the provider first, so that a provider that is down costs nothing, and so that
             // the new stream registers the identity this token attests.
-            var token = renewer != null ? await _channel.AcquireTokenAsync(cancellationToken) : null;
+            var token = renewer != null ? await Tokens.AcquireAsync(cancellationToken) : null;
             if (IsStopping) throw new InvalidOperationException(notConnected);
 
             _logger.LogInformation("Refreshing the registration of Client (ClientId={ClientId})...", ClientId);
@@ -235,7 +234,7 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
                 try
                 {
                     // Not the one acquired above when the hub refused it: the stream then opened with another.
-                    await renewer.PushNowAsync(_channel.HeldTokenValue ?? token, cancellationToken);
+                    await renewer.PushNowAsync(Tokens.HeldValue ?? token, cancellationToken);
                 }
                 catch (ObjectDisposedException ex)
                 {
@@ -270,12 +269,12 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
 
     private void StartTokenRenewal()
     {
-        if (_channel.HasTokenProvider)
+        if (Tokens.HasProvider)
         {
             _renewer ??= new TokenRenewer(_channel, _options.TokenRefreshThreshold, _logger, _options.TimeProvider);
             _renewer.Start();
         }
-        else if (_channel.TokenExpiry is { } expiry)
+        else if (Tokens.Expiry is { } expiry)
         {
             // Nothing here can get another token, and the hub holds a stream to the expiry it
             // attested: it closes this one then, and a new one cannot get past authentication.

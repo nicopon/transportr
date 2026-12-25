@@ -73,9 +73,10 @@ public class WebSocketTransferTests
         LoopbackHost hub,
         Action<ClientOptions>? sender = null,
         Action<ClientOptions>? receiver = null,
-        Func<string, Task>? consume = null)
+        Func<string, Task>? consume = null,
+        Func<CancellationToken, Task<string>>? senderTokens = null)
     {
-        var senderClient = TestClients.Create(null, hub.BaseUrl, configure: sender);
+        var senderClient = TestClients.Create(null, hub.BaseUrl, senderTokens, sender);
         var receiverClient = TestClients.Create(null, hub.BaseUrl, configure: receiver);
 
         var receiveHandle = new TaskCompletionSource<Receive<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -394,23 +395,34 @@ public class WebSocketTransferTests
         Assert.Equal(0, Volatile.Read(ref upgrades));
     }
 
-    [Fact]
-    public async Task ATokenRefusedAtTheUpgrade_IsRenewed_AndTheUpgradeTriedAgain()
+    /// <summary>With no other token to present, the attempt ends and the session opens another; neither way falls back on segments.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ATokenRefusedAtTheUpgrade_IsReplacedWhenAnotherCanBeHad_AndTheTransferKeepsItsWebSocket(bool provider)
     {
         var refused = 0;
+        var presented = new ConcurrentQueue<string>();
         await using var hub = await TestHubServerFactory.StartLoopbackAsync(OnWriteSockets((context, next) =>
         {
-            if (IsDataStream(context) && Interlocked.Exchange(ref refused, 1) == 0)
-            {
-                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-                return Task.CompletedTask;
-            }
+            if (!IsDataStream(context)) return next();
 
-            return next();
+            presented.Enqueue(context.Request.Headers.Authorization.ToString());
+            if (Interlocked.Exchange(ref refused, 1) != 0) return next();
+
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return Task.CompletedTask;
         }));
-        await using var transfer = await StartAsync(hub);
+
+        // The rank in the expiry is what makes two tokens differ.
+        var issued = 0;
+        Task<string> IssueAsync(CancellationToken _) =>
+            Task.FromResult(StubJwt.Create("sender", DateTime.UtcNow.AddHours(Interlocked.Increment(ref issued)), "group"));
+        await using var transfer = await StartAsync(hub, senderTokens: provider ? IssueAsync : null);
 
         Assert.Equal(Items, await transfer.DeliverAsync(Items));
+        Assert.Equal(2, presented.Count);
+        Assert.Equal(provider ? 2 : 1, presented.Distinct().Count());
         Assert.Equal(WriteTransport.WebSocket, transfer.SenderInfo.WriteTransport);
         Assert.Null(transfer.SenderInfo.WriteTransportFallback);
     }

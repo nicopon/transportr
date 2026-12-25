@@ -1,7 +1,6 @@
 using System.Buffers;
 using System.Globalization;
 using System.Net;
-using System.Net.Http.Headers;
 using Microsoft.Extensions.Logging;
 using TransportR.Client.Protocol;
 using TransportR.Client.Sessions;
@@ -18,14 +17,13 @@ namespace TransportR.Client.Internal;
 /// A flush returns once the hub has written the segment on to the peer, so a peer that reads slowly
 /// slows the flushes down: that is the stream's backpressure. A segment the hub held at its bound is
 /// sent again from where the hub's answer says the peer stands, in the same epoch; so is one refused
-/// for an expired token, once, with a renewed one. Any other failure ends the epoch, and the session
-/// opens a new one.
+/// for its token, once, with another. Any other failure ends the epoch, and the session opens a new one.
 /// </remarks>
 internal sealed class SegmentedWriteStream : WriteStream
 {
     private readonly IStreamTransport _transport;
     private readonly ILogger _logger;
-    private readonly Func<string, HttpRequestMessage> _newRequest;
+    private readonly Func<string, string?, HttpRequestMessage> _newRequest;
     private readonly long? _heartbeatMs;
     private readonly Guid _epoch = Guid.NewGuid();
     private readonly int _bufferSize;
@@ -42,13 +40,14 @@ internal sealed class SegmentedWriteStream : WriteStream
     public string? LoggedTransfer { get; set; }
 
     /// <param name="newRequest">
-    /// Builds the POST of a segment, its route and stream headers set, from the query that names it.
+    /// Builds the POST of a segment, its route and headers set, from the query that names it and the
+    /// access token it presents.
     /// </param>
     /// <param name="heartbeatInterval">
     /// Announced on the opening segment when the writer keeps to it, which only the sender's data
     /// stream does; null otherwise.
     /// </param>
-    public SegmentedWriteStream(IStreamTransport transport, ILogger logger, Func<string, HttpRequestMessage> newRequest, int bufferSize, TimeSpan? heartbeatInterval)
+    public SegmentedWriteStream(IStreamTransport transport, ILogger logger, Func<string, string?, HttpRequestMessage> newRequest, int bufferSize, TimeSpan? heartbeatInterval)
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(bufferSize, 0, nameof(bufferSize));
         _transport = transport;
@@ -89,20 +88,15 @@ internal sealed class SegmentedWriteStream : WriteStream
     {
         var buffer = _buffer ?? throw new ObjectDisposedException(nameof(SegmentedWriteStream));
         var relayed = 0;
-        var refreshed = false;
-        var askAnother = false;
+        string? another = null;
+        var replaced = false;
         while (true)
         {
             var offset = _offset + relayed;
-            using var request = _newRequest(Query(offset, final));
+            var token = another ?? await _transport.Tokens.GetAsync(cancellationToken).ConfigureAwait(false);
+            another = null;
+            using var request = _newRequest(Query(offset, final), token);
             request.Content = new ReadOnlyMemoryContent(buffer.AsMemory(relayed, _count - relayed));
-
-            var token = await _transport.GetAccessTokenAsync(askAnother, cancellationToken).ConfigureAwait(false);
-            askAnother = false;
-            if (!string.IsNullOrEmpty(token))
-            {
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            }
 
             if (LoggedTransfer is { } posted)
             {
@@ -117,14 +111,14 @@ internal sealed class SegmentedWriteStream : WriteStream
 
             switch (response.StatusCode)
             {
-                case HttpStatusCode.Unauthorized when !refreshed:
-                    // A refused segment took nothing: it goes again, at the same offset.
-                    _logger.LogWarning("Stream Unauthorized (401). Refreshing token and retrying...");
-                    refreshed = true;
-                    askAnother = true;
-                    continue;
                 case HttpStatusCode.Unauthorized:
-                    throw new StreamRefusedException(StreamOutcome.Retryable, "Unauthorized (401) - Check credentials");
+                    // Once for the segment, however far it goes in between.
+                    another = replaced ? null : await _transport.Tokens.ReplaceRefusedAsync(token, cancellationToken).ConfigureAwait(false);
+                    if (another == null) throw new StreamRefusedException(StreamOutcome.Retryable, StreamRefusedException.Unauthorized);
+
+                    // A refused segment took nothing: it goes again, at the same offset.
+                    replaced = true;
+                    continue;
                 case HttpStatusCode.Gone:
                 case HttpStatusCode.NotFound when DataPlaneResponses.IsHubRefusal(response):
                     throw new StreamRefusedException(StreamOutcome.Gone, $"Transfer Gone ({response.StatusCode})");
@@ -215,6 +209,9 @@ internal sealed class SegmentedWriteStream : WriteStream
 /// <summary>The hub refused a write stream, with what the refusal means for the attempt.</summary>
 internal sealed class StreamRefusedException(StreamOutcome outcome, string message) : Exception(message)
 {
+    /// <summary>The message of a 401 no other token was to be had for, or that another token was answered with too.</summary>
+    public const string Unauthorized = "Unauthorized (401) - Check credentials";
+
     public StreamOutcome Outcome { get; } = outcome;
 
     /// <summary>What the transfer fails as when <see cref="Outcome"/> is <see cref="StreamOutcome.Fatal"/>.</summary>

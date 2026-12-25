@@ -163,10 +163,11 @@ A client keeps the hub holding a token that has not run out, and the hub closes 
   The first renewal presents the token held just after `ConnectAsync` returns. A right the host withdraws in between
   is applied by it, and a withdrawal that leaves no group closes the stream then.
 - **A token refused before its expiry is replaced** (revoked, or signed with a key since withdrawn). On a `401`, a
-  request of the control plane, the opening of the events stream included, asks the provider for another token and is sent
-  again, once. Requests refused on the same token share the one obtained. No minimum delay separates two requests to the
-  provider: a hub that refuses every token costs one for each request or attempt to open the stream. Revoking a token
-  therefore does not keep out a client whose identity provider still gives it another.
+  request of either plane, the opening of a stream included, asks the provider for another token and is sent again, once.
+  All that is refused on the same token shares the one obtained. With no other to be had, nothing is sent again: a
+  request fails, and a transfer's stream ends its attempt, which the session follows with another. No minimum delay
+  separates two requests to the provider: a hub that refuses every token costs one for each request or attempt to open a
+  stream. Revoking a token therefore does not keep out a client whose identity provider still gives it another.
 - **A host can ask for it now**, with `RefreshRegistrationAsync()`; its use and its failures are under "Authentication"
   in `src/TransportR.Client/README.md`. The hub writes a client's groups only when it registers and when it renews, so
   a client that does neither keeps the groups it had. The refresh opens a new stream with the fresh token, closes the

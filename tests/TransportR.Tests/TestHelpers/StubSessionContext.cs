@@ -32,6 +32,7 @@ internal class StubSessionContext : ISessionContext
     {
         HttpClient = httpClient ?? new HttpClient();
         Logger = logger ?? new StubLogger();
+        Tokens = new AccessTokens(Options, Logger);
     }
 
     public int RemoveSessionCount { get; private set; }
@@ -40,10 +41,8 @@ internal class StubSessionContext : ISessionContext
         RemoveSessionCount++;
     }
 
-    public Func<bool, Task<string?>>? TokenProvider { get; init; }
-
-    public Task<string?> GetAccessTokenAsync(bool forceRefresh = false, CancellationToken cancellationToken = default) =>
-        TokenProvider?.Invoke(forceRefresh) ?? Task.FromResult<string?>(null);
+    /// <summary>What the requests present; no token at all by default.</summary>
+    public AccessTokens Tokens { get; init; }
 
     /// <summary>Whether the probe of a reconnecting session finds the hub answering; nobody answers by default.</summary>
     public bool ProbeAnswers { get; init; }

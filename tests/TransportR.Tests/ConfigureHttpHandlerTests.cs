@@ -139,11 +139,11 @@ public class ConfigureHttpHandlerTests
             ? Built.Of(ItemsBuilder().WithClientCredentials(TokenEndpoint.ToString(), "id", "secret", scope: null).ConfigureHttpHandler(configure).Build())
             : Built.Of(BytesBuilder().WithClientCredentials(TokenEndpoint.ToString(), "id", "secret", scope: null).ConfigureHttpHandler(configure).Build());
 
-        await Assert.ThrowsAsync<HttpRequestException>(() => built.Channel.AcquireTokenAsync());
+        await Assert.ThrowsAsync<HttpRequestException>(() => built.Channel.Tokens.AcquireAsync());
         Assert.Equal(TokenEndpoint, asked);
 
         // Its own HttpClient on the hub's handler: nothing the hub's client carries reaches the provider.
-        var provider = Assert.IsType<ClientCredentialsTokenProvider>(built.Channel.TokenProvider!.Target);
+        var provider = Assert.IsType<ClientCredentialsTokenProvider>(built.Channel.Tokens.Provider!.Target);
         Assert.NotSame(built.HubClient, provider.HttpClient);
         Assert.NotEqual(Timeout.InfiniteTimeSpan, provider.HttpClient.Timeout);
         Assert.Null(provider.HttpClient.BaseAddress);
@@ -176,7 +176,7 @@ public class ConfigureHttpHandlerTests
             ? Built.Of(ItemsBuilder().WithClientCredentials(TokenEndpoint.ToString(), "id", "secret", scope: null, httpClient: idpClient).ConfigureHttpHandler(configure).Build())
             : Built.Of(BytesBuilder().WithClientCredentials(TokenEndpoint.ToString(), "id", "secret", scope: null, httpClient: idpClient).ConfigureHttpHandler(configure).Build());
 
-        await Assert.ThrowsAsync<HttpRequestException>(() => built.Channel.AcquireTokenAsync());
+        await Assert.ThrowsAsync<HttpRequestException>(() => built.Channel.Tokens.AcquireAsync());
         Assert.Equal(TokenEndpoint, theirs);
         Assert.Equal(0, Volatile.Read(ref hubs));
     }
@@ -414,7 +414,7 @@ public class ConfigureHttpHandlerTests
             ? Built.Of(ItemsBuilder().WithClientCredentials(TokenEndpoint.ToString(), "id", "secret").WithHttpMessageHandler(custom).Build())
             : Built.Of(BytesBuilder().WithClientCredentials(TokenEndpoint.ToString(), "id", "secret").WithHttpMessageHandler(custom).Build());
 
-        await Assert.ThrowsAsync<IOException>(() => built.Channel.AcquireTokenAsync());
+        await Assert.ThrowsAsync<IOException>(() => built.Channel.Tokens.AcquireAsync());
         Assert.Equal(TokenEndpoint, asked);
     }
 
@@ -439,7 +439,7 @@ public class ConfigureHttpHandlerTests
             _ => Built.Of(BytesBuilder().WithClientCredentials(TokenEndpoint.ToString(), "id", "secret", httpClient: idpClient).WithLoggerFactory(loggerFactory).Build()),
         };
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => built.Channel.AcquireTokenAsync());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => built.Channel.Tokens.AcquireAsync());
         Assert.True(recorder.Has(LogLevel.Information, "Acquiring token from"));
     }
 
@@ -478,7 +478,7 @@ public class ConfigureHttpHandlerTests
             ? Built.Of(ItemsBuilder().WithClientCredentials(TokenEndpoint.ToString(), "id", "secret", httpClient: callerClient).Build())
             : Built.Of(BytesBuilder().WithClientCredentials(TokenEndpoint.ToString(), "id", "secret", httpClient: callerClient).Build()))
         {
-            Assert.Equal("tok", await built.Channel.AcquireTokenAsync());
+            Assert.Equal("tok", await built.Channel.Tokens.AcquireAsync());
         }
 
         Assert.False(callerHandler.Disposed);

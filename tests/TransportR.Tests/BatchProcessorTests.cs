@@ -7,6 +7,7 @@ using Microsoft.IO;
 using TransportR.Client;
 using TransportR.Client.Batching;
 using TransportR.Client.Configuration;
+using TransportR.Client.Internal;
 using TransportR.Client.Protocol;
 using TransportR.Client.Sessions;
 using TransportR.Tests.TestHelpers;
@@ -431,7 +432,7 @@ public class BatchProcessorTests
         public ClientOptions Options { get; } = new ClientOptions { BatchFlushIntervalMs = 50 };
         public void RemoveSession(string transferId) { }
 
-        public Task<string?> GetAccessTokenAsync(bool forceRefresh = false, CancellationToken cancellationToken = default) => Task.FromResult<string?>(null);
+        public AccessTokens Tokens { get; } = new(new ClientOptions(), new StubLogger());
 
         public Task ReportTransferAsync(string transferId, string? affinity, long items, long acks, CancellationToken cancellationToken) => Task.CompletedTask;
 

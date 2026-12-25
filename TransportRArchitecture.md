@@ -154,7 +154,7 @@ front end that holds bytes back after it.
 |---|---|
 | `101`, then the proof answered within 5 s | a WebSocket |
 | `404` with `TransportR-Refused`, or `410` | the transfer is gone |
-| `401` | renew the token and open once more |
+| `401` | replace the token and open once more, or end the attempt when no other can be had |
 | any other answer (`404` without that header, `200`, `403`, `405`, `421`, `426`, `5xx`), a cut before the answer, no answer within 5 s, a proof unanswered or cut | the path carries no WebSocket |
 
 On a path with no WebSocket, the client uses segments until the session ends, in the same attempt and before the first
@@ -195,7 +195,7 @@ once. Each segment carries the next bytes of one opening of the stream, its **ep
   | `200` | all of the segment reached the peer | sends the next |
   | `202` | the hub held it for 30 s (`UploadEpoch.DefaultHoldBound`) and the peer took part of it | sends the rest again, in the same epoch; the hub skips what it relayed |
   | `409` | no epoch this segment follows on from: replaced, over, or held by another instance (bridges are local, so not a `421`) | opens a new epoch; the session reconnects as after any cut |
-  | `401` | nothing taken | renews its token and sends the segment again |
+  | `401` | nothing taken | replaces its token and sends the segment again, once; the session reconnects when no other can be had |
   | `404`, `410` | the transfer is gone | — |
 
   On any refusal, of a segment or a WebSocket, the attempt ends only once its read stream has, 2 s at most. What the

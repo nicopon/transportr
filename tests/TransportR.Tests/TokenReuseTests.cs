@@ -16,7 +16,7 @@ namespace TransportR.Tests;
 /// until half of what was left of it when it was obtained is gone, whichever is later.
 /// </summary>
 /// <remarks>
-/// Two places hold one. The control channel's goes with every request, each segment of a write stream
+/// Two places hold one. The client's own goes with every request, each segment of a write stream
 /// included; the cache of <c>WithClientCredentials</c> asks the identity provider each time it misses.
 /// </remarks>
 public class TokenReuseTests
@@ -41,7 +41,7 @@ public class TokenReuseTests
             new ClientCredentialsOptions { TokenEndpoint = "http://idp/connect/token", ClientId = "id", ClientSecret = "secret" },
             httpClient: new HttpClient(new IdentityProvider(Issue)),
             timeProvider: clock);
-        Func<Task<string?>> ask = holder == "channel" ? () => channel.GetAccessTokenAsync() : async () => await credentials.GetTokenAsync();
+        Func<Task<string?>> ask = holder == "channel" ? () => channel.Tokens.GetAsync() : async () => await credentials.GetTokenAsync();
 
         var first = await ask();
         clock.Advance(TimeSpan.FromMinutes(dueAfterMinutes) - TimeSpan.FromSeconds(1));
@@ -67,13 +67,13 @@ public class TokenReuseTests
         var current = StubJwt.Create("old", Start.UtcDateTime.AddMinutes(60), "group");
         await using var channel = ChannelOver(clock, () => { asked++; return current; });
 
-        await channel.GetAccessTokenAsync();
+        await channel.Tokens.GetAsync();
         clock.Advance(TimeSpan.FromMinutes(56));
-        for (var i = 0; i < 3; i++) await channel.GetAccessTokenAsync();
+        for (var i = 0; i < 3; i++) await channel.Tokens.GetAsync();
         Assert.Equal(4, asked);
 
         current = StubJwt.Create("new", Start.UtcDateTime.AddMinutes(120), "group");
-        for (var i = 0; i < 3; i++) Assert.Equal(current, await channel.GetAccessTokenAsync());
+        for (var i = 0; i < 3; i++) Assert.Equal(current, await channel.Tokens.GetAsync());
         Assert.Equal(5, asked);
     }
 
@@ -93,11 +93,11 @@ public class TokenReuseTests
         var (channel, disposable) = Build(client, idp);
         await using var _ = disposable;
 
-        var refused = await channel.GetAccessTokenAsync();
-        var renewed = await channel.GetAccessTokenAsync(forceRefresh: true);
+        var refused = await channel.Tokens.GetAsync();
+        var renewed = await channel.Tokens.ReplaceRefusedAsync(refused, CancellationToken.None);
 
         Assert.NotEqual(refused, renewed);
-        Assert.Equal(renewed, await channel.GetAccessTokenAsync());
+        Assert.Equal(renewed, await channel.Tokens.GetAsync());
         Assert.Equal(2, issued);
     }
 
@@ -112,13 +112,15 @@ public class TokenReuseTests
             : StubJwt.Create($"token-{++issued}", DateTime.UtcNow.AddMinutes(60), "group")));
         var (channel, disposable) = Build("items", idp);
         await using var _ = disposable;
-        var refused = await channel.GetAccessTokenAsync();
+        var refused = await channel.Tokens.GetAsync();
 
         down = true;
-        Assert.Equal(refused, await channel.GetAccessTokenAsync(forceRefresh: true));
+        Assert.Null(await channel.Tokens.ReplaceRefusedAsync(refused, CancellationToken.None));
 
         down = false;
-        Assert.NotEqual(refused, await channel.GetAccessTokenAsync(forceRefresh: true));
+        var renewed = await channel.Tokens.ReplaceRefusedAsync(refused, CancellationToken.None);
+        Assert.NotNull(renewed);
+        Assert.NotEqual(refused, renewed);
     }
 
     /// <summary>Two streams refused on the same token ask one after the other: the second keeps what the first obtained.</summary>

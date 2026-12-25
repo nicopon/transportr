@@ -1,6 +1,7 @@
 using System.Net;
 using TransportR.Client;
 using TransportR.Client.Configuration;
+using TransportR.Client.Internal;
 using TransportR.Client.Protocol;
 using TransportR.Client.Sessions;
 using TransportR.Tests.TestHelpers;
@@ -119,7 +120,7 @@ public class OutOfBandAbortTests
     [Theory]
     [InlineData(HttpStatusCode.NoContent, true)]
     [InlineData(HttpStatusCode.Unauthorized, false)]
-    public async Task RequestAbortAsync_On401_RefreshesTokenOnceAndRetries(HttpStatusCode secondAnswer, bool expectedResult)
+    public async Task RequestAbortAsync_On401_ReplacesTheTokenOnceAndRetries(HttpStatusCode secondAnswer, bool expectedResult)
     {
         var answers = new Queue<HttpStatusCode>([HttpStatusCode.Unauthorized, secondAnswer]);
         var authorizations = new List<string?>();
@@ -128,22 +129,18 @@ public class OutOfBandAbortTests
             authorizations.Add(req.Headers.Authorization?.ToString());
             return new HttpResponseMessage(answers.Dequeue());
         });
-        var refreshFlags = new List<bool>();
+        var issued = 0;
         var context = new StubSessionContext(new HttpClient(hub))
         {
-            TokenProvider = forceRefresh =>
-            {
-                refreshFlags.Add(forceRefresh);
-                return Task.FromResult<string?>(forceRefresh ? "renewed-token" : "initial-token");
-            }
+            Tokens = new AccessTokens(new ClientOptions(), new StubLogger(), provider: _ => Task.FromResult($"token-{++issued}"))
         };
         await using var manager = new HttpStreamManager(context, context, Guid.NewGuid().ToString(), "http://test/data", affinity: null);
 
         var aborted = await manager.RequestAbortAsync(TimeSpan.FromSeconds(2));
 
         Assert.Equal(expectedResult, aborted);
-        Assert.Equal([false, true], refreshFlags);
-        Assert.Equal(["Bearer initial-token", "Bearer renewed-token"], authorizations);
+        Assert.Equal(["Bearer token-1", "Bearer token-2"], authorizations);
+        Assert.Equal(2, issued);
     }
 
     private static async Task<TestSession> StartedSenderAsync(Hub hub, Action<ClientOptions>? configure = null)

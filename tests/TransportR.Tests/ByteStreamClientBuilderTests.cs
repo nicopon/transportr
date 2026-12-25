@@ -143,7 +143,7 @@ public class ByteStreamClientBuilderTests
 
         Assert.Same(builder, returned);
         await using var client = returned.Build();
-        Assert.True(client.Channel.HasTokenProvider);
+        Assert.True(client.Channel.Tokens.HasProvider);
     }
 
     [Fact]

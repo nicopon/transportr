@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Http.Headers;
 using System.Net.WebSockets;
 using Microsoft.Extensions.Logging;
 using TransportR.Client.Batching;
@@ -32,8 +31,8 @@ internal enum StreamOutcome
 
 /// <summary>
 /// Manages the underlying HTTP streams for a data session.
-/// Handles connection establishment and the single token-refresh retry; a stream that fails
-/// for any other reason is handed back to the session, which decides whether to reconnect.
+/// Opens the streams, once more with another token when the hub refuses the one they present; a stream
+/// that fails for any other reason is handed back to the session, which decides whether to reconnect.
 /// </summary>
 internal class HttpStreamManager : IAsyncDisposable
 {
@@ -421,7 +420,7 @@ internal class HttpStreamManager : IAsyncDisposable
         return new SegmentedWriteStream(
             _transport,
             _config.Logger,
-            query => NewRequest(HttpMethod.Post, $"{_dataUrl}/{_transferId}/{WireRoutes.SendSegment}?{query}", type),
+            (query, accessToken) => NewRequest(HttpMethod.Post, $"{_dataUrl}/{_transferId}/{WireRoutes.SendSegment}?{query}", type, accessToken),
             bufferSize,
             type == ConnectionType.Data ? _config.Options.PresenceHeartbeatInterval : null);
     }
@@ -448,7 +447,6 @@ internal class HttpStreamManager : IAsyncDisposable
                 $"{DataPlane.HeartbeatParameter}={(long)options.PresenceHeartbeatInterval.TotalMilliseconds}"),
             accessToken => ProvenWebSocket.NewSocket(type, _affinity, accessToken, options.PresenceHeartbeatInterval),
             options.WebSocketOpenBound,
-            _config.Logger,
             token,
             options.TimeProvider);
 
@@ -466,92 +464,64 @@ internal class HttpStreamManager : IAsyncDisposable
         _config.Logger.LogWarning("No WebSocket for the write stream of Transfer={TransferId}: {Reason}", _transferId, reason);
     }
 
+    // Every path returns, including an exception: restarting a broken stream is DataSession's, so that
+    // the decision to retry is taken where the session state is known.
     private async Task<StreamResult> RunReadStreamAsync(ConnectionType type, Func<Stream, CancellationToken, Task> readAction, CancellationToken token)
     {
-        bool forceRefresh = false;
-
-        while (!token.IsCancellationRequested)
+        try
         {
-            try
+            using var response = await HubRequest.SendAsync(
+                _transport,
+                accessToken => NewRequest(HttpMethod.Get, $"{_dataUrl}/{_transferId}/{WireRoutes.ReceiveSegment}", type, accessToken),
+                token);
+
+            if (response.StatusCode == HttpStatusCode.Gone
+                || (response.StatusCode == HttpStatusCode.NotFound && DataPlaneResponses.IsHubRefusal(response)))
             {
-                using var request = NewRequest(HttpMethod.Get, $"{_dataUrl}/{_transferId}/{WireRoutes.ReceiveSegment}", type);
-
-                // Add Authorization Header
-                var tokenStr = await _transport.GetAccessTokenAsync(forceRefresh, token);
-                if (!string.IsNullOrEmpty(tokenStr))
-                {
-                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenStr);
-                }
-
-                using var response = await _transport.HttpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
-
-                // 1. Handle Gone / marked NotFound (Fatal)
-                if (response.StatusCode == HttpStatusCode.Gone
-                    || (response.StatusCode == HttpStatusCode.NotFound && DataPlaneResponses.IsHubRefusal(response)))
-                {
-                    return new StreamResult(StreamOutcome.Gone, $"Transfer Gone ({response.StatusCode})");
-                }
-
-                if (response.StatusCode == HttpStatusCode.NotFound)
-                {
-                    _config.Logger.LogWarning(
-                        "Stream NotFound (404) without {RefusedHeader} header for Transfer={TransferId}; treating as retryable",
-                        WireRoutes.RefusedHeader, _transferId);
-                    return new StreamResult(StreamOutcome.Retryable, $"Unexpected 404 NotFound without {WireRoutes.RefusedHeader} header");
-                }
-
-                // 2. Handle Unauthorized (401) - Token expired
-                if (response.StatusCode == HttpStatusCode.Unauthorized)
-                {
-                    if (!forceRefresh)
-                    {
-                        // Retry once with forced refresh
-                        _config.Logger.LogWarning("Stream Unauthorized (401). Refreshing token and retrying...");
-                        forceRefresh = true;
-                        continue;
-                    }
-                    else
-                    {
-                        // Second failure -> Retryable (force Session reconnect)
-                        return new StreamResult(StreamOutcome.Retryable, "Unauthorized (401) - Check credentials");
-                    }
-                }
-
-                response.EnsureSuccessStatusCode();
-
-                using var stream = await response.Content.ReadAsStreamAsync(token);
-                await readAction(stream, token);
-                return new StreamResult(StreamOutcome.Ended);
-            }
-            // On the attempt's token alone, as for the write stream.
-            catch (OperationCanceledException) when (token.IsCancellationRequested)
-            {
-                return new StreamResult(StreamOutcome.Cancelled);
-            }
-            catch (WireProtocolViolationException ex)
-            {
-                // The peer sent something this version cannot interpret; reconnecting would only
-                // repeat the violation, so this is fatal rather than retryable.
-                _config.Logger.LogError("Protocol violation, session failed: {Message}", ex.Message);
-                return new StreamResult(StreamOutcome.Fatal, ex.Message)
-                {
-                    Failure = FailureOf(ex),
-                    Cause = UnwrapPublicCause(ex)
-                };
-            }
-            catch (Exception ex)
-            {
-                // Network errors allow retry
-                _config.Logger.LogWarning("Stream failed, returning Retryable: {Message}", ex.Message);
-                return new StreamResult(StreamOutcome.Retryable, ex.Message);
+                return new StreamResult(StreamOutcome.Gone, $"Transfer Gone ({response.StatusCode})");
             }
 
-            // Only a 401 loops here, to retry once with a refreshed token. Every other path
-            // returns, including an exception: restarting a broken stream is DataSession's, so
-            // that the decision to retry is taken where the session state is known.
+            if (response.StatusCode == HttpStatusCode.NotFound)
+            {
+                _config.Logger.LogWarning(
+                    "Stream NotFound (404) without {RefusedHeader} header for Transfer={TransferId}; treating as retryable",
+                    WireRoutes.RefusedHeader, _transferId);
+                return new StreamResult(StreamOutcome.Retryable, $"Unexpected 404 NotFound without {WireRoutes.RefusedHeader} header");
+            }
+
+            if (response.StatusCode == HttpStatusCode.Unauthorized)
+            {
+                return new StreamResult(StreamOutcome.Retryable, StreamRefusedException.Unauthorized);
+            }
+
+            response.EnsureSuccessStatusCode();
+
+            using var stream = await response.Content.ReadAsStreamAsync(token);
+            await readAction(stream, token);
+            return new StreamResult(StreamOutcome.Ended);
         }
-
-        return new StreamResult(StreamOutcome.Cancelled);
+        // On the attempt's token alone, as for the write stream.
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return new StreamResult(StreamOutcome.Cancelled);
+        }
+        catch (WireProtocolViolationException ex)
+        {
+            // The peer sent something this version cannot interpret; reconnecting would only
+            // repeat the violation, so this is fatal rather than retryable.
+            _config.Logger.LogError("Protocol violation, session failed: {Message}", ex.Message);
+            return new StreamResult(StreamOutcome.Fatal, ex.Message)
+            {
+                Failure = FailureOf(ex),
+                Cause = UnwrapPublicCause(ex)
+            };
+        }
+        catch (Exception ex)
+        {
+            // Network errors allow retry
+            _config.Logger.LogWarning("Stream failed, returning Retryable: {Message}", ex.Message);
+            return new StreamResult(StreamOutcome.Retryable, ex.Message);
+        }
     }
 
     /// <summary>
@@ -566,37 +536,17 @@ internal class HttpStreamManager : IAsyncDisposable
         using var cts = new CancellationTokenSource(timeout, _config.Options.TimeProvider);
         try
         {
-            var refreshed = false;
-            while (true)
+            using var response = await HubRequest.SendAsync(
+                _transport,
+                accessToken => HubRequest.Create(HttpMethod.Post, $"{_dataUrl}/{_transferId}/{WireRoutes.AbortSegment}", _affinity, accessToken),
+                cts.Token);
+            if (response.IsSuccessStatusCode)
             {
-                using var request = new HttpRequestMessage(HttpMethod.Post, $"{_dataUrl}/{_transferId}/{WireRoutes.AbortSegment}");
-                request.Version = HttpVersion.Version11;
-                request.VersionPolicy = HttpVersionPolicy.RequestVersionExact;
-                AddAffinity(request);
-
-                var token = await _transport.GetAccessTokenAsync(forceRefresh: refreshed, cancellationToken: cts.Token);
-                if (!string.IsNullOrEmpty(token))
-                {
-                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-                }
-
-                using var response = await _transport.HttpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token);
-                if (response.IsSuccessStatusCode)
-                {
-                    _config.Logger.LogInformation("Asked the hub to end Transfer={TransferId}: the Abort could not be written to the data stream", _transferId);
-                    return true;
-                }
-
-                if (response.StatusCode == HttpStatusCode.Unauthorized && !refreshed)
-                {
-                    _config.Logger.LogWarning("Abort request Unauthorized (401) for Transfer={TransferId}. Refreshing token and retrying...", _transferId);
-                    refreshed = true;
-                    continue;
-                }
-
-                _config.Logger.LogDebug("The hub did not end Transfer={TransferId}: {Status}", _transferId, response.StatusCode);
-                break;
+                _config.Logger.LogInformation("Asked the hub to end Transfer={TransferId}: the Abort could not be written to the data stream", _transferId);
+                return true;
             }
+
+            _config.Logger.LogDebug("The hub did not end Transfer={TransferId}: {Status}", _transferId, response.StatusCode);
         }
         catch (Exception ex)
         {
@@ -606,27 +556,12 @@ internal class HttpStreamManager : IAsyncDisposable
         return false;
     }
 
-    // Only the bridge's instance can carry the streams: one the client reached for another transfer
-    // since, or for its own stream, is the wrong one.
-    private void AddAffinity(HttpRequestMessage request)
+    // The transfer's own affinity: only the bridge's instance can carry the streams, and one the client
+    // reached for another transfer since, or for its own stream, is the wrong one.
+    private HttpRequestMessage NewRequest(HttpMethod method, string url, ConnectionType type, string? accessToken)
     {
-        if (!string.IsNullOrEmpty(_affinity))
-        {
-            request.Headers.TryAddWithoutValidation("Cookie", _affinity);
-        }
-    }
-
-    private HttpRequestMessage NewRequest(HttpMethod method, string url, ConnectionType type)
-    {
-        var request = new HttpRequestMessage(method, url);
+        var request = HubRequest.Create(method, url, _affinity, accessToken);
         request.Headers.Add(DataPlane.ConnectionTypeHeader, type.ToString());
-
-        // Stated rather than inherited, on the segments as on the read side: the data plane runs on
-        // HTTP/1.1, see "Data Plane Transport: HTTP/1.1" in TransportRArchitecture.md.
-        request.Version = HttpVersion.Version11;
-        request.VersionPolicy = HttpVersionPolicy.RequestVersionExact;
-
-        AddAffinity(request);
         return request;
     }
 
