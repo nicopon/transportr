@@ -106,12 +106,4 @@ internal class ReceiverState
             if (!taken) owner.Dispose();
         }
     }
-
-    /// <summary>
-    /// Signals that no more batches will be received.
-    /// </summary>
-    public void Complete()
-    {
-        _sink.Complete();
-    }
 }

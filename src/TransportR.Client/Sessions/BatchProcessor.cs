@@ -513,7 +513,6 @@ internal class BatchProcessor : IAsyncDisposable
     }
 
     public event Action<int>? OnPongReceived;
-    public event Action? OnCompleteAckReceived;
     public event Func<Task>? OnCompleteReceived;
     public event Action<AbortReason>? OnAbortReceived;
 
@@ -598,7 +597,6 @@ internal class BatchProcessor : IAsyncDisposable
         // Before anything takes it for the end: a forged one would report a transfer as delivered.
         _encryption?.VerifyCompleteAck(PayloadOf(payload));
         _completeAckReceived?.TrySetResult();
-        OnCompleteAckReceived?.Invoke();
     }
 
     /// <summary>

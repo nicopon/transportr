@@ -29,7 +29,7 @@ public class ReceiverStateOwnershipTests
         var sink = new ByteChunkSink(buffer);
         var state = StateOver(sink);
         await state.ProcessBatchAsync(0, owner, owner.Memory);
-        state.Complete();
+        sink.Complete();
 
         ByteChunk? chunk = null;
         await foreach (var read in sink.ReadAllAsync(CancellationToken.None))

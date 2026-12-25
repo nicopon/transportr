@@ -11,13 +11,15 @@ namespace POC_DataProxy.Tests;
 public class ReceiverStateTests
 {
     private readonly ReceiveBuffer<int> _buffer;
+    private readonly ItemChunkSink<int> _sink;
     private readonly ReceiverState _receiverState;
 
     public ReceiverStateTests()
     {
         // Wide enough that nothing here parks on capacity - these tests are about ordering.
         _buffer = new ReceiveBuffer<int>(BufferCapacity.ItemsAndBytes(1000, 1024 * 1024));
-        _receiverState = new ReceiverState(new ItemChunkSink<int>(_buffer, new MockBatchSerializer()));
+        _sink = new ItemChunkSink<int>(_buffer, new MockBatchSerializer());
+        _receiverState = new ReceiverState(_sink);
     }
 
     [Fact]
@@ -65,14 +67,14 @@ public class ReceiverStateTests
     }
 
     [Fact]
-    public async Task Complete_EndsTheConsumersEnumeration()
+    public async Task CompletingTheSink_EndsTheConsumersEnumeration()
     {
         // Arrange
         var payload = CreateMockPayload(new[] { 1, 2, 3 });
         await _receiverState.ProcessBatchAsync(0, new ArrayMemoryOwner(payload), payload);
 
         // Act
-        _receiverState.Complete();
+        _sink.Complete();
 
         // Assert: what was already buffered is still delivered, then the enumeration ends.
         var received = new List<int>();

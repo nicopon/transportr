@@ -59,11 +59,6 @@ internal class SessionRegistry<TSession> : IAsyncDisposable where TSession : Cli
         return _sessions.ContainsKey(transferId);
     }
 
-    public void Clear()
-    {
-        _sessions.Clear();
-    }
-
     public async ValueTask DisposeAsync()
     {
         foreach (var session in _sessions.Values.Select(s => s.Session))
