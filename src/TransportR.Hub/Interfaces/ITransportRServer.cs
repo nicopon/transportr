@@ -1,18 +1,9 @@
 namespace TransportR.Hub.Interfaces;
 
 /// <summary>
-/// Interface for the server-side data broker that bridges sender and receiver streams.
+/// Relays the streams of a transfer from one participant to the other, as opaque bytes. Data and
+/// Control each have a bridge of their own.
 /// </summary>
-/// <remarks>
-/// <para>
-/// The server acts as a "dumb pipe" - it forwards bytes between sender and receiver
-/// without deserializing or processing the content. This design ensures maximum
-/// performance and prevents the server from becoming a bottleneck.
-/// </para>
-/// <para>
-/// Each transfer uses separate bridges for Data and Control channels.
-/// </para>
-/// </remarks>
 internal interface ITransportRServer
 {
     /// <summary>

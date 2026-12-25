@@ -7,9 +7,9 @@ namespace TransportR.Client.Sessions;
 /// The session dependencies that are configuration: a logger and the options of the client.
 /// </summary>
 /// <remarks>
-/// Split from <see cref="ISessionContext"/> so that the parts of a session which never touch the
-/// control plane or the transport — <see cref="HttpStreamManager"/>, <see cref="ReconnectionHandler"/>
-/// — are not handed more than they use just to reach a logger.
+/// Split from <see cref="ISessionContext"/> so that a part of a session is not handed the control plane
+/// just to reach a logger: <see cref="StreamPumps"/> takes this alone, <see cref="HttpStreamManager"/>
+/// this and <see cref="IStreamTransport"/>.
 /// </remarks>
 internal interface ISessionConfig
 {

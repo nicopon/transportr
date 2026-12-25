@@ -54,7 +54,6 @@ public sealed class TransportRClient<T> : IDataSender<T>, IDataReceiver<T>, IAsy
         _options = options;
         _dataUrl = dataUrl;
 
-        // SRP: Extract signaling logic
         _signaling = new TransferSignaling<ClientSession<T>, Send<T>, Receive<T>>(
             channel,
             sessionRegistry,

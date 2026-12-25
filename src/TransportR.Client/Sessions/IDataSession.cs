@@ -77,7 +77,7 @@ internal interface IDataSession : IAsyncDisposable
     long BytesTransferred { get; }
 
     /// <summary>
-    /// Number of ACKs received (sender) or sent (receiver).
+    /// Number of ACKs received by the sender; 0 on a receiver, which counts <see cref="AcksSent"/>.
     /// </summary>
     long AcksReceived { get; }
 

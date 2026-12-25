@@ -84,7 +84,7 @@ internal sealed class StreamPumps
             // hub learns that the transfer is over. What is still queued is the release's to give back.
             if (_fsm.CurrentState == SessionState.Completed) return;
 
-            // Step 2: Resend unacked batches (targeted if ping/pong succeeded)
+            // From the batch the Pong named, or every unacknowledged one without a Pong.
             resentUpTo = await _batchProcessor.ResendUnackedBatchesAsync(outputStream, transferGuid, didPingPong, nextExpectedFromPong, token);
         }
         else
@@ -99,7 +99,6 @@ internal sealed class StreamPumps
             }
         }
 
-        // Step 3: Process send channel (normal operation)
         await ProcessSendChannelAsync(outputStream, transferGuid, resentUpTo, token);
     }
 

@@ -240,7 +240,6 @@ public static class TransportRHubExtensions
         services.AddSingleton<TransferInitiator>();
         services.AddSingleton<ITransferInitiator>(sp => sp.GetRequiredService<TransferInitiator>());
 
-        // Register Broker Server
         services.AddSingleton<ITransportRServer, TransportRServer>();
         services.AddSingleton<UploadEpochs>();
 
