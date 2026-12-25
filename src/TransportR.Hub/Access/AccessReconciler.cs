@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using TransportR.Hub.Diagnostics;
 using TransportR.Hub.Interfaces;
+using TransportR.Hub.Models;
 using TransportR.Hub.Services;
 
 namespace TransportR.Hub.Access;

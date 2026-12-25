@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using TransportR.Hub.Interfaces;
+using TransportR.Hub.Models;
 using TransportR.Protocol;
 
 
