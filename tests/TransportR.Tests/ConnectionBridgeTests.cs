@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 using TransportR.Hub.Models;
 
 namespace TransportR.Tests;
@@ -237,7 +238,7 @@ public class ConnectionBridgeTests
 
     /// <summary>
     /// The hub reads SenderToken off the data path while another thread may be resetting the
-    /// sender. A reset disposes the running source before replacing it, so an unsynchronised read
+    /// sender. A reset disposes the source it replaces, so an unsynchronised read
     /// could land on the disposed one and throw ObjectDisposedException into HandleSendAsync.
     /// </summary>
     [Fact]
@@ -277,6 +278,178 @@ public class ConnectionBridgeTests
 
         // Task.WhenAll surfaces the first exception any of them threw.
         await Task.WhenAll(readers.Append(resetter));
+    }
+
+    /// <summary>
+    /// The hub goes on reading these tokens once the bridge has ended: a receiver whose wait is over reads its
+    /// own right behind the end that retired the transfer. Off a disposed source, the read throws.
+    /// </summary>
+    [Fact]
+    public async Task TokensOfACancelledBridge_AreStillRead_AndAlreadyCancelled()
+    {
+        var bridge = NewBridge();
+        var receiverId = Guid.NewGuid();
+        var senderId = Guid.NewGuid();
+
+        var receiverTask = bridge.RegisterReceiverAsync(Stream.Null, receiverId);
+        Assert.True(await bridge.RegisterSenderAsync(Stream.Null, senderId));
+        Assert.True(await receiverTask);
+
+        bridge.Cancel();
+        bridge.Cancel();
+
+        Assert.True(bridge.SenderToken.IsCancellationRequested);
+        Assert.True(bridge.SenderTokenOf(senderId).IsCancellationRequested);
+        Assert.True(bridge.ReceiverToken.IsCancellationRequested);
+        Assert.True(bridge.ReceiverTokenOf(receiverId).IsCancellationRequested);
+    }
+
+    /// <summary>
+    /// The sender's copy watches the receiver's token, so it can end on the thread that cancels it: its own
+    /// disconnect then arrives in the middle of the receiver's reset.
+    /// </summary>
+    [Theory]
+    [InlineData(ConnectionType.Data)]
+    [InlineData(ConnectionType.Control)]
+    public async Task SenderLostDuringItsReceiversReset_ReleasesBothSides(ConnectionType type)
+    {
+        var bridge = new ConnectionBridge("transfer-1", type, NullLogger.Instance);
+        var receiverId = Guid.NewGuid();
+        var senderId = Guid.NewGuid();
+
+        var receiverTask = bridge.RegisterReceiverAsync(Stream.Null, receiverId);
+        Assert.True(await bridge.RegisterSenderAsync(Stream.Null, senderId));
+        Assert.True(await receiverTask);
+        var senderToken = bridge.SenderToken;
+        using var copy = bridge.ReceiverToken.Register(() => bridge.OnDisconnected(senderId));
+
+        bridge.OnDisconnected(receiverId);
+
+        Assert.Equal(BridgeState.Idle, bridge.State);
+        Assert.True(senderToken.IsCancellationRequested);
+        Assert.True(bridge.SenderTokenOf(senderId).IsCancellationRequested);
+        Assert.True(bridge.ReceiverTokenOf(receiverId).IsCancellationRequested);
+        await AssertNextPairMeetsAsync(bridge);
+    }
+
+    /// <summary>
+    /// The certain form of <see cref="ReadingTokensWhileAParticipantResets_NeverThrows"/>, whose readers have to
+    /// land in a window of a few instructions.
+    /// </summary>
+    [Fact]
+    public async Task ATokenReadDuringAReset_WaitsForItsEnd()
+    {
+        var bridge = NewBridge();
+        var receiverId = Guid.NewGuid();
+        var receiverTask = bridge.RegisterReceiverAsync(Stream.Null, receiverId);
+        Assert.True(await bridge.RegisterSenderAsync(Stream.Null, Guid.NewGuid()));
+        Assert.True(await receiverTask);
+
+        bool? senderRead = null, receiverRead = null;
+        using var midReset = bridge.ReceiverToken.Register(() =>
+        {
+            senderRead = EndsOnAnotherThread(() => _ = bridge.SenderToken, TimeSpan.FromMilliseconds(200));
+            receiverRead = EndsOnAnotherThread(() => _ = bridge.ReceiverToken, TimeSpan.FromMilliseconds(200));
+        });
+        bridge.OnDisconnected(receiverId);
+
+        Assert.False(senderRead);
+        Assert.False(receiverRead);
+    }
+
+    [Fact]
+    public async Task ReplacedSenderThatReportsItsEndDuringItsReset_LeavesTheNewOne()
+    {
+        var bridge = NewBridge();
+        var firstId = Guid.NewGuid();
+        var secondId = Guid.NewGuid();
+
+        _ = bridge.RegisterSenderAsync(Stream.Null, firstId);
+        using var copy = bridge.SenderToken.Register(() => bridge.OnDisconnected(firstId));
+
+        var second = bridge.RegisterSenderAsync(Stream.Null, secondId);
+
+        Assert.Equal(BridgeState.WaitingForReceiver, bridge.State);
+        Assert.False(bridge.SenderTokenOf(secondId).IsCancellationRequested);
+        Assert.True(await bridge.RegisterReceiverAsync(Stream.Null, Guid.NewGuid()));
+        Assert.True(await second);
+    }
+
+    /// <summary>
+    /// A bridge that waits for a peer is ended on how long ago this was.
+    /// </summary>
+    [Fact]
+    public void EveryArrivalAndEveryLoss_CountsAsActivity()
+    {
+        var time = new FakeTimeProvider();
+        var bridge = new ConnectionBridge("transfer-1", ConnectionType.Control, NullLogger.Instance, time);
+        var receiverId = Guid.NewGuid();
+        var senderId = Guid.NewGuid();
+
+        AssertCounts(() => _ = bridge.RegisterReceiverAsync(Stream.Null, receiverId));
+        AssertCounts(() => _ = bridge.RegisterSenderAsync(Stream.Null, senderId));
+        AssertCounts(() => bridge.OnDisconnected(receiverId));
+        AssertCounts(() => bridge.OnDisconnected(senderId));
+
+        void AssertCounts(Action happens)
+        {
+            time.Advance(TimeSpan.FromSeconds(1));
+            happens();
+            Assert.Equal(time.GetUtcNow().UtcDateTime, bridge.LastActivity);
+        }
+    }
+
+    /// <summary>
+    /// The bridge signals with its lock held. A waiter resumed on the signalling thread would act on the bridge
+    /// in the middle of a registration or a reset.
+    /// </summary>
+    [Fact]
+    public async Task WhatTheBridgeSignals_ResumesItsWaitersOutsideTheLock()
+    {
+        var paired = NewBridge();
+        var senderArrived = LockIsFreeAfter(paired, paired.WaitForSenderStream());
+        var receiverArrived = LockIsFreeAfter(paired, paired.WaitForReceiverStream());
+        var completed = LockIsFreeAfter(paired, paired.CompletionTask);
+        _ = paired.RegisterSenderAsync(Stream.Null, Guid.NewGuid());
+        _ = paired.RegisterReceiverAsync(Stream.Null, Guid.NewGuid());
+        paired.Complete();
+
+        var ended = NewBridge();
+        var senderCancelled = LockIsFreeAfter(ended, ended.WaitForSenderStream());
+        var receiverCancelled = LockIsFreeAfter(ended, ended.WaitForReceiverStream());
+        var completionCancelled = LockIsFreeAfter(ended, ended.CompletionTask);
+        ended.Cancel();
+
+        Assert.True(await senderArrived, "sender's arrival");
+        Assert.True(await receiverArrived, "receiver's arrival");
+        Assert.True(await completed, "completion");
+        Assert.True(await senderCancelled, "wait for a sender cancelled");
+        Assert.True(await receiverCancelled, "wait for a receiver cancelled");
+        Assert.True(await completionCancelled, "completion cancelled");
+    }
+
+    // The lock is reentrant, so only another thread can tell whether the signalling one holds it. A disconnect
+    // of nobody takes it and does nothing else.
+    private static Task<bool> LockIsFreeAfter(ConnectionBridge bridge, Task signal) =>
+        signal.ContinueWith(
+            signalled => EndsOnAnotherThread(() => bridge.OnDisconnected(Guid.NewGuid()), TimeSpan.FromSeconds(2)),
+            CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+
+    private static bool EndsOnAnotherThread(Action action, TimeSpan within)
+    {
+        var thread = new Thread(() => action()) { IsBackground = true };
+        thread.Start();
+        return thread.Join(within);
+    }
+
+    private static async Task AssertNextPairMeetsAsync(ConnectionBridge bridge)
+    {
+        var receiverStream = new MemoryStream();
+        var receiver = bridge.RegisterReceiverAsync(receiverStream, Guid.NewGuid());
+        Assert.True(await bridge.RegisterSenderAsync(Stream.Null, Guid.NewGuid()).WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(await receiver.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(BridgeState.Active, bridge.State);
+        Assert.Same(receiverStream, await bridge.WaitForReceiverStream());
     }
 
     [Fact]

@@ -497,6 +497,29 @@ public class TransportRServerTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARegistrationReplacedBetweenItsPeersArrivalAndItsResumption_IsRefused(bool isSender)
+    {
+        // Its wait ended well, so nothing but the answer tells it that the place is now another's.
+        var bridge = new Harness().BridgeFor(ConnectionType.Control);
+        Task<bool> Register(bool asSender) => asSender
+            ? bridge.RegisterSenderAsync(Stream.Null, Guid.NewGuid())
+            : bridge.RegisterReceiverAsync(Stream.Null, Guid.NewGuid());
+
+        var resumption = new HeldResumption();
+        Task<bool>? replaced = null;
+        _ = resumption.Start(() => replaced = Register(isSender));
+        _ = Register(!isSender);
+        await UntilAsync(() => resumption.IsHeld);
+
+        _ = Register(isSender);
+        resumption.Release();
+
+        Assert.False(await replaced!.WaitAsync(Patience));
+    }
+
+    [Theory]
     [InlineData(ConnectionType.Data)]
     [InlineData(ConnectionType.Control)]
     public async Task AReceiverReplacedWhileItWaited_EndsOnceASourceArrives(ConnectionType type)
