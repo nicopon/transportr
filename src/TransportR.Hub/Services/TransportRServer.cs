@@ -237,17 +237,21 @@ internal class TransportRServer : ITransportRServer
 
         try
         {
-            if (!await bridge.RegisterReceiverAsync(output, connectionId, cancellationToken).ConfigureAwait(false))
+            // A short stream can be over before its receiver has seen it arrive, and the registration is then
+            // refused on a bridge that ended cleanly.
+            if (!await bridge.RegisterReceiverAsync(output, connectionId, cancellationToken).ConfigureAwait(false)
+                && !bridge.CompletionTask.IsCompletedSuccessfully)
             {
                 throw new OperationCanceledException($"Transfer {transferId} was cancelled during connection");
             }
             using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, bridge.ReceiverTokenOf(connectionId));
 
             // Wait for completion signal (from Sender finishing) or cancellation
-            var completed = await Task.WhenAny(bridge.CompletionTask, Task.Delay(-1, linkedCts.Token))
-                                      .ConfigureAwait(false);
+            await Task.WhenAny(bridge.CompletionTask, Task.Delay(-1, linkedCts.Token)).ConfigureAwait(false);
 
-            if (completed == bridge.CompletionTask)
+            // Read on the bridge, not on the task that won: a clean end retires the transfer, which cancels
+            // this receiver right behind the completion.
+            if (bridge.CompletionTask.IsCompletedSuccessfully)
             {
                 _logger.LogInformation("BRIDGE: Sink Closing cleanly (Sender finished) {BridgeKey}", bridgeKey);
             }

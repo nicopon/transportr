@@ -276,6 +276,44 @@ public class TransportRServerTests
     }
 
     [Fact]
+    public async Task AStreamThatEndsBeforeItsReceiverHasSeenItArrive_IsNotLoggedAsACut()
+    {
+        var hub = new Harness();
+        var receive = hub.Server.HandleReceiveAsync(TransferId, ConnectionType.Data, new MemoryStream(), CancellationToken.None);
+
+        // The receiver waits for a source. What wakes it is queued to the pool, and a short stream is over first.
+        var bridge = hub.BridgeFor(ConnectionType.Data);
+        _ = bridge.RegisterSenderAsync(Stream.Null, Guid.NewGuid());
+        Assert.True(bridge.Complete());
+        await receive.WaitAsync(Patience);
+
+        Assert.True(hub.Logs.Has(LogLevel.Information, "Sink Closing cleanly"), "The clean end was not logged.");
+        Assert.False(hub.Logs.Has(LogLevel.Information, "Sink cancelled"), "The clean end was logged as a cut.");
+    }
+
+    [Fact]
+    public async Task ACleanEndWhoseTransferIsRetiredAtOnce_IsNotLoggedAsACut()
+    {
+        // The retirement cancels the bridge right behind its completion, and either can wake the receiver
+        // first: several rounds, for the wrong one to have its turn.
+        for (var round = 0; round < 10; round++)
+        {
+            var hub = new Harness();
+            var receive = hub.Server.HandleReceiveAsync(TransferId, ConnectionType.Data, new MemoryStream(), CancellationToken.None);
+            var bridge = hub.BridgeFor(ConnectionType.Data);
+            _ = bridge.RegisterSenderAsync(Stream.Null, Guid.NewGuid());
+            await Task.Delay(20); // The receiver goes on to wait for the end; one still on its way passes as well.
+
+            Assert.True(bridge.Complete());
+            bridge.Cancel();
+            await receive.WaitAsync(Patience);
+
+            Assert.True(hub.Logs.Has(LogLevel.Information, "Sink Closing cleanly"), $"Round {round}: the clean end was not logged.");
+            Assert.False(hub.Logs.Has(LogLevel.Information, "Sink cancelled"), $"Round {round}: the clean end was logged as a cut.");
+        }
+    }
+
+    [Fact]
     public async Task TheLastSegmentOfTheDataStream_EndsTheReceiverCleanly()
     {
         // The receiver's stream carries the end of the transfer: cut instead of closed, it can lose it.
