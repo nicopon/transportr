@@ -311,8 +311,9 @@ What `TransferCleanupService` judges:
 **What the clients see.** A transfer the hub ends is cancelled on both clients with a `cancel-transfer` event, whatever
 ended it: these policies, a bridge past its timeout, the access sweep, a host, or a participant's abort request (§6).
 
--   Each session *fails* with "The hub ended the transfer before it completed.", and sends nothing to its peer, which
-    the hub told.
+-   Each session *fails* as `EndedByHub`, with "The hub ended the transfer before it completed.", and sends nothing to
+    its peer, which the hub told. One whose stream is cut, reopened and refused before it has read the event reports the
+    refusal instead; the category is the same.
 -   As the session stops, `TransferFailedException` is thrown by a parked `SendAsync`, a `CompleteAsync` waiting for
     the acknowledgement, the enumeration (after the items already received) and `WaitForCompletionAsync`.
 -   The streams the clients then cut end at the hub as `Information` lines, since it no longer holds the transfer. The

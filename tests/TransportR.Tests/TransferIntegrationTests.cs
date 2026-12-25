@@ -841,8 +841,8 @@ public class TransferIntegrationTests
 
         // The reason is not asserted: it is the hub's ("The hub ended the transfer…") on the path that
         // needed the request, and the 404's on the other, and which one runs is the host's buffers' doing.
-        // The wording of the first is held where no pipe has to be filled: AbortRouteTests,
-        // OutOfBandAbortTests, HubEndedSessionTests and HostTermination_SaysTheHubEndedIt_….
+        // The wording of the first is held where no pipe has to be filled: HubEndedSessionTests and
+        // ReceiveCompletionContractTests.
         await Assert.ThrowsAsync<TransferFailedException>(() => verdict);
     }
 
@@ -933,8 +933,9 @@ public class TransferIntegrationTests
 
         // Neither end released anything: the hub ended the transfer, and each end is told so. A message
         // about a handle being released sends the reader looking for a disposal that never happened.
+        // The category says it, not the wording: an end whose stream is refused before it has read the
+        // hub's event reports the refusal.
         var sendFailure = await Assert.ThrowsAsync<TransferFailedException>(() => parked.WaitAsync(TimeSpan.FromSeconds(5)));
-        Assert.Contains("hub ended", sendFailure.Message);
         Assert.DoesNotContain("released", sendFailure.Message);
         Assert.Equal(TransferFailureCategory.EndedByHub, sendFailure.Category);
 
@@ -944,11 +945,10 @@ public class TransferIntegrationTests
         {
             await foreach (var _ in receive.ReceiveAsync()) { }
         }).WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Contains("hub ended", enumerationFailure.Message);
+        Assert.DoesNotContain("released", enumerationFailure.Message);
         Assert.Equal(TransferFailureCategory.EndedByHub, enumerationFailure.Category);
 
         var waitFailure = await Assert.ThrowsAsync<TransferFailedException>(() => receive.WaitForCompletionAsync().WaitAsync(TimeSpan.FromSeconds(5)));
-        Assert.Contains("hub ended", waitFailure.Message);
         Assert.DoesNotContain("released", waitFailure.Message);
         Assert.Equal(TransferFailureCategory.EndedByHub, waitFailure.Category);
     }
