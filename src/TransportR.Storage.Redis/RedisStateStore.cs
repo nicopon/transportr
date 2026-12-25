@@ -237,14 +237,14 @@ public sealed class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
             return;
         }
 
-        // 1. Update TTL alone: the payload keeps its first ExpiresAtUtc, which says nothing of when the session expires now.
+        // Update TTL alone: the payload keeps its first ExpiresAtUtc, which says nothing of when the session expires now.
         if (!await _db.KeyExpireAsync(key, ttl))
         {
             _openedBySender.TryRemove(transferId, out _);
             return;
         }
 
-        // 2. Push back the opened_by index score too so a long-lived transfer stays counted past its first 5 minutes.
+        // Push back the opened_by index score too so a long-lived transfer stays counted past its first 5 minutes.
         Guid senderId;
         if (_openedBySender.TryGetValue(transferId, out var tracked))
         {
@@ -363,21 +363,20 @@ public sealed class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
     /// <inheritdoc />
     public async Task<ClientRegistration?> GetClientByConnectionIdAsync(string connectionId)
     {
-        // 1. Lookup clientId from connectionId index
         var connKey = ConnKey(connectionId);
         var clientIdStr = await _db.StringGetAsync(connKey);
 
         if (clientIdStr.IsNullOrEmpty) return null;
         if (!Guid.TryParse(clientIdStr.ToString(), out var clientId)) return null;
 
-        // 2. Get client by ID. An index left by a replaced stream resolves to nothing, and is checked
-        //    before the expiry below is pushed back.
+        // An index left by a replaced stream resolves to nothing, and is checked before the expiry below
+        // is pushed back.
         var client = await GetClientAsync(clientId);
         if (client == null || client.ConnectionId != connectionId) return null;
 
-        // 3. Reaching here is proof the stream is still talking to us. Push the expiry back:
-        //    ConnectedTtlSeconds bounds registrations orphaned by a hub that died, not an idle timer.
-        //    A dropped registration is deliberately left to run out its grace period.
+        // Reaching here is proof the stream is still talking to us. Push the expiry back:
+        // ConnectedTtlSeconds bounds registrations orphaned by a hub that died, not an idle timer.
+        // A dropped registration is deliberately left to run out its grace period.
         if (!client.DisconnectedAtUtc.HasValue)
         {
             await Task.WhenAll(
@@ -392,12 +391,11 @@ public sealed class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
     /// <inheritdoc />
     public async Task<IReadOnlyList<ClientRegistration>> GetAllClientsAsync()
     {
-        // 1. Get all live IDs
         var clientIdsKey = ClientIdsKey();
         var ids = await ReadIndexAsync(clientIdsKey);
         if (ids.Length == 0) return Array.Empty<ClientRegistration>();
 
-        // 2. Pipelined single-key GETs avoid Redis Cluster CROSSSLOT errors from multi-key MGET.
+        // Pipelined single-key GETs avoid Redis Cluster CROSSSLOT errors from multi-key MGET.
         var reads = new Task<RedisValue>[ids.Length];
         for (int i = 0; i < ids.Length; i++)
         {
@@ -423,7 +421,6 @@ public sealed class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
             }
         }
 
-        // 3. Lazy cleanup of expired IDs from the index
         if (missingIds.Count > 0)
         {
             await _db.SortedSetRemoveAsync(clientIdsKey, missingIds.ToArray());
