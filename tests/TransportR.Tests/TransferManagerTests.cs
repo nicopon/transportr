@@ -123,6 +123,76 @@ public class TransferManagerTests
         Assert.Empty(manager.GetAllTransfers());
     }
 
+    // ========== Session Expiry Tests ==========
+
+    [Fact]
+    public async Task Heartbeats_ExtendTheSessionAtOnce_ThenAtMostOnceEveryTenSeconds()
+    {
+        var clock = new FakeTimeProvider();
+        var store = new ControlledStateStore(clock);
+        var manager = new TransferManager(store, clock);
+        await manager.RegisterParticipantsAsync("transfer-1", Guid.NewGuid(), Guid.NewGuid());
+        Assert.Empty(store.Extensions);
+
+        var first = clock.GetUtcNow().UtcDateTime;
+        await manager.KeepAliveAsync("transfer-1");
+        Assert.Equal([first + TransferManager.SessionTtl], store.Extensions);
+
+        // One interval for the transfer, whichever side reports and by whichever route.
+        await manager.UpdateSenderStatsAsync("transfer-1", 100, 1);
+        await manager.UpdateReceiverStatsAsync("transfer-1", 100, 1);
+        clock.Advance(TimeSpan.FromSeconds(10));
+        await manager.KeepAliveAsync("transfer-1");
+        Assert.Single(store.Extensions);
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var second = clock.GetUtcNow().UtcDateTime;
+        await manager.UpdateSenderStatsAsync("transfer-1", 200, 2);
+        await manager.UpdateReceiverStatsAsync("transfer-1", 200, 2);
+        Assert.Equal([first + TransferManager.SessionTtl, second + TransferManager.SessionTtl], store.Extensions);
+    }
+
+    [Fact]
+    public async Task AnAdoptedTransfer_ExtendsTheSessionAtItsFirstHeartbeat_AndAgainOnceForgottenAndAdoptedAnew()
+    {
+        // The session may be near its expiry when another instance picks the transfer up: an interval
+        // started by an earlier hold must not delay the first extension of a new one.
+        var clock = new FakeTimeProvider();
+        var store = new ControlledStateStore(clock);
+        var manager = new TransferManager(store, clock);
+        var now = clock.GetUtcNow().UtcDateTime;
+        await store.SaveSessionAsync(new TransferSession("transfer-1", Guid.NewGuid(), Guid.NewGuid(), now, now.AddMinutes(5)));
+
+        await manager.TrackAsync("transfer-1");
+        await manager.KeepAliveAsync("transfer-1");
+        await manager.KeepAliveAsync("transfer-1");
+        Assert.Single(store.Extensions);
+
+        manager.Forget("transfer-1");
+        await manager.TrackAsync("transfer-1");
+        await manager.KeepAliveAsync("transfer-1");
+        await manager.KeepAliveAsync("transfer-1");
+        Assert.Equal(2, store.Extensions.Count);
+    }
+
+    [Fact]
+    public async Task AnExtensionTheStoreFails_IsNotTriedAgainBeforeTheInterval()
+    {
+        // The bytes of a stream ask for one at every read: a store that is down would get them all.
+        var clock = new FakeTimeProvider();
+        var store = new ControlledStateStore(clock) { FailExtensions = true };
+        var manager = new TransferManager(store, clock);
+        await manager.RegisterParticipantsAsync("transfer-1", Guid.NewGuid(), Guid.NewGuid());
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => manager.KeepAliveAsync("transfer-1"));
+        await manager.KeepAliveAsync("transfer-1");
+        Assert.Single(store.Extensions);
+
+        clock.Advance(TimeSpan.FromSeconds(11));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => manager.KeepAliveAsync("transfer-1"));
+        Assert.Equal(2, store.Extensions.Count);
+    }
+
     // ========== Cleanup Tests ==========
 
     [Fact]
@@ -299,13 +369,18 @@ public class TransferManagerTests
         }
     }
 
-    /// <summary>The in-memory store, with session writes the test can refuse or hold.</summary>
-    private sealed class ControlledStateStore : IStateStore
+    /// <summary>The in-memory store, with session writes the test can refuse, hold or count.</summary>
+    private sealed class ControlledStateStore(TimeProvider? clock = null) : IStateStore
     {
-        private readonly InMemoryStateStore _inner = new();
+        private readonly InMemoryStateStore _inner = new(timeProvider: clock);
         private TaskCompletionSource? _heldDeletions;
 
         public bool RefuseSessions { get; init; }
+
+        public bool FailExtensions { get; init; }
+
+        /// <summary>The expiry each extension asked for, in order, those that failed included.</summary>
+        public List<DateTime> Extensions { get; } = [];
 
         public TaskCompletionSource DeletionStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -326,7 +401,15 @@ public class TransferManagerTests
 
         public Task<TransferSession?> GetSessionAsync(string transferId) => _inner.GetSessionAsync(transferId);
         public Task<int> CountTransfersOpenedByAsync(Guid senderId) => _inner.CountTransfersOpenedByAsync(senderId);
-        public Task ExtendSessionExpiryAsync(string transferId, DateTime newExpiry) => _inner.ExtendSessionExpiryAsync(transferId, newExpiry);
+
+        public Task ExtendSessionExpiryAsync(string transferId, DateTime newExpiry)
+        {
+            Extensions.Add(newExpiry);
+            return FailExtensions
+                ? Task.FromException(new InvalidOperationException("The store is unavailable."))
+                : _inner.ExtendSessionExpiryAsync(transferId, newExpiry);
+        }
+
         public Task<bool> SaveClientAsync(ClientRegistration client) => _inner.SaveClientAsync(client);
         public Task<ClientRegistration?> RenewClientAsync(Guid clientId, string? expectedSubject, IReadOnlySet<string> groups, DateTime? tokenExpiry) =>
             _inner.RenewClientAsync(clientId, expectedSubject, groups, tokenExpiry);

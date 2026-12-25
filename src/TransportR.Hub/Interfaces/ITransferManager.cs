@@ -51,12 +51,9 @@ internal interface ITransferManager
     Task UpdateReceiverStatsAsync(string transferId, long itemsReceived, long acksSent);
 
     /// <summary>
-    /// A snapshot of every transfer this instance knows the participants of, by transfer id.
+    /// The participants of every transfer of <see cref="GetAllTransfers"/>, by transfer id: a copy, which
+    /// the caller may go through while it ends some of them.
     /// </summary>
-    /// <remarks>
-    /// Lists the same transfers as <see cref="GetAllTransfers"/>, but by transfer id with their
-    /// participants: whoever needs to find every transfer a client takes part in has to start here.
-    /// </remarks>
     IReadOnlyDictionary<string, TransferParticipants> GetAllParticipants();
 
     /// <summary>

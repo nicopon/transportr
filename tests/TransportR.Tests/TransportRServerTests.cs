@@ -916,7 +916,7 @@ public class TransportRServerTests
             Task.FromResult<TransferParticipants?>(_forgotten ? null : new TransferParticipants(Guid.NewGuid(), Guid.NewGuid()));
 
         public Task<TransferState?> TrackAsync(string transferId) =>
-            Task.FromResult<TransferState?>(_forgotten ? null : new TransferState(transferId));
+            Task.FromResult<TransferState?>(_forgotten ? null : new TransferState(transferId, new TransferParticipants(Guid.NewGuid(), Guid.NewGuid())));
 
         public Task RegisterParticipantsAsync(string transferId, Guid senderId, Guid receiverId, bool openedBySender) => throw new NotSupportedException();
         public Task UpdateSenderStatsAsync(string transferId, long itemsSent, long acksReceived) => throw new NotSupportedException();

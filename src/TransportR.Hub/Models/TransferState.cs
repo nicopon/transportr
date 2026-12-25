@@ -8,8 +8,11 @@ internal class TransferState
     private readonly TimeProvider _time;
     private readonly CancellationTokenSource _ended = new();
     private readonly CancellationToken _endedToken;
+    private long _sessionExtendedAtTicks;
 
     public string TransferId { get; }
+
+    public TransferParticipants Participants { get; }
 
     /// <summary>
     /// Started for a transfer another instance registered, when one of its streams reached this one.
@@ -41,11 +44,12 @@ internal class TransferState
     public long ItemsReceived { get; private set; }
     public long AcksSent { get; private set; }
 
-    public TransferState(string transferId, TimeProvider? timeProvider = null)
+    public TransferState(string transferId, TransferParticipants participants, TimeProvider? timeProvider = null)
     {
         _time = timeProvider ?? TimeProvider.System;
         _endedToken = _ended.Token;
         TransferId = transferId;
+        Participants = participants;
         LastActivityUtc = Now;
         LastProgressUtc = LastActivityUtc;
     }
@@ -68,6 +72,21 @@ internal class TransferState
     }
 
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
+
+    /// <summary>
+    /// Whether the caller is the one to push back the expiry of the transfer's shared session: true at
+    /// the first call, then for a single caller each time more than <paramref name="interval"/> has passed.
+    /// </summary>
+    /// <remarks>
+    /// The interval starts here and not once the store has answered, so that a store that fails is not
+    /// asked again by every read of the streams.
+    /// </remarks>
+    public bool TryClaimSessionExtension(DateTime now, TimeSpan interval)
+    {
+        var last = Interlocked.Read(ref _sessionExtendedAtTicks);
+        return now.Ticks - last > interval.Ticks
+            && Interlocked.CompareExchange(ref _sessionExtendedAtTicks, now.Ticks, last) == last;
+    }
 
     public void Touch()
     {

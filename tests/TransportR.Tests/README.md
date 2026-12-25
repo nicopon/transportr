@@ -32,7 +32,7 @@ A selection; the other test classes sit beside this file.
 | `ChunkIO` | Binary header read and write, buffer management |
 | `FlowControlService` | Group permissions, wildcards |
 | `InMemoryStateStore` | Clients, connection index, disconnection grace, renewal, sessions |
-| `TransferManager` | Participants, transfer statistics, state removal |
+| `TransferManager` | Participants, transfer statistics, how often a session is extended, state removal |
 | `RedisStateStore` | Clients, connection index, TTLs, renewal, sessions |
 
 ## End-to-end encryption vector
