@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using StackExchange.Redis;
 using TransportR.Hub;
 using TransportR.Storage.Redis;
@@ -430,6 +431,39 @@ public class RedisStateStoreTests : IClassFixture<RedisFixture>
         await Task.Delay(2000);
 
         Assert.Equal(1, await writerStore.CountTransfersOpenedByAsync(sender));
+    }
+
+    /// <summary>
+    /// A hub that takes over a transfer older than its first expiry reads that expiry back with the
+    /// session. Judged on it, the transfer would be dropped as expired by a hub that tracks enough
+    /// others to prune, and stop counting against its sender while it runs.
+    /// </summary>
+    [RedisAvailableFact]
+    public async Task ExtendSessionExpiry_KeepsAnAdoptedTransferCounted_OnAHubThatTracksManyOthers()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var options = Options.Create(new RedisStateStoreOptions { KeyPrefix = $"adopted-{Guid.NewGuid():N}:" });
+        var openingHub = new RedisStateStore(_multiplexer, timeProvider: clock, storeOptions: options);
+        var adoptingHub = new RedisStateStore(_multiplexer, timeProvider: clock, storeOptions: options);
+        var sender = Guid.NewGuid();
+
+        DateTime InFiveMinutes() => clock.GetUtcNow().UtcDateTime.AddMinutes(5);
+        TransferSession Session(string id, Guid senderId) =>
+            new(id, senderId, Guid.NewGuid(), clock.GetUtcNow().UtcDateTime, InFiveMinutes()) { OpenedBySender = true };
+
+        await openingHub.SaveSessionAsync(Session("adopted", sender));
+        clock.Advance(TimeSpan.FromMinutes(4));
+        await openingHub.ExtendSessionExpiryAsync("adopted", InFiveMinutes());
+        clock.Advance(TimeSpan.FromMinutes(2));
+
+        // More than the store tracks before it prunes, all of them live.
+        await Task.WhenAll(Enumerable.Range(0, 300).Select(i => adoptingHub.SaveSessionAsync(Session($"other-{i}", Guid.NewGuid()))));
+        Assert.NotNull(await adoptingHub.GetSessionAsync("adopted"));
+        await adoptingHub.ExtendSessionExpiryAsync("adopted", InFiveMinutes());
+
+        // Past the expiry the opening hub gave it, within the one the adopting hub did.
+        clock.Advance(TimeSpan.FromMinutes(4));
+        Assert.Equal(1, await adoptingHub.CountTransfersOpenedByAsync(sender));
     }
 
     [RedisAvailableFact]

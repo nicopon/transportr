@@ -130,7 +130,7 @@ public sealed class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
         await _db.StringSetAsync(key, json, ttl);
         if (session.OpenedBySender)
         {
-            TrackOpenedBy(session);
+            TrackOpenedBy(session.TransferId, session.SenderId, session.ExpiresAtUtc);
             await UpsertIndexAsync(OpenedByKey(session.SenderId), session.TransferId, ttl);
         }
     }
@@ -150,11 +150,9 @@ public sealed class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
     // on their own.
     private string OpenedByKey(Guid senderId) => $"{_keyPrefix}opened_by:{senderId}";
 
-    private void TrackOpenedBy(TransferSession session)
+    private void TrackOpenedBy(string transferId, Guid senderId, DateTime expiresAtUtc)
     {
-        if (!session.OpenedBySender) return;
-
-        _openedBySender[session.TransferId] = (session.SenderId, session.ExpiresAtUtc);
+        _openedBySender[transferId] = (senderId, expiresAtUtc);
         if (_openedBySender.Count > 256)
         {
             var now = _time.GetUtcNow().UtcDateTime;
@@ -191,12 +189,7 @@ public sealed class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
 
         if (json.IsNullOrEmpty) return null;
 
-        var session = JsonSerializer.Deserialize<TransferSession>(json.ToString()!);
-        if (session is not null)
-        {
-            TrackOpenedBy(session);
-        }
-        return session;
+        return JsonSerializer.Deserialize<TransferSession>(json.ToString()!);
     }
 
     /// <inheritdoc />
@@ -244,7 +237,7 @@ public sealed class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
             return;
         }
 
-        // 1. Update TTL; the payload's ExpiresAtUtc stays as written because nothing reads it back from Redis.
+        // 1. Update TTL alone: the payload keeps its first ExpiresAtUtc, which says nothing of when the session expires now.
         if (!await _db.KeyExpireAsync(key, ttl))
         {
             _openedBySender.TryRemove(transferId, out _);
@@ -252,14 +245,22 @@ public sealed class RedisStateStore : IStateStore, IDisposable, IAsyncDisposable
         }
 
         // 2. Push back the opened_by index score too so a long-lived transfer stays counted past its first 5 minutes.
-        if (!_openedBySender.TryGetValue(transferId, out var tracked))
+        Guid senderId;
+        if (_openedBySender.TryGetValue(transferId, out var tracked))
         {
-            await GetSessionAsync(transferId);
-            if (!_openedBySender.TryGetValue(transferId, out tracked)) return;
+            senderId = tracked.SenderId;
+            _openedBySender[transferId] = (senderId, newExpiry);
+        }
+        else
+        {
+            // Opened through another hub, or before this one restarted.
+            if (await GetSessionAsync(transferId) is not { OpenedBySender: true } session) return;
+
+            senderId = session.SenderId;
+            TrackOpenedBy(transferId, senderId, newExpiry);
         }
 
-        _openedBySender[transferId] = (tracked.SenderId, newExpiry);
-        await UpsertIndexAsync(OpenedByKey(tracked.SenderId), transferId, ttl);
+        await UpsertIndexAsync(OpenedByKey(senderId), transferId, ttl);
     }
 
     /// <inheritdoc />
