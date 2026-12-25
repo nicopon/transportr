@@ -1,7 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
-using System.Net.Mime;
 using System.Net.ServerSentEvents;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
@@ -16,32 +15,12 @@ namespace TransportR.Client.Internal;
 /// that moment and the affinity it is meant for.
 /// </summary>
 /// <remarks>
-/// <para>
 /// The stream is the registration. One that ends for any reason but disposal or its replacement is
 /// opened again, with a growing, jittered delay, until it is back or the client is disposed. Each
 /// opening registers the client afresh, from the principal of that request.
-/// </para>
-/// <para>
-/// Cookies are kept here and not by the handler. The stream, discovery, the presence heartbeat and
-/// the renewal carry the client's own, which a proxy with affinity sets; a transfer carries the
-/// affinity of the instance holding its bridge, set on each of its requests. A cookie container on
-/// the handler would override that one, since it wins over a header set by hand.
-/// </para>
 /// </remarks>
 internal sealed class ControlChannel : IAsyncDisposable
 {
-    /// <summary>The message of every refusal: the hub answers them all alike, and says why only in its log.</summary>
-    internal const string RefusedMessage = "The hub refused the request.";
-
-    /// <summary>The message of a 404 that does not carry <see cref="WireRoutes.RefusedHeader"/>.</summary>
-    internal const string NoHubRouteMessage = "The response did not come from a TransportR route (404).";
-
-    /// <summary>The message of a 409 whose category is absent, one this version does not know, or in a body that cannot be read.</summary>
-    internal const string UnreadableRefusalMessage = "The hub refused the request with a category this client cannot read (409).";
-
-    /// <summary>The message of an answer whose body is not what the request asked for.</summary>
-    internal const string UnreadableAnswerMessage = "The response to the request could not be read.";
-
     // Twice the hub's keepalive interval: a stream that carried nothing for this long is taken as cut.
     private static readonly TimeSpan StreamSilenceLimit = TimeSpan.FromSeconds(30);
 
@@ -53,11 +32,9 @@ internal sealed class ControlChannel : IAsyncDisposable
 
     private readonly HttpClient _http;
     private readonly string _clientUrl;
-    private readonly Uri _cookieScope;
     private readonly ClientOptions _options;
     private readonly ILogger _logger;
     private readonly TimeProvider _time;
-    private readonly CookieContainer _cookies = new();
 
     private readonly CancellationTokenSource _lifetime = new();
     private readonly object _lock = new();
@@ -87,11 +64,11 @@ internal sealed class ControlChannel : IAsyncDisposable
         var root = hubUrl.TrimEnd('/');
         ClientId = clientId;
         _clientUrl = $"{root}{WireRoutes.ClientBase}/{clientId}";
-        _cookieScope = new Uri(root + "/");
         _http = http;
         _options = options;
         _logger = logger;
         _time = options.TimeProvider;
+        Cookies = new ClientCookies(new Uri(root + "/"), logger);
         Tokens = new AccessTokens(options, logger, initialAccessToken, tokenProvider, forgetToken);
     }
 
@@ -99,6 +76,8 @@ internal sealed class ControlChannel : IAsyncDisposable
 
     /// <summary>The token this client presents, on the data plane as well.</summary>
     public AccessTokens Tokens { get; }
+
+    public ClientCookies Cookies { get; }
 
     /// <summary>
     /// Called with each event the hub sends but the keepalives, in the order they came, on the loop that
@@ -121,25 +100,6 @@ internal sealed class ControlChannel : IAsyncDisposable
 
     /// <summary>True while the client holds a stream the hub registered it on.</summary>
     public bool IsOpen => _current is { Ended: false };
-
-    /// <summary>
-    /// The client's own cookies as a <c>Cookie</c> header, or null when it has none: what reaches the
-    /// instance holding its stream.
-    /// </summary>
-    public string? CookieHeader()
-    {
-        var header = _cookies.GetCookieHeader(_cookieScope);
-        return header.Length == 0 ? null : header;
-    }
-
-    /// <summary><paramref name="header"/> with <paramref name="name"/> set to <paramref name="value"/>, and its other cookies kept.</summary>
-    public static string WithCookie(string? header, string name, string value)
-    {
-        var others = (header ?? string.Empty)
-            .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Where(cookie => !cookie.StartsWith(name + "=", StringComparison.Ordinal));
-        return string.Join("; ", others.Append($"{name}={value}"));
-    }
 
     /// <summary>
     /// Opens the stream and returns once the hub has registered the client on it. A hub out of reach
@@ -243,7 +203,7 @@ internal sealed class ControlChannel : IAsyncDisposable
             : throw new InvalidOperationException("The client holds no stream.");
 
         using var response = await SendAsync(HttpMethod.Post, $"{WireRoutes.PresenceSegment}/{connectionId}", body: null, affinity: null, cancellationToken);
-        EnsureFromHub(response);
+        HubAnswer.EnsureFromHub(response);
         if (response.StatusCode == HttpStatusCode.NotFound) return false;
 
         response.EnsureSuccessStatusCode();
@@ -267,106 +227,19 @@ internal sealed class ControlChannel : IAsyncDisposable
     /// </summary>
     public async Task<HttpResponseMessage> SendOnceAsync(HttpMethod method, string path, object? body, string? token, string? affinity, CancellationToken cancellationToken)
     {
-        using var request = HubRequest.Create(method, UrlOf(path), affinity ?? CookieHeader(), token);
+        using var request = HubRequest.Create(method, UrlOf(path), affinity ?? Cookies.Header(), token);
         if (body != null)
         {
             request.Content = JsonContent.Create(body, body.GetType(), options: ControlPlane.Json);
         }
 
         var response = await _http.SendAsync(request, cancellationToken);
-        if (affinity == null) Absorb(response);
+        if (affinity == null) Cookies.Absorb(response);
         return response;
     }
 
     /// <summary>The address of <paramref name="path"/> under the client's own.</summary>
     public string UrlOf(string path) => $"{_clientUrl}/{path}";
-
-    /// <summary>
-    /// Fails with a <see cref="HubRequestFailedException"/> when the hub refused the request or could
-    /// not carry it out, and with an <see cref="HttpRequestException"/> on any other failure: a 409
-    /// whose category is absent, unknown to this version or in a body that is no JSON of the hub's is one,
-    /// an answer this client cannot read (<see cref="HttpRequestError.InvalidResponse"/>).
-    /// </summary>
-    public static async Task EnsureAcceptedAsync(HttpResponseMessage response, CancellationToken cancellationToken = default)
-    {
-        if (response.IsSuccessStatusCode) return;
-
-        EnsureFromHub(response);
-        if (response.StatusCode == HttpStatusCode.NotFound)
-        {
-            throw new HubRequestFailedException(HubRequestFailureCategory.Refused, RefusedMessage);
-        }
-
-        if (response.StatusCode == HttpStatusCode.Conflict)
-        {
-            if (await ReadErrorAsync(response, cancellationToken) is { } error && HubErrorCodes.CategoryOf(error.Code) is { } refusal)
-            {
-                throw new HubRequestFailedException(refusal, error.Message);
-            }
-
-            throw new HttpRequestException(HttpRequestError.InvalidResponse, UnreadableRefusalMessage, inner: null, HttpStatusCode.Conflict);
-        }
-
-        // A proxy in front of the hub that limits the rate or answers 503 answers without the hub's refusal header.
-        if ((response.StatusCode == HttpStatusCode.TooManyRequests
-                || (response.StatusCode == HttpStatusCode.ServiceUnavailable && response.Headers.Contains(WireRoutes.RefusedHeader)))
-            && response.Content.Headers.ContentType?.MediaType == MediaTypeNames.Application.Json
-            && await ReadErrorAsync(response, cancellationToken) is { Message: { } message })
-        {
-            var category = response.StatusCode == HttpStatusCode.TooManyRequests
-                ? HubRequestFailureCategory.RateLimited
-                : HubRequestFailureCategory.Refused;
-            throw new HubRequestFailedException(category, message);
-        }
-
-        response.EnsureSuccessStatusCode();
-    }
-
-    /// <summary>
-    /// The body of an answer the hub accepted the request with, null when it is a JSON <c>null</c>. A body
-    /// that cannot be read fails with an <see cref="HttpRequestException"/>
-    /// (<see cref="HttpRequestError.InvalidResponse"/>) that carries the status of the answer.
-    /// </summary>
-    public static async Task<T?> ReadAnswerAsync<T>(HttpResponseMessage response, CancellationToken cancellationToken) where T : class
-    {
-        try
-        {
-            return await response.Content.ReadFromJsonAsync<T>(ControlPlane.Json, cancellationToken);
-        }
-        catch (Exception ex) when (IsUnreadable(ex))
-        {
-            throw new HttpRequestException(HttpRequestError.InvalidResponse, UnreadableAnswerMessage, ex, response.StatusCode);
-        }
-    }
-
-    private static async Task<HubError?> ReadErrorAsync(HttpResponseMessage response, CancellationToken cancellationToken)
-    {
-        try
-        {
-            return await response.Content.ReadFromJsonAsync<HubError>(ControlPlane.Json, cancellationToken);
-        }
-        catch (Exception ex) when (IsUnreadable(ex))
-        {
-            return null;
-        }
-    }
-
-    // An InvalidOperationException is how a charset .NET does not know is reported, and a caller of the
-    // client reads that type as "not connected".
-    private static bool IsUnreadable(Exception ex) => ex is JsonException or InvalidOperationException;
-
-    /// <summary>
-    /// Fails with an <see cref="HttpRequestException"/> on a 404 without <see cref="WireRoutes.RefusedHeader"/>:
-    /// no TransportR route answered it, so it is no refusal, and whatever stands in front of the hub,
-    /// or the hub's address, is to blame.
-    /// </summary>
-    public static void EnsureFromHub(HttpResponseMessage response)
-    {
-        if (response.StatusCode == HttpStatusCode.NotFound && !response.Headers.Contains(WireRoutes.RefusedHeader))
-        {
-            throw new HttpRequestException(NoHubRouteMessage, inner: null, HttpStatusCode.NotFound);
-        }
-    }
 
     public async ValueTask DisposeAsync()
     {
@@ -581,10 +454,10 @@ internal sealed class ControlChannel : IAsyncDisposable
     /// </remarks>
     private async Task<EventStream> OpenStreamWithAffinityAsync(string? token, CancellationToken cancellationToken)
     {
-        var sent = CookieHeader();
+        var sent = Cookies.Header();
         var stream = await OpenStreamOnceAsync(token, sent, cancellationToken);
 
-        if (CookieHeader() is not { } now || now == sent) return stream;
+        if (Cookies.Header() is not { } now || now == sent) return stream;
 
         try
         {
@@ -621,11 +494,14 @@ internal sealed class ControlChannel : IAsyncDisposable
             cancel.CancelAfter(StreamSilenceLimit);
 
             response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancel.Token);
-            Absorb(response);
-            EnsureFromHub(response);
+            Cookies.Absorb(response);
+            HubAnswer.EnsureFromHub(response);
+
+            // Not EnsureAcceptedAsync, which makes a refusal of the 503 of a hub that shuts down: the next
+            // attempt may reach another instance.
             if (response.StatusCode == HttpStatusCode.NotFound)
             {
-                throw new HubRequestFailedException(HubRequestFailureCategory.Refused, RefusedMessage);
+                throw new HubRequestFailedException(HubRequestFailureCategory.Refused, HubAnswer.RefusedMessage);
             }
 
             response.EnsureSuccessStatusCode();
@@ -649,24 +525,6 @@ internal sealed class ControlChannel : IAsyncDisposable
             response?.Dispose();
             cancel.Dispose();
             throw;
-        }
-    }
-
-    private void Absorb(HttpResponseMessage response)
-    {
-        if (!response.Headers.TryGetValues("Set-Cookie", out var values)) return;
-
-        foreach (var value in values)
-        {
-            try
-            {
-                _cookies.SetCookies(_cookieScope, value);
-            }
-            catch (CookieException ex)
-            {
-                // Set by whatever stands in front of the hub, so not the client's to fail on.
-                _logger.LogWarning("Ignoring a cookie the hub's response set and that cannot be read: {Message}", ex.Message);
-            }
         }
     }
 

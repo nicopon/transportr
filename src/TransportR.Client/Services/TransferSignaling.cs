@@ -154,7 +154,7 @@ internal class TransferSignaling<TSession, TSend, TReceive>
         if (registration == null)
         {
             _logger.LogWarning("Refusing Transfer {TransferId}: no OnTransferStarted handler is attached.", ready.TransferId);
-            await ReplyAsync(ready.RequestId, ready.TransferId, CallbackOutcome.Refused, _channel.CookieHeader());
+            await ReplyAsync(ready.RequestId, ready.TransferId, CallbackOutcome.Refused, _channel.Cookies.Header());
             return;
         }
 
@@ -162,7 +162,7 @@ internal class TransferSignaling<TSession, TSend, TReceive>
 
         // The handshake runs on the instance holding this client's stream, which is where the bridge
         // will be: the session takes the client's own affinity as it is now.
-        var affinity = _channel.CookieHeader();
+        var affinity = _channel.Cookies.Header();
         CallbackOutcome outcome;
         TSession? session = null;
         try
@@ -226,12 +226,12 @@ internal class TransferSignaling<TSession, TSend, TReceive>
         if (registration == null)
         {
             _logger.LogWarning("Refusing Transfer {TransferId}: it was opened by the host, and no OnSendRequested handler is attached.", request.TransferId);
-            await ReplyAsync(request.RequestId, request.TransferId, CallbackOutcome.Refused, _channel.CookieHeader());
+            await ReplyAsync(request.RequestId, request.TransferId, CallbackOutcome.Refused, _channel.Cookies.Header());
             return;
         }
 
         // The host opens a transfer only between two clients whose streams its instance holds.
-        var affinity = _channel.CookieHeader();
+        var affinity = _channel.Cookies.Header();
         CallbackOutcome outcome;
         try
         {

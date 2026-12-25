@@ -82,7 +82,7 @@ public class TargetRefusalTests
         {
             using var response = await RawHub.SendAsync(host, HttpMethod.Post, sourceId, WireRoutes.TransfersSegment, token: null,
                 new InitTransferRequest(targetId, 1000)).WaitAsync(TimeSpan.FromSeconds(30));
-            var failure = await Assert.ThrowsAsync<HubRequestFailedException>(() => ControlChannel.EnsureAcceptedAsync(response));
+            var failure = await Assert.ThrowsAsync<HubRequestFailedException>(() => HubAnswer.EnsureAcceptedAsync(response));
             failures[reason] = (failure.Category, failure.Message);
         }
 

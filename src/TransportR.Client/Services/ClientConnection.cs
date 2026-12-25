@@ -85,7 +85,7 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
 
         if (options.ProbeWriteTransport)
         {
-            _probe = new WriteTransportProbe(this, channel.CookieHeader, dataUrl, options, logger);
+            _probe = new WriteTransportProbe(this, channel.Cookies.Header, dataUrl, options, logger);
             channel.Registered = _probe.Start;
         }
     }
@@ -424,8 +424,8 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
     {
         EnsureRegistered();
         using var response = await _channel.SendAsync(HttpMethod.Get, WireRoutes.ReceiversSegment, body: null, affinity: null, cancellationToken);
-        await ControlChannel.EnsureAcceptedAsync(response, cancellationToken);
-        return await ControlChannel.ReadAnswerAsync<List<ClientInfo>>(response, cancellationToken) ?? [];
+        await HubAnswer.EnsureAcceptedAsync(response, cancellationToken);
+        return await HubAnswer.ReadAnswerAsync<List<ClientInfo>>(response, cancellationToken) ?? [];
     }
 
     // Not async itself, so that a blank group is refused by the call rather than by the task it returns.
@@ -456,7 +456,7 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
         // The affinity this request carries is the transfer's from then on: the handshake runs on the
         // instance it reaches, and the bridge is there.
         var request = new InitTransferRequest(targetClientId, (int)_options.HandshakeTimeout.TotalMilliseconds);
-        var affinity = _channel.CookieHeader();
+        var affinity = _channel.Cookies.Header();
 
         // The hub answers within the handshake timeout it was given or not at all, and the HttpClient has
         // no timeout of its own: this one deadline is all that ends a call to a hub that has gone quiet.
@@ -471,11 +471,11 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
             {
                 // The receiver is on another instance. Only this request goes there: the client's own
                 // stream, and its other transfers, stay where they are.
-                var redirect = await ControlChannel.ReadAnswerAsync<AffinityRedirect>(response, deadline.Token)
+                var redirect = await HubAnswer.ReadAnswerAsync<AffinityRedirect>(response, deadline.Token)
                     ?? throw new HubRequestFailedException(HubRequestFailureCategory.Other, "The hub redirected the transfer without saying where.");
                 _logger.LogInformation("The receiver is on another hub instance. Sending the transfer request there (cookie {CookieName}).", redirect.CookieName);
 
-                affinity = ControlChannel.WithCookie(affinity, redirect.CookieName, redirect.Token);
+                affinity = ClientCookies.With(affinity, redirect.CookieName, redirect.Token);
                 response.Dispose();
                 response = await _channel.SendAsync(HttpMethod.Post, WireRoutes.TransfersSegment, request, affinity, deadline.Token);
 
@@ -485,8 +485,8 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
                 }
             }
 
-            await ControlChannel.EnsureAcceptedAsync(response, deadline.Token);
-            opened = await ControlChannel.ReadAnswerAsync<InitTransferResponse>(response, deadline.Token)
+            await HubAnswer.EnsureAcceptedAsync(response, deadline.Token);
+            opened = await HubAnswer.ReadAnswerAsync<InitTransferResponse>(response, deadline.Token)
                 ?? throw new HubRequestFailedException(HubRequestFailureCategory.Other, "The hub opened the transfer without naming it.");
 
             activity?.SetTag("transportr.transfer.id", opened.TransferId);
@@ -562,7 +562,7 @@ internal sealed class ClientConnection : ISessionContext, IAsyncDisposable
         using var response = await _channel.SendAsync(HttpMethod.Post,
             $"{WireRoutes.TransfersSegment}/{transferId}/{WireRoutes.PingSegment}",
             body: null, affinity, cancellationToken);
-        ControlChannel.EnsureFromHub(response);
+        HubAnswer.EnsureFromHub(response);
         return response.IsSuccessStatusCode || response.StatusCode == HttpStatusCode.NotFound;
     }
 

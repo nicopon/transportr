@@ -2,14 +2,17 @@ using System.Collections.Concurrent;
 using System.IO.Pipelines;
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
+using TransportR.Client;
 using TransportR.Client.Configuration;
 using TransportR.Client.Internal;
 using TransportR.Client.Sessions;
 using TransportR.Protocol;
+using TransportR.Serialization.MessagePack;
 using TransportR.Tests.Infrastructure;
 using TransportR.Tests.TestHelpers;
 
@@ -22,27 +25,71 @@ public class ControlChannelTests
     {
         // A proxy with affinity sets its cookie on the answer to a request that carried none, and the
         // hub, which read that request, registered the client without it.
-        var hub = new StreamingHub(setCookie: "affinity=instance-a; path=/");
+        var hub = new StreamingHub("affinity=instance-a; path=/");
         await using var channel = new ControlChannel("http://hub", Guid.NewGuid(), new HttpClient(hub), new ClientOptions(), NullLogger.Instance);
 
         await channel.OpenAsync(groups: null, CancellationToken.None);
         await Task.Delay(200);
 
         Assert.Equal(new string?[] { null, "affinity=instance-a" }, hub.StreamCookies);
-        Assert.Equal("affinity=instance-a", channel.CookieHeader());
+        Assert.Equal("affinity=instance-a", channel.Cookies.Header());
         Assert.True(channel.IsOpen);
     }
 
     [Fact]
     public async Task AStreamWhoseResponseSetsNoCookie_IsOpenedOnce()
     {
-        var hub = new StreamingHub(setCookie: null);
+        var hub = new StreamingHub();
         await using var channel = new ControlChannel("http://hub", Guid.NewGuid(), new HttpClient(hub), new ClientOptions(), NullLogger.Instance);
 
         await channel.OpenAsync(groups: null, CancellationToken.None);
         await Task.Delay(200);
 
         Assert.Equal(new string?[] { null }, hub.StreamCookies);
+        Assert.Null(channel.Cookies.Header());
+    }
+
+    [Fact]
+    public async Task ACookieForTheHubsPath_GoesWithTheClientsRequests()
+    {
+        var hub = new StreamingHub("affinity=instance-a; path=/base/");
+        await using var channel = new ControlChannel("http://hub/base", Guid.NewGuid(), new HttpClient(hub), new ClientOptions(), NullLogger.Instance);
+
+        await channel.OpenAsync(groups: null, CancellationToken.None);
+
+        Assert.Equal(new string?[] { null, "affinity=instance-a" }, hub.StreamCookies);
+    }
+
+    /// <summary>
+    /// The category is the one a host filters on ("Losing a Registration While Connected" in
+    /// ResilienceArchitecture.md), so it is written out here: a test that named the class would follow it
+    /// when it is renamed.
+    /// </summary>
+    [Fact]
+    public async Task ACookieThatCannotBeRead_IsSaidInTheChannelsCategory_AndCostsNeitherTheStreamNorTheNextCookie()
+    {
+        var hub = new StreamingHub("other=1; domain=elsewhere.example", "affinity=instance-a; path=/");
+        using var log = new LogRecorder();
+        await using var client = new TransportRClientBuilder<string>().WithUrl("http://hub").WithMessagePackSerialization()
+            .WithHttpMessageHandler(hub).WithLoggerFactory(log.Factory).Build();
+
+        await client.ConnectAsync();
+
+        Assert.Equal("affinity=instance-a", client.Channel.Cookies.Header());
+        Assert.True(log.Has(LogLevel.Warning, "Ignoring a cookie", "TransportR.Client.Internal.ControlChannel"));
+    }
+
+    [Theory]
+    [InlineData(null, "affinity=instance-b")]
+    [InlineData("affinity=transfer", null)]
+    public async Task AnAnswer_ChangesTheClientsCookies_OnlyWhenItsRequestCarriedThem(string? affinity, string? cookies)
+    {
+        await using var channel = new ControlChannel("http://hub", Guid.NewGuid(),
+            new HttpClient(new AnsweringHub(HttpStatusCode.OK, "affinity=instance-b; path=/")), new ClientOptions(), NullLogger.Instance);
+
+        using var response = await channel.SendAsync(HttpMethod.Get, WireRoutes.ReceiversSegment, body: null, affinity, CancellationToken.None);
+
+        Assert.Equal(cookies, channel.Cookies.Header());
     }
 
     [Fact]
@@ -66,9 +113,42 @@ public class ControlChannelTests
 
         var refusal = await Assert.ThrowsAsync<HubRequestFailedException>(() => channel.OpenAsync(groups: null, CancellationToken.None));
 
-        Assert.Equal(ControlChannel.RefusedMessage, refusal.Message);
+        Assert.Equal(HubAnswer.RefusedMessage, refusal.Message);
         Assert.Equal(HubRequestFailureCategory.Refused, refusal.Category);
         Assert.Equal(1, hub.Openings);
+    }
+
+    /// <summary>
+    /// A 503 of the hub's own is a refusal when a request gets it, and not when an opening does: another
+    /// instance may answer the next attempt.
+    /// </summary>
+    [Fact]
+    public async Task AnOpeningAnsweredByAHubThatShutsDown_IsTriedAgain()
+    {
+        var hub = new ShuttingDownHub();
+        await using var channel = new ControlChannel("http://hub", Guid.NewGuid(), new HttpClient(hub), new ClientOptions(), NullLogger.Instance);
+
+        await channel.OpenAsync(groups: null, CancellationToken.None);
+
+        Assert.Equal(2, hub.Openings);
+        Assert.True(channel.IsOpen);
+    }
+
+    /// <summary>Refuses the first opening as a hub that shuts down does, and registers the next.</summary>
+    private sealed class ShuttingDownHub : HttpMessageHandler
+    {
+        private int _openings;
+
+        public int Openings => Volatile.Read(ref _openings);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (Interlocked.Increment(ref _openings) > 1) return await RegisteredAsync("c-2", cancellationToken);
+
+            var refusal = Answer(HttpStatusCode.ServiceUnavailable, """{"message":"The hub is shutting down."}""", "application/json");
+            refusal.Headers.Add(WireRoutes.RefusedHeader, "1");
+            return refusal;
+        }
     }
 
     [Theory]
@@ -99,7 +179,7 @@ public class ControlChannelTests
         Assert.Equal(attempts, hub.Openings);
     }
 
-    private sealed class AnsweringHub(HttpStatusCode status) : HttpMessageHandler
+    private sealed class AnsweringHub(HttpStatusCode status, string? setCookie = null) : HttpMessageHandler
     {
         private int _openings;
 
@@ -108,7 +188,9 @@ public class ControlChannelTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref _openings);
-            return Task.FromResult(new HttpResponseMessage(status));
+            var response = new HttpResponseMessage(status);
+            if (setCookie != null) response.Headers.Add("Set-Cookie", setCookie);
+            return Task.FromResult(response);
         }
     }
 
@@ -121,7 +203,7 @@ public class ControlChannelTests
 
         var failure = await Assert.ThrowsAsync<HttpRequestException>(() => channel.ReplaceAsync(token: null, CancellationToken.None));
 
-        Assert.Equal(ControlChannel.NoHubRouteMessage, failure.Message);
+        Assert.Equal(HubAnswer.NoHubRouteMessage, failure.Message);
         Assert.True(channel.IsOpen);
     }
 
@@ -153,12 +235,12 @@ public class ControlChannelTests
 
         if (marked)
         {
-            var refusal = await Assert.ThrowsAsync<HubRequestFailedException>(() => ControlChannel.EnsureAcceptedAsync(response));
+            var refusal = await Assert.ThrowsAsync<HubRequestFailedException>(() => HubAnswer.EnsureAcceptedAsync(response));
             Assert.Equal(HubRequestFailureCategory.Refused, refusal.Category);
         }
         else
         {
-            await Assert.ThrowsAsync<HttpRequestException>(() => ControlChannel.EnsureAcceptedAsync(response));
+            await Assert.ThrowsAsync<HttpRequestException>(() => HubAnswer.EnsureAcceptedAsync(response));
         }
     }
 
@@ -174,11 +256,11 @@ public class ControlChannelTests
             Content = new StringContent("<html>Slow down</html>", Encoding.UTF8, "text/html")
         };
 
-        var refusal = await Assert.ThrowsAsync<HubRequestFailedException>(() => ControlChannel.EnsureAcceptedAsync(fromHub));
+        var refusal = await Assert.ThrowsAsync<HubRequestFailedException>(() => HubAnswer.EnsureAcceptedAsync(fromHub));
         Assert.Equal("Too many.", refusal.Message);
         Assert.Equal(HubRequestFailureCategory.RateLimited, refusal.Category);
 
-        var failure = await Assert.ThrowsAsync<HttpRequestException>(() => ControlChannel.EnsureAcceptedAsync(fromAProxy));
+        var failure = await Assert.ThrowsAsync<HttpRequestException>(() => HubAnswer.EnsureAcceptedAsync(fromAProxy));
         Assert.Equal(HttpStatusCode.TooManyRequests, failure.StatusCode);
     }
 
@@ -205,17 +287,17 @@ public class ControlChannelTests
         };
         fromHubWithBadJson.Headers.Add(WireRoutes.RefusedHeader, "1");
 
-        var refusal = await Assert.ThrowsAsync<HubRequestFailedException>(() => ControlChannel.EnsureAcceptedAsync(fromHub));
+        var refusal = await Assert.ThrowsAsync<HubRequestFailedException>(() => HubAnswer.EnsureAcceptedAsync(fromHub));
         Assert.Equal("The hub is shutting down.", refusal.Message);
         Assert.Equal(HubRequestFailureCategory.Refused, refusal.Category);
 
-        var proxyHtmlFailure = await Assert.ThrowsAsync<HttpRequestException>(() => ControlChannel.EnsureAcceptedAsync(fromAProxy));
+        var proxyHtmlFailure = await Assert.ThrowsAsync<HttpRequestException>(() => HubAnswer.EnsureAcceptedAsync(fromAProxy));
         Assert.Equal(HttpStatusCode.ServiceUnavailable, proxyHtmlFailure.StatusCode);
 
-        var proxyJsonFailure = await Assert.ThrowsAsync<HttpRequestException>(() => ControlChannel.EnsureAcceptedAsync(fromAProxyWithJson));
+        var proxyJsonFailure = await Assert.ThrowsAsync<HttpRequestException>(() => HubAnswer.EnsureAcceptedAsync(fromAProxyWithJson));
         Assert.Equal(HttpStatusCode.ServiceUnavailable, proxyJsonFailure.StatusCode);
 
-        var malformedFailure = await Assert.ThrowsAsync<HttpRequestException>(() => ControlChannel.EnsureAcceptedAsync(fromHubWithBadJson));
+        var malformedFailure = await Assert.ThrowsAsync<HttpRequestException>(() => HubAnswer.EnsureAcceptedAsync(fromHubWithBadJson));
         Assert.Equal(HttpStatusCode.ServiceUnavailable, malformedFailure.StatusCode);
     }
 
@@ -229,11 +311,11 @@ public class ControlChannelTests
             Content = new StringContent(body, Encoding.UTF8, "application/json")
         };
 
-        var failure = await Assert.ThrowsAsync<HttpRequestException>(() => ControlChannel.EnsureAcceptedAsync(response));
+        var failure = await Assert.ThrowsAsync<HttpRequestException>(() => HubAnswer.EnsureAcceptedAsync(response));
 
         Assert.Equal(HttpRequestError.InvalidResponse, failure.HttpRequestError);
         Assert.Equal(HttpStatusCode.Conflict, failure.StatusCode);
-        Assert.Equal(ControlChannel.UnreadableRefusalMessage, failure.Message);
+        Assert.Equal(HubAnswer.UnreadableRefusalMessage, failure.Message);
     }
 
     [Theory]
@@ -246,22 +328,23 @@ public class ControlChannelTests
     {
         using var response = Answer(HttpStatusCode.Conflict, body, contentType);
 
-        var failure = await Assert.ThrowsAsync<HttpRequestException>(() => ControlChannel.EnsureAcceptedAsync(response));
+        var failure = await Assert.ThrowsAsync<HttpRequestException>(() => HubAnswer.EnsureAcceptedAsync(response));
 
         Assert.Equal(HttpRequestError.InvalidResponse, failure.HttpRequestError);
         Assert.Equal(HttpStatusCode.Conflict, failure.StatusCode);
-        Assert.Equal(ControlChannel.UnreadableRefusalMessage, failure.Message);
+        Assert.Equal(HubAnswer.UnreadableRefusalMessage, failure.Message);
     }
 
     [Theory]
     [InlineData("{not-json", "application/json")]
     [InlineData("""{"message":42}""", "application/json")]
     [InlineData("""{"message":"Too many."}""", "application/json; charset=unknown")]
+    [InlineData("""{"message":"Too many."}""", "text/plain")]
     public async Task ATooManyRequestsWhoseBodyCannotBeRead_IsNoRefusalOfTheHubs(string body, string contentType)
     {
         using var response = Answer(HttpStatusCode.TooManyRequests, body, contentType);
 
-        var failure = await Assert.ThrowsAsync<HttpRequestException>(() => ControlChannel.EnsureAcceptedAsync(response));
+        var failure = await Assert.ThrowsAsync<HttpRequestException>(() => HubAnswer.EnsureAcceptedAsync(response));
 
         Assert.Equal(HttpStatusCode.TooManyRequests, failure.StatusCode);
     }
@@ -280,6 +363,8 @@ public class ControlChannelTests
 
         Assert.Equal(HttpRequestError.InvalidResponse, failure.HttpRequestError);
         Assert.Equal(status, failure.StatusCode);
+        Assert.Equal(HubAnswer.UnreadableAnswerMessage, failure.Message);
+        Assert.IsType<JsonException>(failure.InnerException);
     }
 
     private static HttpResponseMessage Answer(HttpStatusCode status, string body, string contentType)
@@ -318,7 +403,7 @@ public class ControlChannelTests
 
     [Theory]
     [InlineData(true, "The hub refused the token (404).")]
-    [InlineData(false, ControlChannel.NoHubRouteMessage)]
+    [InlineData(false, HubAnswer.NoHubRouteMessage)]
     public async Task ARenewalAnsweredWithANotFound_IsARefusal_OnlyWhenTheHubMarkedIt(bool marked, string message)
     {
         await using var channel = new ControlChannel("http://hub", Guid.NewGuid(), new HttpClient(new NotFoundHub(marked)), new ClientOptions(), NullLogger.Instance);
@@ -332,8 +417,9 @@ public class ControlChannelTests
     [Fact]
     public void WithCookie_SetsTheCookie_AndKeepsTheOthers()
     {
-        Assert.Equal("session=1; affinity=b", ControlChannel.WithCookie("affinity=a; session=1", "affinity", "b"));
-        Assert.Equal("affinity=b", ControlChannel.WithCookie(null, "affinity", "b"));
+        Assert.Equal("session=1; affinity=b", ClientCookies.With("affinity=a; session=1", "affinity", "b"));
+        Assert.Equal("affinity=b", ClientCookies.With(null, "affinity", "b"));
+        Assert.Equal("ARRAffinitySameSite=a; ARRAffinity=b", ClientCookies.With("ARRAffinity=a; ARRAffinitySameSite=a", "ARRAffinity", "b"));
     }
 
     [Fact]
@@ -539,9 +625,9 @@ public class ControlChannelTests
 
     /// <summary>
     /// Answers every opening of a stream with the registration and then nothing, and sets
-    /// <c>setCookie</c> on the answer to a request that carried no cookie.
+    /// <c>setCookies</c> on the answer to a request that carried no cookie.
     /// </summary>
-    private sealed class StreamingHub(string? setCookie) : HttpMessageHandler
+    private sealed class StreamingHub(params string[] setCookies) : HttpMessageHandler
     {
         private readonly ConcurrentQueue<string?> _streamCookies = new();
         private int _opened;
@@ -554,7 +640,7 @@ public class ControlChannelTests
             _streamCookies.Enqueue(cookie);
 
             var response = await RegisteredAsync($"c-{Interlocked.Increment(ref _opened)}", cancellationToken);
-            if (cookie == null && setCookie != null) response.Headers.Add("Set-Cookie", setCookie);
+            if (cookie == null && setCookies.Length > 0) response.Headers.Add("Set-Cookie", setCookies);
             return response;
         }
     }
