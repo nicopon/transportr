@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Diagnostics;
 using System.Net.ServerSentEvents;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
@@ -285,36 +286,19 @@ internal sealed class ClientEndpoints
             return Json(new HubError("The transfer request is not acceptable."), StatusCodes.Status400BadRequest);
         }
 
-        if (!_initiator.TryEnterHandshake(clientId)) return TooManyTransfers();
-
         try
         {
-            _initiator.ValidateSource(source);
+            var opening = await _initiator.OpenForSenderAsync(source, request.TargetClientId, handshakeTimeout,
+                cookieName => context.Request.Cookies[cookieName], context.RequestAborted);
 
-            // Asked before the target, so that a refusal says nothing of it, and before anything is written.
-            if (!await _initiator.MayOpenAnotherAsync(clientId)) return TooManyTransfers();
-
-            var target = await _stateStore.GetClientAsync(request.TargetClientId);
-            if (target == null)
+            return opening switch
             {
-                _logger.LogWarning("InitTransfer failed: Target {TargetClientId} not found.", request.TargetClientId);
-                return Json(new HubError(TransferInitiator.TargetUnavailable, HubErrorCode.Refused), StatusCodes.Status409Conflict);
-            }
-
-            _initiator.ValidateTransferRequest(source, target);
-
-            if (Redirect(context.Request, target) is { } redirect)
-            {
-                return Json(redirect, StatusCodes.Status421MisdirectedRequest);
-            }
-
-            var transferId = await _initiator.HandshakeAsync(source, target, handshakeTimeout,
-                requestSender: false, context.RequestAborted);
-            return Json(new InitTransferResponse(transferId));
-        }
-        catch (HubRequestFailedException ex) when (_initiator.IsDraining && ex.Message == TransferInitiator.HubShuttingDown)
-        {
-            return Refusal.ServiceUnavailable(ex.Message);
+                SenderOpening.Opened opened => Json(new InitTransferResponse(opened.TransferId)),
+                SenderOpening.HeldElsewhere held => Json(held.Redirect, StatusCodes.Status421MisdirectedRequest),
+                SenderOpening.TooManyTransfers => Json(new HubError(TransferInitiator.TooManyTransfers), StatusCodes.Status429TooManyRequests),
+                SenderOpening.HubShuttingDown => Refusal.ServiceUnavailable(TransferInitiator.HubShuttingDown),
+                _ => throw new UnreachableException()
+            };
         }
         catch (HubRequestFailedException ex)
         {
@@ -324,14 +308,7 @@ internal sealed class ClientEndpoints
         {
             return Results.Empty;
         }
-        finally
-        {
-            _initiator.LeaveHandshake(clientId);
-        }
     }
-
-    private static IResult TooManyTransfers() =>
-        Json(new HubError(TransferInitiator.TooManyTransfers), StatusCodes.Status429TooManyRequests);
 
     /// <summary>The client's answer to an event that asked for one.</summary>
     public async Task<IResult> ReplyAsync(HttpContext context, Guid clientId, Guid requestId)
@@ -534,26 +511,6 @@ internal sealed class ClientEndpoints
 
         _logger.LogWarning("{Request} refused for client {ClientId}: only the host opens transfers", request, clientId);
         return true;
-    }
-
-    /// <summary>
-    /// The affinity to send the request again with, when the receiver's stream is on another instance.
-    /// None when this instance holds it, when affinity is off or unknown for the receiver, or when the
-    /// request already carries it: a request that came back here with it would only come back again,
-    /// and the handshake says the receiver is not reachable instead.
-    /// </summary>
-    private AffinityRedirect? Redirect(HttpRequest request, ClientRegistration target)
-    {
-        if (!_affinityOptions.Enabled
-            || string.IsNullOrEmpty(target.AffinityToken)
-            || string.IsNullOrEmpty(target.AffinityCookieName)) return null;
-        if (_streams.Holds(target.ConnectionId)
-            || request.Cookies[target.AffinityCookieName] == target.AffinityToken) return null;
-
-        _logger.LogInformation("Affinity redirect: receiver {TargetClientId} is held by the instance of {CookieName}={ReceiverAffinity}",
-            target.ClientId, target.AffinityCookieName, target.AffinityToken);
-
-        return new AffinityRedirect(target.AffinityCookieName, target.AffinityToken);
     }
 
     private (string Name, string Value)? AffinityCookie(HttpRequest request)

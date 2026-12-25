@@ -15,9 +15,9 @@ namespace TransportR.Hub.Services;
 /// </summary>
 /// <remarks>
 /// One implementation for both, so that authorization, the order in which the two clients are
-/// readied and the cleanup of a handshake that fails halfway cannot drift apart. Every failure is a
+/// readied and the cleanup of a handshake that fails halfway cannot drift apart. Every refusal is a
 /// <see cref="HubRequestFailedException"/>, whose message and category the control route forwards to
-/// a calling client.
+/// a calling client; what that route answers in its own way is a <see cref="SenderOpening"/>.
 /// </remarks>
 internal class TransferInitiator : ITransferInitiator
 {
@@ -107,14 +107,7 @@ internal class TransferInitiator : ITransferInitiator
 
         ValidateSource(sender);
 
-        var receiver = await _stateStore.GetClientAsync(receiverClientId);
-        if (receiver == null)
-        {
-            _logger.LogWarning("InitTransfer by host failed: Target {TargetClientId} not found.", receiverClientId);
-            throw new HubRequestFailedException(HubRequestFailureCategory.Refused, TargetUnavailable);
-        }
-
-        ValidateTransferRequest(sender, receiver);
+        var receiver = await FindTargetAsync(sender, receiverClientId, byHost: true);
 
         // A sender that asks for a transfer is redirected to its receiver's hub instance. The host
         // has nothing to redirect, and a bridge lives on one instance, so the same condition that would
@@ -126,7 +119,46 @@ internal class TransferInitiator : ITransferInitiator
             throw new HubRequestFailedException(HubRequestFailureCategory.Refused, "Source and target clients are not both connected to this hub instance.");
         }
 
-        return await HandshakeAsync(sender, receiver, handshakeTimeout, requestSender: true, cancellationToken);
+        return await HandshakeAsync(sender, receiver, handshakeTimeout, requestSender: true, cancellationToken)
+            ?? throw new HubRequestFailedException(HubRequestFailureCategory.Refused, HubShuttingDown);
+    }
+
+    /// <summary>
+    /// Opens a transfer <paramref name="source"/> asked for, which the caller has already authenticated.
+    /// </summary>
+    /// <param name="handshakeTimeout">Within <see cref="AcceptsHandshakeTimeout"/>, which the caller checks.</param>
+    /// <param name="cookie">
+    /// The value of the cookie of that name on the request, if it has one. The name comes from the target's
+    /// registration, so the caller cannot know which one to pass.
+    /// </param>
+    /// <exception cref="HubRequestFailedException">The transfer is refused; the message is for the client.</exception>
+    internal async Task<SenderOpening> OpenForSenderAsync(
+        ClientRegistration source,
+        Guid targetClientId,
+        TimeSpan handshakeTimeout,
+        Func<string, string?> cookie,
+        CancellationToken cancellationToken)
+    {
+        if (!TryEnterHandshake(source.ClientId)) return new SenderOpening.TooManyTransfers();
+
+        try
+        {
+            ValidateSource(source);
+
+            // Asked before the target, so that a refusal says nothing of it, and before anything is written.
+            if (!await MayOpenAnotherAsync(source.ClientId)) return new SenderOpening.TooManyTransfers();
+
+            var target = await FindTargetAsync(source, targetClientId, byHost: false);
+
+            if (Redirect(target, cookie) is { } redirect) return new SenderOpening.HeldElsewhere(redirect);
+
+            var transferId = await HandshakeAsync(source, target, handshakeTimeout, requestSender: false, cancellationToken);
+            return transferId == null ? new SenderOpening.HubShuttingDown() : new SenderOpening.Opened(transferId);
+        }
+        finally
+        {
+            LeaveHandshake(source.ClientId);
+        }
     }
 
     /// <summary>
@@ -143,7 +175,7 @@ internal class TransferInitiator : ITransferInitiator
     /// this instance, for a transfer it opens itself; false when it holds them all. A place taken is
     /// given back by <see cref="LeaveHandshake"/>, in a <c>finally</c>.
     /// </summary>
-    internal bool TryEnterHandshake(Guid senderId)
+    private bool TryEnterHandshake(Guid senderId)
     {
         if (_maxHandshakes is not { } ceiling) return true;
 
@@ -161,7 +193,7 @@ internal class TransferInitiator : ITransferInitiator
         }
     }
 
-    internal void LeaveHandshake(Guid senderId)
+    private void LeaveHandshake(Guid senderId)
     {
         if (_maxHandshakes == null) return;
 
@@ -179,7 +211,7 @@ internal class TransferInitiator : ITransferInitiator
     /// Whether the sender holds fewer open transfers it opened itself than
     /// <see cref="AccessOptions.MaxOpenTransfersPerClient"/>, on every instance that shares the store.
     /// </summary>
-    internal async Task<bool> MayOpenAnotherAsync(Guid senderId)
+    private async Task<bool> MayOpenAnotherAsync(Guid senderId)
     {
         if (_maxOpenTransfers is not { } ceiling) return true;
 
@@ -195,7 +227,7 @@ internal class TransferInitiator : ITransferInitiator
     /// Refuses a source whose own token or groups let it open no transfer at all. Called before its
     /// target is looked up, so that what it is told says nothing of the target.
     /// </summary>
-    internal void ValidateSource(ClientRegistration sourceClient)
+    private void ValidateSource(ClientRegistration sourceClient)
     {
         var verdict = _policy.Evaluate(sourceClient);
         if (verdict == AccessVerdict.Allowed) return;
@@ -208,7 +240,23 @@ internal class TransferInitiator : ITransferInitiator
             : "Client groups not found.");
     }
 
-    internal void ValidateTransferRequest(ClientRegistration sourceClient, ClientRegistration targetClient)
+    /// <summary>The target's registration, once <paramref name="source"/> is allowed to send to it.</summary>
+    private async Task<ClientRegistration> FindTargetAsync(ClientRegistration source, Guid targetClientId, bool byHost)
+    {
+        var target = await _stateStore.GetClientAsync(targetClientId);
+        if (target == null)
+        {
+            _logger.LogWarning(byHost
+                ? "InitTransfer by host failed: Target {TargetClientId} not found."
+                : "InitTransfer failed: Target {TargetClientId} not found.", targetClientId);
+            throw new HubRequestFailedException(HubRequestFailureCategory.Refused, TargetUnavailable);
+        }
+
+        ValidateTransferRequest(source, target);
+        return target;
+    }
+
+    private void ValidateTransferRequest(ClientRegistration sourceClient, ClientRegistration targetClient)
     {
         if (sourceClient.ClientId == targetClient.ClientId)
         {
@@ -236,20 +284,40 @@ internal class TransferInitiator : ITransferInitiator
     }
 
     /// <summary>
+    /// The affinity to send the request again with, when the receiver's stream is on another instance.
+    /// None when this instance holds it, when affinity is off or unknown for the receiver, or when the
+    /// request already carries it: a request that came back here with it would only come back again,
+    /// and the handshake says the receiver is not reachable instead.
+    /// </summary>
+    private AffinityRedirect? Redirect(ClientRegistration target, Func<string, string?> cookie)
+    {
+        if (!_affinityOptions.Enabled
+            || string.IsNullOrEmpty(target.AffinityToken)
+            || string.IsNullOrEmpty(target.AffinityCookieName)) return null;
+        if (_streams.Holds(target.ConnectionId)
+            || cookie(target.AffinityCookieName) == target.AffinityToken) return null;
+
+        _logger.LogInformation("Affinity redirect: receiver {TargetClientId} is held by the instance of {CookieName}={ReceiverAffinity}",
+            target.ClientId, target.AffinityCookieName, target.AffinityToken);
+
+        return new AffinityRedirect(target.AffinityCookieName, target.AffinityToken);
+    }
+
+    /// <summary>
     /// Readies the receiver, then, for a transfer the host opens, the sender, and returns the transfer
-    /// id once they have accepted.
+    /// id once they have accepted; null when the hub is shutting down, before anything is written.
     /// </summary>
     /// <param name="requestSender">
     /// True when the host opens the transfer: the sender learns of it through a
     /// <see cref="ControlPlane.RequestSend"/> event. False when the sender asked for it: it learns the
     /// id from the answer to its request and starts its session from there.
     /// </param>
-    internal async Task<string> HandshakeAsync(
+    private async Task<string?> HandshakeAsync(
         ClientRegistration sender,
         ClientRegistration receiver,
         TimeSpan handshakeTimeout,
         bool requestSender,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken)
     {
         var transferId = Guid.NewGuid().ToString();
 
@@ -265,7 +333,8 @@ internal class TransferInitiator : ITransferInitiator
             {
                 _logger.LogWarning("Handshake for {SenderId} -> {ReceiverId} refused: the hub is shutting down",
                     sender.ClientId, receiver.ClientId);
-                throw new HubRequestFailedException(HubRequestFailureCategory.Refused, HubShuttingDown);
+                activity?.SetStatus(ActivityStatusCode.Error, HubShuttingDown);
+                return null;
             }
 
             _logger.LogInformation("Orchestrating Transfer: {TransferId}. Source: {SourceId} -> Target: {TargetId} (opened by {Opener})",

@@ -4,6 +4,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using TransportR.Client.Internal;
 using TransportR.Hub;
+using TransportR.Hub.Interfaces;
 using TransportR.Hub.Services;
 using TransportR.Protocol;
 using TransportR.Tests.Infrastructure;
@@ -106,6 +107,24 @@ public class TargetRefusalTests
         var toAbsent = await AnswerAsync(host, sourceId, Guid.NewGuid());
 
         Assert.Equal(HttpStatusCode.Conflict, toPresent.Status);
+        Assert.Equal(toPresent, toAbsent);
+        Assert.DoesNotContain(TransferInitiator.TargetUnavailable, toPresent.Body);
+    }
+
+    [Fact]
+    public async Task ASourceAtItsCeilingOfOpenTransfers_IsToldTheSameWhetherItsTargetExistsOrNot()
+    {
+        using var host = TestHubServerFactory.CreateHost(services =>
+            services.Configure<AccessOptions>(options => options.MaxOpenTransfersPerClient = 1));
+        var sourceId = await RegisterAsync(host, [OpenGroup]);
+        var present = await RegisterAsync(host, [OpenGroup]);
+        await host.Services.GetRequiredService<ITransferManager>()
+            .RegisterParticipantsAsync("already-open", sourceId, present, openedBySender: true);
+
+        var toPresent = await AnswerAsync(host, sourceId, present);
+        var toAbsent = await AnswerAsync(host, sourceId, Guid.NewGuid());
+
+        Assert.Equal(HttpStatusCode.TooManyRequests, toPresent.Status);
         Assert.Equal(toPresent, toAbsent);
     }
 

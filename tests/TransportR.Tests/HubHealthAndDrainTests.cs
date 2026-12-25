@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
@@ -218,6 +220,38 @@ public class HubHealthAndDrainTests
     }
 
     [Fact]
+    public async Task ADrainThatBeginsWhileAClientsTransferIsOpening_IsA503_AndWritesNothing()
+    {
+        await using var opening = await DrainedOpening.StartAsync();
+
+        using var response = await RawHub.SendAsync(opening.Host, HttpMethod.Post, opening.SenderId, WireRoutes.TransfersSegment, token: null,
+            new InitTransferRequest(opening.ReceiverId, 5000));
+
+        Assert.True(opening.DrainBegan);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.True(response.Headers.Contains(WireRoutes.RefusedHeader));
+        Assert.Equal(TransferInitiator.HubShuttingDown, (await response.Content.ReadFromJsonAsync<HubError>(ControlPlane.Json))?.Message);
+        Assert.Equal(0, opening.Store.SessionsSaved);
+        Assert.Equal(ActivityStatusCode.Error, opening.Span?.Status);
+    }
+
+    [Fact]
+    public async Task ADrainThatBeginsWhileTheHostsTransferIsOpening_IsRefusedAsAShutdown_AndWritesNothing()
+    {
+        await using var opening = await DrainedOpening.StartAsync();
+        var initiator = opening.Host.Services.GetRequiredService<ITransferInitiator>();
+
+        var refused = await Assert.ThrowsAsync<HubRequestFailedException>(() =>
+            initiator.InitTransferAsync(opening.SenderId, opening.ReceiverId, TimeSpan.FromSeconds(5)));
+
+        Assert.True(opening.DrainBegan);
+        Assert.Equal(HubRequestFailureCategory.Refused, refused.Category);
+        Assert.Equal(TransferInitiator.HubShuttingDown, refused.Message);
+        Assert.Equal(0, opening.Store.SessionsSaved);
+        Assert.Equal(ActivityStatusCode.Error, opening.Span?.Status);
+    }
+
+    [Fact]
     public async Task HealthCheck_HonorsConfiguredFailureStatus_AndTimeoutObservesLateFault()
     {
         var store = new ToggleFailingStore();
@@ -399,6 +433,61 @@ public class HubHealthAndDrainTests
 
         bridges.GetOrCreate("t-nowait", ConnectionType.Data);
         await service.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(1));
+    }
+
+    /// <summary>
+    /// A hub whose drain begins when it looks up the receiver: after the check that opens a request, before
+    /// the one that opens the handshake.
+    /// </summary>
+    private sealed class DrainedOpening : IAsyncDisposable
+    {
+        private readonly ActivityListener _listener;
+        private readonly ConcurrentQueue<Activity> _spans = new();
+        private RawStream? _sender;
+        private RawStream? _receiver;
+
+        private DrainedOpening()
+        {
+            Host = TestHubServerFactory.CreateHost(services => services.Replace(ServiceDescriptor.Singleton<IStateStore>(Store)));
+            _listener = new ActivityListener
+            {
+                ShouldListenTo = source => source.Name == TransportRHubDiagnostics.ActivitySourceName,
+                Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+                ActivityStopped = _spans.Enqueue,
+            };
+            ActivitySource.AddActivityListener(_listener);
+        }
+
+        public SessionCountingStore Store { get; } = new();
+        public IHost Host { get; }
+        public Guid SenderId { get; } = Guid.NewGuid();
+        public Guid ReceiverId { get; } = Guid.NewGuid();
+        public bool DrainBegan { get; private set; }
+
+        /// <summary>This hub's handshake span, among those of the tests that run beside this one.</summary>
+        public Activity? Span => _spans.SingleOrDefault(span => (string?)span.GetTagItem("transportr.sender.id") == SenderId.ToString("D"));
+
+        public static async Task<DrainedOpening> StartAsync()
+        {
+            var opening = new DrainedOpening();
+            opening._sender = await RawHub.OpenAsync(opening.Host, opening.SenderId, token: null);
+            opening._receiver = await RawHub.OpenAsync(opening.Host, opening.ReceiverId, token: null);
+
+            var drain = opening.Host.Services.GetRequiredService<HubDrainState>();
+            opening.Store.ReadingClient = clientId =>
+            {
+                if (clientId == opening.ReceiverId) opening.DrainBegan |= drain.BeginDraining();
+            };
+            return opening;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (_sender != null) await _sender.DisposeAsync();
+            if (_receiver != null) await _receiver.DisposeAsync();
+            Host.Dispose();
+            _listener.Dispose();
+        }
     }
 
     private sealed class HangingStore(Task<ClientRegistration?> result) : IStateStore
