@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
@@ -16,6 +17,7 @@ using Microsoft.Extensions.Time.Testing;
 using TransportR.Client;
 using TransportR.Hub;
 using TransportR.Hub.Health;
+using TransportR.Hub.Interfaces;
 using TransportR.Hub.Services;
 using TransportR.Protocol;
 using TransportR.Serialization.MessagePack;
@@ -223,6 +225,7 @@ public class HubHealthAndDrainTests
     public async Task ADrainThatBeginsWhileAClientsTransferIsOpening_IsA503_AndWritesNothing()
     {
         await using var opening = await DrainedOpening.StartAsync();
+        opening.DrainOnceTheReceiverIsLookedUp();
 
         using var response = await RawHub.SendAsync(opening.Host, HttpMethod.Post, opening.SenderId, WireRoutes.TransfersSegment, token: null,
             new InitTransferRequest(opening.ReceiverId, 5000));
@@ -239,6 +242,7 @@ public class HubHealthAndDrainTests
     public async Task ADrainThatBeginsWhileTheHostsTransferIsOpening_IsRefusedAsAShutdown_AndWritesNothing()
     {
         await using var opening = await DrainedOpening.StartAsync();
+        opening.DrainOnceTheReceiverIsLookedUp();
         var initiator = opening.Host.Services.GetRequiredService<ITransferInitiator>();
 
         var refused = await Assert.ThrowsAsync<HubRequestFailedException>(() =>
@@ -249,6 +253,60 @@ public class HubHealthAndDrainTests
         Assert.Equal(TransferInitiator.HubShuttingDown, refused.Message);
         Assert.Equal(0, opening.Store.SessionsSaved);
         Assert.Equal(ActivityStatusCode.Error, opening.Span?.Status);
+    }
+
+    [Fact]
+    public async Task ADrainThatBeginsWhileTheReceiverOfAClientsTransferIsAsked_IsA503_AndKeepsNoSession()
+    {
+        await using var opening = await DrainedOpening.StartAsync();
+
+        var pending = RawHub.SendAsync(opening.Host, HttpMethod.Post, opening.SenderId, WireRoutes.TransfersSegment, token: null,
+            new InitTransferRequest(opening.ReceiverId, 30_000));
+        var asked = await opening.ReceiverAskedAsync();
+        opening.StopTheHost();
+        using var response = await pending.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.True(response.Headers.Contains(WireRoutes.RefusedHeader));
+        Assert.Equal(TransferInitiator.HubShuttingDown, (await response.Content.ReadFromJsonAsync<HubError>(ControlPlane.Json))?.Message);
+        await opening.AssertNothingIsKeptOfAsync(asked.TransferId);
+        Assert.Equal(ActivityStatusCode.Error, opening.Span?.Status);
+    }
+
+    [Fact]
+    public async Task ADrainThatBeginsWhileTheReceiverOfTheHostsTransferIsAsked_IsRefusedAsAShutdown_AndKeepsNoSession()
+    {
+        await using var opening = await DrainedOpening.StartAsync();
+        var initiator = opening.Host.Services.GetRequiredService<ITransferInitiator>();
+
+        var pending = initiator.InitTransferAsync(opening.SenderId, opening.ReceiverId, TimeSpan.FromSeconds(30));
+        var asked = await opening.ReceiverAskedAsync();
+        opening.StopTheHost();
+        var refused = await Assert.ThrowsAsync<HubRequestFailedException>(() => pending.WaitAsync(TimeSpan.FromSeconds(10)));
+
+        Assert.Equal(HubRequestFailureCategory.Refused, refused.Category);
+        Assert.Equal(TransferInitiator.HubShuttingDown, refused.Message);
+        await opening.AssertNothingIsKeptOfAsync(asked.TransferId);
+        Assert.Equal(ActivityStatusCode.Error, opening.Span?.Status);
+    }
+
+    [Fact]
+    public async Task ADrainThatBeginsWhileTheSenderOfTheHostsTransferIsAsked_KeepsTheCategoryOfASenderOutOfReach()
+    {
+        await using var opening = await DrainedOpening.StartAsync();
+        var initiator = opening.Host.Services.GetRequiredService<ITransferInitiator>();
+
+        var pending = initiator.InitTransferAsync(opening.SenderId, opening.ReceiverId, TimeSpan.FromSeconds(30));
+        var asked = await opening.ReceiverAskedAsync();
+        using var reply = await RawHub.SendAsync(opening.Host, HttpMethod.Post, opening.ReceiverId,
+            $"{WireRoutes.RepliesSegment}/{asked.RequestId}", token: null, new CallbackReply(CallbackOutcome.Accepted));
+        Assert.Equal(HttpStatusCode.NoContent, reply.StatusCode);
+        await opening.SenderAskedAsync();
+        opening.StopTheHost();
+        var refused = await Assert.ThrowsAsync<HubRequestFailedException>(() => pending.WaitAsync(TimeSpan.FromSeconds(10)));
+
+        Assert.Equal(HubRequestFailureCategory.TargetRefusedOrFailedToPrepare, refused.Category);
+        await opening.AssertNothingIsKeptOfAsync(asked.TransferId);
     }
 
     [Fact]
@@ -436,8 +494,7 @@ public class HubHealthAndDrainTests
     }
 
     /// <summary>
-    /// A hub whose drain begins when it looks up the receiver: after the check that opens a request, before
-    /// the one that opens the handshake.
+    /// A hub with a sender and a receiver registered, that a test stops while a transfer opens between them.
     /// </summary>
     private sealed class DrainedOpening : IAsyncDisposable
     {
@@ -472,13 +529,37 @@ public class HubHealthAndDrainTests
             var opening = new DrainedOpening();
             opening._sender = await RawHub.OpenAsync(opening.Host, opening.SenderId, token: null);
             opening._receiver = await RawHub.OpenAsync(opening.Host, opening.ReceiverId, token: null);
-
-            var drain = opening.Host.Services.GetRequiredService<HubDrainState>();
-            opening.Store.ReadingClient = clientId =>
-            {
-                if (clientId == opening.ReceiverId) opening.DrainBegan |= drain.BeginDraining();
-            };
             return opening;
+        }
+
+        /// <summary>After the check that opens a request, before the one that opens the handshake.</summary>
+        public void DrainOnceTheReceiverIsLookedUp()
+        {
+            var drain = Host.Services.GetRequiredService<HubDrainState>();
+            Store.ReadingClient = clientId =>
+            {
+                if (clientId == ReceiverId) DrainBegan |= drain.BeginDraining();
+            };
+        }
+
+        /// <summary>The drain as a host begins it, which closes the event streams with it.</summary>
+        public void StopTheHost() => Host.Services.GetRequiredService<IHostApplicationLifetime>().StopApplication();
+
+        public async Task<ReadyToReceiveEvent> ReceiverAskedAsync()
+        {
+            var asked = await _receiver!.NextEventAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(ControlPlane.ReadyToReceive, asked?.EventType);
+            return JsonSerializer.Deserialize<ReadyToReceiveEvent>(asked!.Value.Data, ControlPlane.Json)!;
+        }
+
+        public async Task SenderAskedAsync() =>
+            Assert.Equal(ControlPlane.RequestSend, (await _sender!.NextEventAsync(TimeSpan.FromSeconds(5)))?.EventType);
+
+        public async Task AssertNothingIsKeptOfAsync(string transferId)
+        {
+            Assert.Equal(1, Store.SessionsSaved);
+            Assert.Null(await Store.GetSessionAsync(transferId));
+            Assert.Null(Host.Services.GetRequiredService<ITransferManager>().GetTransfer(transferId));
         }
 
         public async ValueTask DisposeAsync()

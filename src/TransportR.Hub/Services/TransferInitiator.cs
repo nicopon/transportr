@@ -305,7 +305,7 @@ internal class TransferInitiator : ITransferInitiator
 
     /// <summary>
     /// Readies the receiver, then, for a transfer the host opens, the sender, and returns the transfer
-    /// id once they have accepted; null when the hub is shutting down, before anything is written.
+    /// id once they have accepted; null when the hub is shutting down, which leaves nothing of the transfer.
     /// </summary>
     /// <param name="requestSender">
     /// True when the host opens the transfer: the sender learns of it through a
@@ -355,6 +355,15 @@ internal class TransferInitiator : ITransferInitiator
                 {
                     receiverReady = await _streams.AskAsync(receiver.ConnectionId, ControlPlane.ReadyToReceive,
                         requestId => new ReadyToReceiveEvent(requestId, transferId, sender.ClientId), cts.Token);
+                }
+                catch (IOException) when (_drainState.IsDraining)
+                {
+                    // The drain closed the receiver's event stream with the others: the failure is the hub's, not
+                    // the target's.
+                    _logger.LogWarning("Handshake for {TransferId} given up while its receiver was asked: the hub is shutting down", transferId);
+                    await _transferManager.RemoveTransferAsync(transferId);
+                    activity?.SetStatus(ActivityStatusCode.Error, HubShuttingDown);
+                    return null;
                 }
                 catch (IOException ex)
                 {
