@@ -10,17 +10,17 @@ namespace TransportR.Client.Internal;
 /// </summary>
 /// <remarks>
 /// One instance per client: whatever the hub refuses on the same token, a request or a stream, then
-/// shares the one that replaces it.
+/// shares the one that replaces it. The token held is replaced ahead of its expiry by
+/// <see cref="TokenRenewer"/>, not by the requests that carry it.
 /// </remarks>
 internal sealed class AccessTokens
 {
-    private readonly ClientOptions _options;
     private readonly ILogger _logger;
     private readonly Func<CancellationToken, Task<string>>? _provider;
     private readonly Action<string>? _forget;
     private readonly TimeProvider _time;
 
-    private volatile HeldToken? _held;
+    private volatile Held? _held;
 
     // One replacement of a refused token at a time: requests refused together take the one the first obtained.
     private readonly SemaphoreSlim _refusedTurn = new(1, 1);
@@ -35,12 +35,11 @@ internal sealed class AccessTokens
         Func<CancellationToken, Task<string>>? provider = null,
         Action<string>? forget = null)
     {
-        _options = options;
         _logger = logger;
         _provider = provider;
         _forget = forget;
         _time = options.TimeProvider;
-        if (initial != null) _held = new HeldToken(initial, options.TokenRefreshThreshold, _time);
+        if (initial != null) _held = Held.Of(initial);
     }
 
     public bool HasProvider => _provider != null;
@@ -54,14 +53,18 @@ internal sealed class AccessTokens
     public DateTime? Expiry => _held?.Expiry;
 
     /// <summary>
-    /// The token to present now: the one held, or another when it is due and one can be had.
+    /// The token to present now: the one held until it expires, then another when one can be had.
     /// </summary>
+    /// <remarks>
+    /// Nothing is asked of the provider while the token held is good: a provider that does not answer would
+    /// hold the heartbeats and the segments of every transfer, on a token the hub still accepts.
+    /// </remarks>
     public async Task<string?> GetAsync(CancellationToken cancellationToken = default)
     {
         var held = _held;
         if (_provider == null) return held?.Value;
 
-        if (held?.Value == null || _time.GetUtcNow().UtcDateTime > held.RenewalDue)
+        if (held?.Value == null || _time.GetUtcNow().UtcDateTime >= held.Expiry)
         {
             try
             {
@@ -88,8 +91,7 @@ internal sealed class AccessTokens
         _logger.LogDebug("Acquiring token...");
         var token = await _provider(cancellationToken);
 
-        // Handed back by a provider that caches longer, the same token stays due: the next request asks again.
-        if (_held?.Value != token) _held = new HeldToken(token, _options.TokenRefreshThreshold, _time);
+        _held = Held.Of(token);
 
         _logger.LogDebug("Token acquired, new expiry: {Expiry}", Expiry?.ToString("u") ?? "unknown");
         return token;
@@ -151,5 +153,10 @@ internal sealed class AccessTokens
 
         response.Dispose();
         return await send(another);
+    }
+
+    private sealed record Held(string Value, DateTime? Expiry)
+    {
+        public static Held Of(string token) => new(token, JwtHelper.ExtractExpiry(token));
     }
 }

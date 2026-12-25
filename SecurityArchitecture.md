@@ -160,6 +160,9 @@ A client keeps the hub holding a token that has not run out, and the hub closes 
 
      A `401` drops the token: the next attempt presents another one, or the same one when the provider has no other.
 
+  While the token held is good and the hub accepts it, nothing but the renewal waits for the provider: one that does
+  not answer costs no heartbeat and no segment. A request asks for a token itself once the one held has expired.
+
   The first renewal presents the token held just after `ConnectAsync` returns. A right the host withdraws in between
   is applied by it, and a withdrawal that leaves no group closes the stream then.
 - **A token refused before its expiry is replaced** (revoked, or signed with a key since withdrawn). On a `401`, a

@@ -1,5 +1,8 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Json;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using TransportR.Client;
@@ -12,55 +15,69 @@ using TransportR.Tests.Infrastructure;
 namespace TransportR.Tests;
 
 /// <summary>
-/// How long a token is reused before another is asked for: until the threshold ahead of its expiry, or
-/// until half of what was left of it when it was obtained is gone, whichever is later.
+/// How long a token is reused before another is asked for, by each of the two places that hold one.
 /// </summary>
 /// <remarks>
-/// Two places hold one. The client's own goes with every request, each segment of a write stream
-/// included; the cache of <c>WithClientCredentials</c> asks the identity provider each time it misses.
+/// The client's own goes with every request, each segment of a write stream included, until it expires:
+/// the renewal replaces it ahead of that, and no request waits for it. The cache of <c>WithClientCredentials</c>
+/// is what the renewal asks, so it gives the token up earlier: at the threshold ahead of its expiry, or once
+/// half of what was left of it when it was obtained is gone, whichever is later.
 /// </remarks>
 public class TokenReuseTests
 {
     private static readonly DateTimeOffset Start = new(2030, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     [Theory]
-    [InlineData("channel", 60, 55)]
-    [InlineData("channel", 8, 4)]
-    [InlineData("channel", 4, 2)]
-    [InlineData("client credentials", 60, 55)]
-    [InlineData("client credentials", 8, 4)]
-    [InlineData("client credentials", 4, 2)]
-    public async Task AToken_IsReusedUntilAnotherIsDue_WhateverItsLifetime(string holder, int lifetimeMinutes, int dueAfterMinutes)
+    [InlineData(60, 55)]
+    [InlineData(8, 4)]
+    [InlineData(4, 2)]
+    public async Task ACachedToken_IsReusedUntilAnotherIsDue_WhateverItsLifetime(int lifetimeMinutes, int dueAfterMinutes)
     {
         var clock = new FakeTimeProvider(Start);
         var issued = 0;
-        string Issue() => StubJwt.Create($"token-{++issued}", clock.GetUtcNow().UtcDateTime.AddMinutes(lifetimeMinutes), "group");
-
-        await using var channel = ChannelOver(clock, Issue);
         using var credentials = new ClientCredentialsTokenProvider(
             new ClientCredentialsOptions { TokenEndpoint = "http://idp/connect/token", ClientId = "id", ClientSecret = "secret" },
-            httpClient: new HttpClient(new IdentityProvider(Issue)),
+            httpClient: new HttpClient(new IdentityProvider(
+                () => StubJwt.Create($"token-{++issued}", clock.GetUtcNow().UtcDateTime.AddMinutes(lifetimeMinutes), "group"))),
             timeProvider: clock);
-        Func<Task<string?>> ask = holder == "channel" ? () => channel.Tokens.GetAsync() : async () => await credentials.GetTokenAsync();
 
-        var first = await ask();
+        var first = await credentials.GetTokenAsync();
         clock.Advance(TimeSpan.FromMinutes(dueAfterMinutes) - TimeSpan.FromSeconds(1));
-        for (var i = 0; i < 20; i++) Assert.Equal(first, await ask());
+        for (var i = 0; i < 20; i++) Assert.Equal(first, await credentials.GetTokenAsync());
         Assert.Equal(1, issued);
 
         clock.Advance(TimeSpan.FromSeconds(2));
-        var second = await ask();
+        var second = await credentials.GetTokenAsync();
         Assert.NotEqual(first, second);
-        for (var i = 0; i < 20; i++) Assert.Equal(second, await ask());
+        for (var i = 0; i < 20; i++) Assert.Equal(second, await credentials.GetTokenAsync());
         Assert.Equal(2, issued);
     }
 
-    /// <summary>
-    /// A provider that caches longer than the client waits hands the same token back: it stays due, so
-    /// that the next one is taken as soon as there is one.
-    /// </summary>
+    [Theory]
+    [InlineData(60)]
+    [InlineData(4)]
+    public async Task ATokenTheClientHolds_IsPresentedUntilItExpires_WithoutAskingTheProvider(int lifetimeMinutes)
+    {
+        var clock = new FakeTimeProvider(Start);
+        var issued = 0;
+        await using var channel = ChannelOver(clock,
+            () => StubJwt.Create($"token-{++issued}", clock.GetUtcNow().UtcDateTime.AddMinutes(lifetimeMinutes), "group"));
+
+        var first = await channel.Tokens.GetAsync();
+        clock.Advance(TimeSpan.FromMinutes(lifetimeMinutes) - TimeSpan.FromSeconds(1));
+        for (var i = 0; i < 20; i++) Assert.Equal(first, await channel.Tokens.GetAsync());
+        Assert.Equal(1, issued);
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var second = await channel.Tokens.GetAsync();
+        Assert.NotEqual(first, second);
+        for (var i = 0; i < 20; i++) Assert.Equal(second, await channel.Tokens.GetAsync());
+        Assert.Equal(2, issued);
+    }
+
+    /// <summary>A provider that hands an expired token back is asked at each request, so that the next one is taken as soon as there is one.</summary>
     [Fact]
-    public async Task ATokenTheProviderHandsBack_StaysDue()
+    public async Task AnExpiredTokenTheProviderHandsBack_IsAskedForAgain()
     {
         var clock = new FakeTimeProvider(Start);
         var asked = 0;
@@ -68,13 +85,95 @@ public class TokenReuseTests
         await using var channel = ChannelOver(clock, () => { asked++; return current; });
 
         await channel.Tokens.GetAsync();
-        clock.Advance(TimeSpan.FromMinutes(56));
+        clock.Advance(TimeSpan.FromMinutes(61));
         for (var i = 0; i < 3; i++) await channel.Tokens.GetAsync();
         Assert.Equal(4, asked);
 
         current = StubJwt.Create("new", Start.UtcDateTime.AddMinutes(120), "group");
         for (var i = 0; i < 3; i++) Assert.Equal(current, await channel.Tokens.GetAsync());
         Assert.Equal(5, asked);
+    }
+
+    [Fact]
+    public async Task AProviderThatGaveNoToken_IsAskedAgain()
+    {
+        var token = StubJwt.Create("late", Start.UtcDateTime.AddMinutes(60), "group");
+        var asked = 0;
+        await using var channel = ChannelOver(new FakeTimeProvider(Start), () => ++asked == 1 ? null! : token);
+
+        Assert.Null(await channel.Tokens.GetAsync());
+        Assert.Equal(token, await channel.Tokens.GetAsync());
+    }
+
+    /// <summary>
+    /// The renewal starts ahead of the expiry so that a client outlives an identity provider out of reach for
+    /// that long. One that accepts the request and never answers must not hold what the client sends
+    /// meanwhile: without its presence heartbeats the hub closes its stream of events, and without its segments
+    /// a transfer stands still.
+    /// </summary>
+    [Fact]
+    public async Task WhileTheIdentityProviderIsSilent_ATokenStillGood_CarriesTheHeartbeatsAndTheTransfer()
+    {
+        using var host = AuthenticatedHubServerFactory.CreateHost();
+        var requests = new RequestLog(host.GetTestServer().CreateHandler());
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var asked = 0;
+        var token = StubJwt.Create("sender", DateTime.UtcNow.AddMinutes(60), AuthenticatedHubServerFactory.DefaultGroup);
+        await using var sender = TestClients.Create(requests, "http://localhost",
+            ct => Interlocked.Increment(ref asked) == 1 ? Task.FromResult(token) : Never(ct), options => options.TimeProvider = clock);
+        await using var receiver = TestClients.Create(host.GetTestServer().CreateHandler(), "http://localhost",
+            new TokenSource("receiver", TimeSpan.FromHours(1)).GetAsync);
+        var started = new TaskCompletionSource<Receive<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        receiver.OnTransferStarted(receive => { started.TrySetResult(receive); return Task.CompletedTask; });
+
+        // Connected ten seconds before the token is due, so that the renewal is armed on what is left of it
+        // then, and only the requests meet a token that is due.
+        await sender.Channel.Tokens.GetAsync();
+        clock.Advance(TimeSpan.FromMinutes(55) - TimeSpan.FromSeconds(10));
+        await sender.ConnectAsync().WaitAsync(Patience);
+        await receiver.ConnectAsync().WaitAsync(Patience);
+        await using var send = await sender.InitTransferAsync(receiver.ClientId, batchSize: 10).WaitAsync(Patience);
+        await using var receive = await started.Task.WaitAsync(Patience);
+
+        clock.Advance(TimeSpan.FromSeconds(15));
+        await requests.SawAsync($"/{WireRoutes.PresenceSegment}/");
+
+        var expected = Enumerable.Range(0, 95).Select(i => $"item-{i}").ToList();
+        var items = new List<string>();
+        var consumer = Task.Run(async () => { await foreach (var item in receive.ReceiveAsync()) items.Add(item); });
+        await send.SendAsync(expected).WaitAsync(Patience);
+        await send.CompleteAsync().WaitAsync(Patience);
+        await consumer.WaitAsync(Patience);
+
+        Assert.Equal(expected, items);
+        Assert.Equal(1, Volatile.Read(ref asked));
+    }
+
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(10);
+
+    private static async Task<string> Never(CancellationToken cancellationToken)
+    {
+        await Task.Delay(Timeout.Infinite, cancellationToken);
+        throw new OperationCanceledException(cancellationToken);
+    }
+
+    /// <summary>Tells when a request whose path holds a given text has been sent.</summary>
+    private sealed class RequestLog(HttpMessageHandler inner) : DelegatingHandler(inner)
+    {
+        private readonly ConcurrentQueue<string> _paths = new();
+
+        public async Task SawAsync(string text)
+        {
+            bool Seen() => _paths.Any(path => path.Contains(text, StringComparison.Ordinal));
+            for (var i = 0; i < 1000 && !Seen(); i++) await Task.Delay(10);
+            Assert.True(Seen(), $"No request to {text} was sent.");
+        }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            _paths.Enqueue(request.RequestUri!.AbsolutePath);
+            return base.SendAsync(request, cancellationToken);
+        }
     }
 
     /// <summary>

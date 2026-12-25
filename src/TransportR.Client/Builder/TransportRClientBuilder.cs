@@ -279,9 +279,10 @@ public sealed class TransportRClientBuilder<T>
     /// Sets the authentication token provider (dynamic).
     /// </summary>
     /// <remarks>
-    /// <paramref name="provider"/> has to bear concurrent calls: requests that find the token due at the
+    /// <paramref name="provider"/> has to bear concurrent calls: requests that find the token expired at the
     /// same moment each make one. Sharing one request to the identity provider between them is its own to
-    /// do, as <c>WithClientCredentials</c> does.
+    /// do, as <c>WithClientCredentials</c> does. A token still good is replaced by its renewal
+    /// (<see cref="WithTokenRefreshThreshold"/>), which no request waits for, unless the hub refuses it.
     /// </remarks>
     public TransportRClientBuilder<T> WithTokenProvider(Func<CancellationToken, Task<string>> provider)
     {
@@ -307,10 +308,9 @@ public sealed class TransportRClientBuilder<T>
     /// </summary>
     /// <remarks>
     /// The hub closes a connection whose token it has not been given a new one for, so this is how
-    /// long the identity provider may be out of reach before connections start to close. It also
-    /// governs when a transport asks the provider for a token as it connects. A provider that caches
-    /// (<c>WithClientCredentials</c> does, until its own <c>RefreshThreshold</c>) returns the same token
-    /// until then, and the renewal retries until it does not.
+    /// long the identity provider may be out of reach before connections start to close. A provider that
+    /// caches (<c>WithClientCredentials</c> does, until its own <c>RefreshThreshold</c>) returns the same
+    /// token until then, and the renewal retries until it does not.
     /// </remarks>
     public TransportRClientBuilder<T> WithTokenRefreshThreshold(TimeSpan threshold)
     {
