@@ -17,7 +17,7 @@ namespace TransportR.Hub.Endpoints;
 
 internal sealed class StreamEndpoints
 {
-    private readonly ITransportRServer _brokerServer;
+    private readonly ITransportRServer _server;
     private readonly ITransferManager _transferManager;
     private readonly IStateStore _stateStore;
     private readonly IClientIdentityProvider _identityProvider;
@@ -32,7 +32,7 @@ internal sealed class StreamEndpoints
     private readonly HubMetrics? _metrics;
 
     public StreamEndpoints(
-        ITransportRServer brokerServer,
+        ITransportRServer server,
         ITransferManager transferManager,
         IStateStore stateStore,
         IClientIdentityProvider identityProvider,
@@ -46,7 +46,7 @@ internal sealed class StreamEndpoints
         ILogger<StreamEndpoints> logger,
         HubMetrics? metrics = null)
     {
-        _brokerServer = brokerServer;
+        _server = server;
         _transferManager = transferManager;
         _stateStore = stateStore;
         _identityProvider = identityProvider;
@@ -282,7 +282,7 @@ internal sealed class StreamEndpoints
 
         try
         {
-            await _brokerServer.HandleSendAsync(transferId, type, input, context.RequestAborted);
+            await _server.HandleSendAsync(transferId, type, input, context.RequestAborted);
         }
         catch (OperationCanceledException)
         {
@@ -419,7 +419,7 @@ internal sealed class StreamEndpoints
             epochId,
             AttestedSubject(context.User),
             heartbeat,
-            (input, token) => _brokerServer.HandleSendAsync(transferId, type, input, token));
+            (input, token) => _server.HandleSendAsync(transferId, type, input, token));
     }
 
     /// <summary>
@@ -535,7 +535,7 @@ internal sealed class StreamEndpoints
 
         try
         {
-            await _brokerServer.HandleReceiveAsync(transferId, type, context.Response.Body, context.RequestAborted);
+            await _server.HandleReceiveAsync(transferId, type, context.Response.Body, context.RequestAborted);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
