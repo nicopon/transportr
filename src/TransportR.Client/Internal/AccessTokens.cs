@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using Microsoft.Extensions.Logging;
 using TransportR.Client.Configuration;
@@ -15,15 +16,25 @@ namespace TransportR.Client.Internal;
 /// </remarks>
 internal sealed class AccessTokens
 {
+    // How long what was refused on a token waits for the one request that asks for another, before it asks too.
+    // That request is not cut: its provider may be slow, not silent.
+    private static readonly TimeSpan SharedAnswerLimit = TimeSpan.FromSeconds(10);
+
     private readonly ILogger _logger;
     private readonly Func<CancellationToken, Task<string>>? _provider;
     private readonly Action<string>? _forget;
     private readonly TimeProvider _time;
 
+    private readonly Lock _lock = new();
+
+    // Written under _lock, with the end of _replaced.
     private volatile Held? _held;
 
-    // One replacement of a refused token at a time: requests refused together take the one the first obtained.
-    private readonly SemaphoreSlim _refusedTurn = new(1, 1);
+    // Ends when another token takes the place of the one held.
+    private TaskCompletionSource _replaced = NewSignal();
+
+    // The last request to have asked for another token than a refused one, while it waits for its answer.
+    private Asking? _asking;
 
     /// <param name="forget">
     /// Tells a <paramref name="provider"/> that caches not to hand out again a token the hub refused.
@@ -90,10 +101,7 @@ internal sealed class AccessTokens
 
         _logger.LogDebug("Acquiring token...");
         var token = await _provider(cancellationToken);
-
-        _held = Held.Of(token);
-
-        _logger.LogDebug("Token acquired, new expiry: {Expiry}", Expiry?.ToString("u") ?? "unknown");
+        Hold(token);
         return token;
     }
 
@@ -105,24 +113,68 @@ internal sealed class AccessTokens
     {
         if (_provider == null || string.IsNullOrEmpty(refused)) return null;
 
-        await _refusedTurn.WaitAsync(cancellationToken);
+        while (true)
+        {
+            Asking asking;
+            Task replaced;
+            TimeSpan wait;
+            lock (_lock)
+            {
+                if (IsReplaced(refused, out var held)) return held;
+
+                replaced = _replaced.Task;
+                wait = _asking is { } current ? SharedAnswerLimit - _time.GetElapsedTime(current.Since) : TimeSpan.Zero;
+                if (wait <= TimeSpan.Zero)
+                {
+                    asking = _asking = new Asking(_time.GetTimestamp());
+                }
+                else
+                {
+                    asking = _asking!;
+                }
+            }
+
+            if (wait <= TimeSpan.Zero)
+            {
+                var answer = AskForAnotherAsync(refused, asking, cancellationToken);
+                if (await Task.WhenAny(answer, replaced).WaitAsync(cancellationToken) == answer) return await answer;
+            }
+            else
+            {
+                try
+                {
+                    await Task.WhenAny(asking.Over.Task, replaced).WaitAsync(wait, _time, cancellationToken);
+                }
+                catch (TimeoutException)
+                {
+                }
+            }
+        }
+    }
+
+    private async Task<string?> AskForAnotherAsync(string refused, Asking asking, CancellationToken cancellationToken)
+    {
         try
         {
-            if (_held?.Value is { Length: > 0 } held && held != refused) return held;
-
             _logger.LogWarning("The hub refused the token (401). Asking the token provider for another...");
             _forget?.Invoke(refused);
-            var token = await AcquireAsync(cancellationToken);
-            return string.IsNullOrEmpty(token) || token == refused ? null : token;
+            Hold(await _provider!(cancellationToken), inPlaceOf: refused);
+            return IsReplaced(refused, out var held) ? held : null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            _logger.LogWarning(ex, "Failed to acquire another token than the one the hub refused");
+            // Nobody waits any more for an answer another request's has overtaken.
+            if (!IsReplaced(refused, out _)) _logger.LogWarning(ex, "Failed to acquire another token than the one the hub refused");
             return null;
         }
         finally
         {
-            _refusedTurn.Release();
+            lock (_lock)
+            {
+                if (_asking == asking) _asking = null;
+            }
+
+            asking.Over.TrySetResult();
         }
     }
 
@@ -153,6 +205,48 @@ internal sealed class AccessTokens
 
         response.Dispose();
         return await send(another);
+    }
+
+    /// <summary>
+    /// Holds <paramref name="token"/>, unless <paramref name="inPlaceOf"/>, when given, has been replaced already:
+    /// an answer that comes late must not undo that.
+    /// </summary>
+    private void Hold(string token, string? inPlaceOf = null)
+    {
+        TaskCompletionSource replaced;
+        lock (_lock)
+        {
+            if (inPlaceOf != null && IsReplaced(inPlaceOf, out _)) return;
+
+            var held = _held?.Value;
+            _held = Held.Of(token);
+            if (token == held) return;
+
+            replaced = _replaced;
+            _replaced = NewSignal();
+            // It asked in place of a token no longer held: what is refused next has nothing to expect of it.
+            _asking = null;
+        }
+
+        _logger.LogDebug("Token acquired, new expiry: {Expiry}", Expiry?.ToString("u") ?? "unknown");
+        replaced.SetResult();
+    }
+
+    private bool IsReplaced(string refused, [NotNullWhen(true)] out string? held)
+    {
+        held = _held?.Value;
+        return !string.IsNullOrEmpty(held) && held != refused;
+    }
+
+    private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>A request that asks the provider for another token than a refused one, and since when.</summary>
+    private sealed class Asking(long since)
+    {
+        public long Since { get; } = since;
+
+        /// <summary>Ends with the answer, whatever it is.</summary>
+        public TaskCompletionSource Over { get; } = NewSignal();
     }
 
     private sealed record Held(string Value, DateTime? Expiry)

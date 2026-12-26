@@ -520,6 +520,7 @@ checks exists. *Jittered*: each delay is drawn between half and all of its value
 | client | `HttpStreamManager.ShortLivedRupturesUntilFallback`, `HttpStreamManager.ShortLived` | 3 in a row, each within 30 s of its opening | Cuts of a proven WebSocket after which the session uses segments. A connection that lives 30 s clears the count |
 | client | `ClientOptions.StreamBufferSize` | 512 KB | Not a delay: the buffer in front of a Data stream's write, which is also the largest segment or WebSocket message it sends. A Control stream's is 16 KB (`HttpStreamManager.ControlStreamBufferSize`) |
 | client | `ClientCredentialsOptions.RefreshThreshold` | 5 min | How long before its expiry `WithClientCredentials` stops reusing its cached token, and no more than half of what was left of it. One the hub refused with a `401` is not reused at all |
+| client | `AccessTokens.SharedAnswerLimit` | 10 s | What the hub refused on one token waits this long for the one request that asks the provider for another, then one of them asks too. The first request is not cut |
 | client | `TokenRenewer.RequestTimeout` | 10 s | One `PUT /api/client/{id}/token` |
 | client | `TokenRenewer.FirstRetry`, `TokenRenewer.MaxRetry` | 1 s → 30 s | Delay after a failed renewal: doubling, jittered, until the expiry |
 | client | `ControlChannel.StreamSilenceLimit` | 30 s | A stream that carried nothing, keepalives included, for this long is abandoned and opened again. An opening the hub has not answered with the registration by then fails |
