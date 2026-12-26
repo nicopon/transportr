@@ -21,7 +21,7 @@ namespace TransportR.Client.Internal;
 /// </remarks>
 internal sealed class ControlChannel : IAsyncDisposable
 {
-    /// <summary>The message of an opening nothing answered in time.</summary>
+    /// <summary>The message of an opening, or of a request, nothing answered in time.</summary>
     internal const string NoAnswerMessage = "The hub did not answer in time.";
 
     // Twice the hub's keepalive interval: a stream that carried nothing for this long is taken as cut.
@@ -236,7 +236,16 @@ internal sealed class ControlChannel : IAsyncDisposable
             request.Content = JsonContent.Create(body, body.GetType(), options: ControlPlane.Json);
         }
 
-        var response = await _http.SendAsync(request, cancellationToken);
+        HttpResponseMessage response;
+        try
+        {
+            response = await _http.SendAsync(request, cancellationToken);
+        }
+        catch (OperationCanceledException ex) when (IsUnanswered(cancellationToken))
+        {
+            throw new HttpRequestException(NoAnswerMessage, ex);
+        }
+
         if (affinity == null) Cookies.Absorb(response);
         return response;
     }
@@ -528,9 +537,7 @@ internal sealed class ControlChannel : IAsyncDisposable
             response?.Dispose();
             cancel.Dispose();
 
-            // Neither the caller nor the end of the client: the bound above, or one the host set on its handler.
-            // Left as a cancellation, it would pass for the caller's own.
-            if (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested && !_lifetime.IsCancellationRequested)
+            if (ex is OperationCanceledException && IsUnanswered(cancellationToken))
             {
                 throw new HttpRequestException(NoAnswerMessage, ex);
             }
@@ -545,6 +552,10 @@ internal sealed class ControlChannel : IAsyncDisposable
             throw;
         }
     }
+
+    // What a cancellation means that neither the caller nor the end of the client asked for: a bound ran out, the
+    // opening's or one the host set on its handler. Left as it is, it would pass for the caller's own.
+    private bool IsUnanswered(CancellationToken caller) => !caller.IsCancellationRequested && !_lifetime.IsCancellationRequested;
 
     private static bool IsTransient(Exception ex) => ex is HttpRequestException or IOException or OperationCanceledException;
 

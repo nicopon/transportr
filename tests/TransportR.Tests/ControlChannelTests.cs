@@ -330,6 +330,65 @@ public class ControlChannelTests
         }
     }
 
+    [Fact]
+    public async Task ARequestTheHandlerGivesUpOn_IsAHubOutOfReach()
+    {
+        await using var channel = Create(new UnansweringHub(givesUp: true), new FakeTimeProvider(), new LogRecorder());
+        await channel.OpenAsync(groups: null, CancellationToken.None);
+
+        var failure = await Assert.ThrowsAsync<HttpRequestException>(() => channel.IsKnownAsync(CancellationToken.None));
+
+        Assert.Equal(ControlChannel.NoAnswerMessage, failure.Message);
+        Assert.IsAssignableFrom<OperationCanceledException>(failure.InnerException);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARequestCutByItsCaller_OrByTheEndOfTheClient_IsACancellation(bool byItsCaller)
+    {
+        var hub = new UnansweringHub(givesUp: false);
+        using var http = new HttpClient(hub);
+        await using var channel = new ControlChannel("http://hub", Guid.NewGuid(), http, new ClientOptions(), NullLogger.Instance);
+        await channel.OpenAsync(groups: null, CancellationToken.None);
+        using var caller = new CancellationTokenSource();
+
+        var request = channel.IsKnownAsync(caller.Token);
+        await hub.Asked.WaitAsync(TimeSpan.FromSeconds(5));
+        if (byItsCaller)
+        {
+            caller.Cancel();
+        }
+        else
+        {
+            await channel.DisposeAsync();
+            http.Dispose();
+        }
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    /// <summary>
+    /// Registers the client, then answers no request: it waits, or gives up by itself, as a handler whose
+    /// <c>ConnectTimeout</c> the host set does.
+    /// </summary>
+    private sealed class UnansweringHub(bool givesUp) : HttpMessageHandler
+    {
+        private readonly TaskCompletionSource _asked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task Asked => _asked.Task;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.Method == HttpMethod.Get) return await RegisteredAsync("c-1", cancellationToken);
+
+            _asked.TrySetResult();
+            if (!givesUp) await Task.Delay(Timeout.Infinite, cancellationToken);
+            throw new TaskCanceledException("The operation was canceled.",
+                new TimeoutException("A connection could not be established within the configured ConnectTimeout."));
+        }
+    }
+
     private static async Task AdvanceUntilCompletedAsync(FakeTimeProvider clock, Task task)
     {
         for (var i = 0; i < 1000 && !task.IsCompleted; i++)
