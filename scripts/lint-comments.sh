@@ -77,9 +77,9 @@ if [ -n "$HITS" ]; then
     report h "$HITS"
 fi
 
-# 5. The table of timings in ResilienceArchitecture.md cites each constant as `Type.Member`, never by
+# 5. The tables of timings in ResilienceArchitecture.md cite each constant as `Type.Member`, never by
 #    file and line: the type has to be declared in src/, and a file that declares it the member.
-REFS=$(awk '/^## Key Timings/{t=1;next} /^##/{t=0} t && /^\| (client|hub) \|/' ResilienceArchitecture.md \
+REFS=$(awk '/^## Key Timings/{t=1;next} /^## /{t=0} t && /^\| (client|hub) \|/' ResilienceArchitecture.md \
     | cut -d'|' -f3 | grep -oE '`[A-Z][A-Za-z0-9]*\.[A-Za-z_][A-Za-z0-9_]*`' | tr -d '`' | sort -u)
 HITS=$([ -n "$REFS" ] || echo "no Type.Member found in the table of timings"
 for ref in $REFS; do

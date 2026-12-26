@@ -7,93 +7,8 @@
 TransportR implements a **"Dataplane First" resilience pattern**:
 1.  **State is driven by streams**: what happens on the HTTP streams decides the transfer's state.
 2.  **Resumption via Stream Handshake**: after a cut, the client probes the hub with a request, then reopens its streams; a Ping/Pong on the new data stream carries the resume point.
-3.  **Smart Resend**: the handshake names the last batch the receiver processed (Packet Level Ack), so the sender resumes without duplicates.
+3.  **Smart Resend**: the handshake names the next batch the receiver expects, so the sender resumes without duplicates.
 4.  **Hub Lifecycle Management**: the hub routes passively and monitors actively (Reaper). It ends silent transfers, and stalled ones where enabled, but does not orchestrate recovery.
-
----
-
-## Key Timings
-
-The one table of timings. A constant is named by its `Type.Member`, which `./scripts/lint-comments.sh` checks exists.
-A **fixed** value has no setting. Any other is set where *Settable* says: a builder method on the client, an options
-class on the hub. *Jittered*: each delay is drawn between half and all of its value.
-
-| Side | Name | Default | Settable | What it bounds |
-|---|---|---|---|---|
-| client | `ClientOptions.PongTimeout` | 10 s | **fixed** | Wait for the in-stream `Pong` that carries the resume point |
-| client | `ReconnectionHandler.ProbeTimeout` | 5 s | **fixed** | One probe while `Reconnecting` (`POST /api/client/{id}/transfers/{transferId}/ping`), to the instance holding the bridge. A `2xx`, or a `404` carrying `TransportR-Refused`, means the hub answers |
-| client | `DataSession.FirstProbePause`, `DataSession.MaxProbePause` | 2 s → 15 s | **fixed** | Pause after an unanswered probe: doubles with each miss, jittered, back to 2 s on each new loss |
-| client | `ReopenPace.FirstPause`, `ReopenPace.MaxPause` | none, then 500 ms → 8 s | **fixed** | Pause before the streams reopen (§2), and before a completed sender opens its data stream again to end it: none after a first loss, then doubling, jittered. Stays below `PongTimeout`, past which a sender stops waiting for a paused receiver's `Pong` |
-| client | `ReopenPace.ProvenAfter` | 30 s | **fixed** | How long streams have to hold for the next loss to count as a first one |
-| client | `DataSession.CompletingPhaseRetryMs` | 500 ms | **fixed** | Receiver: pause between two attempts to reopen a stream once it has received `Complete` |
-| client | `DataSession.LoopErrorPause` | 0.5 to 1 s | **fixed** | Pause after an unexpected error in the session loop, jittered |
-| client | `DataSession.CompleteRetryMs` | 5 s | **fixed** | Interval between two `Complete` signals while nothing acknowledges |
-| client | `ClientOptions.CompleteStallTimeout` | 60 s | `WithAcknowledgementTimeout` | Time since the last acknowledgement after which `CompleteAsync`, or a producer parked on a full send window, fails. A receiver that accepted `Complete` waits this long for the transfer to close, and a completed sender tries this long to end its data stream |
-| client | `DataSession.AbortWriteTimeout` | 2 s | **fixed** | Wait for `Abort` to reach the wire when a handle is released, and for the end of a completed sender's data stream |
-| client | `DataSession.AbortRequestTimeout` | 2 s | **fixed** | The `POST /api/stream/{id}/abort` sent when the `Abort` could not be written |
-| client | `HttpStreamManager.ReadSideEndTimeout` | 2 s | **fixed** | Wait for the hub to end the read stream: after it refused the write stream, before the attempt ends; when a completed receiver's handle is released |
-| client | `ClientOptions.HandshakeTimeout` | 20 s | `WithHandshakeTimeout`; per call for a host (`handshakeTimeout`, `ITransferInitiator`) | The receiver's answer to `InitTransfer`, and a host-opened sender's; the hub applies its caller's value. Outside 0 to 5 min (a session's lifetime): `400` to a client, `ArgumentOutOfRangeException` to a host |
-| client | `ClientConnection.HandshakeMargin` | 10 s | **fixed** | Added to the handshake timeout to bound `InitTransferAsync` as a whole: the request, its replay after a redirect, both answers read. Past it the call fails with `HubRequestFailedException` |
-| client | `ClientOptions.HeartbeatInterval` | 5 s | **fixed** | Per-transfer statistics heartbeat (`POST …/transfers/{transferId}/heartbeat`), which only runs while a transfer does |
-| client | `DataSession.HeartbeatTimeout` | 5 s | **fixed** | One transfer heartbeat; a beat still waiting is not joined by the next |
-| client | `ClientOptions.PresenceHeartbeatInterval` | 15 s | **fixed** | The presence heartbeat (§1b), announced when the events stream opens, each beat bounded by the interval. Also a sender's idle time before it writes a `Ping` (§1), and a WebSocket write stream's keepalive, at both ends |
-| client | `ClientOptions.WebSocketOpenBound` | 5 s | **fixed** | The upgrade and the proof of a WebSocket write stream, together; past it the session uses segments. The write-transport probe's WebSocket has as much, and as much again for its `Close` |
-| client | `HttpStreamManager.ShortLivedRupturesUntilFallback`, `HttpStreamManager.ShortLived` | 3 in a row, each within 30 s of its opening | **fixed** | Cuts of a proven WebSocket after which the session uses segments. A connection that lives 30 s clears the count |
-| client | `ClientOptions.StreamBufferSize` | 512 KB | **fixed** | Not a delay: the buffer in front of a Data stream's write, which is also the largest segment or WebSocket message it sends. A Control stream's is 16 KB (`HttpStreamManager.ControlStreamBufferSize`) |
-| client | `ClientOptions.BatchFlushIntervalMs` | 1000 ms | `WithBatchTimeout` | A partial batch's wait before it is flushed; checked every half interval, a millisecond at the least (`Accumulator<TBatch>.FlushIntervalLoop`) |
-| client | `ClientOptions.TokenRefreshThreshold` | 5 min | `WithTokenRefreshThreshold` | How long before its expiry a token is renewed, and no more than half of what is left of it |
-| client | `ClientCredentialsOptions.RefreshThreshold` | 5 min | **fixed** | How long before its expiry `WithClientCredentials` stops reusing its cached token, and no more than half of what was left of it. One the hub refused with a `401` is not reused at all |
-| client | `TokenRenewer.RequestTimeout` | 10 s | **fixed** | One `PUT /api/client/{id}/token` |
-| client | `TokenRenewer.FirstRetry`, `TokenRenewer.MaxRetry` | 1 s → 30 s | **fixed** | Delay after a failed renewal: doubling, jittered, until the expiry |
-| client | `ControlChannel.StreamSilenceLimit` | 30 s | **fixed** | A stream that carried nothing, keepalives included, for this long is abandoned and opened again. An opening the hub has not answered with the registration by then fails |
-| client | `ControlChannel.FirstOpenAttempts`, `ControlChannel.FirstOpenDelay`, `ControlChannel.MaxOpenDelay` | 5 attempts, 500 ms → 5 s | **fixed** | Attempts to open the first stream, the delay doubling. A refusal is raised at once: the hub's `404`, and any other `4xx` but `408`, `421`, `429` and a `404` without the hub's mark, a `401` once another token was tried |
-| client | `ControlChannel.FirstReopenDelay`, `ControlChannel.MaxReopenDelay` | 1 s → 30 s | **fixed** | After a stream was lost: doubling, jittered, no limit |
-| hub | `ClientStream.KeepAliveInterval` | 15 s | **fixed** | Quiet on an events stream before the hub writes a `keepalive` event: half the client's silence limit |
-| hub | Client silence | twice the announced presence interval (30 s) | **fixed**, announced by the client | An events stream the hub has heard nothing from is closed; any request the hub admits from that client counts as hearing from it |
-| hub | Sender's data stream, silence | twice the interval its opening announces (30 s) | **fixed**, announced by the client | A write stream of the sender's data taken as cut: an epoch with no segment, or a WebSocket whose read has waited that long for a byte. No other write stream is judged on silence |
-| hub | `UploadEpoch.DefaultHoldBound` | 30 s | **fixed** | A segment waiting for the peer to read it: answered `202` with what got through, and the client sends the rest again. Below the 60 s a default nginx allows a request without an answer |
-| hub | `WebSocketInput.ProbeBound` | 10 s | **fixed** | Wait for a WebSocket's probe after the upgrade, the write-transport probe's included, above the client's 5 s so that the client is the one to decide about the path |
-| hub | `WebSocketInput.CloseBound` | 2 s | **fixed** | A `Close` the hub sends, and after a `Close(4409)` its wait for the client's own; the write-transport probe's wait for the client's `Close`, and its answer |
-| hub | `DataPlaneConfiguration.BridgeTimeoutSeconds` | 300 s | `DataPlaneConfiguration` | A bridge short of `Active` waiting for its peer: the hub ends the transfer, which cancels the bridge |
-| hub | `DataPlaneConfiguration.TransferInactivityTimeoutSeconds` | 60 s | `DataPlaneConfiguration` | A transfer with no activity at all: no heartbeat, no byte on either stream |
-| hub | `DataPlaneConfiguration.StalledProgressTimeoutSeconds` | disabled | `DataPlaneConfiguration` | Opt-in: a transfer alive but whose counters do not move |
-| hub | `BridgeCleanupService.SweepInterval` | 5 s | **fixed** | Interval between two `BridgeTimeoutSeconds` checks |
-| hub | `BridgeCleanupService.SweepErrorPause` | 10 s | **fixed** | Pause after a failed sweep |
-| hub | `TransferCleanupService.SweepInterval` | 10 s | **fixed** | Interval between two inactivity and stalled-progress checks |
-| hub | `TransferManager.SessionTtl` | 5 min | **fixed** | Expiry of a transfer's session in the `IStateStore`, pushed back by its heartbeats and by the bytes of its streams |
-| hub | `TransferManager.SessionExtensionInterval` | 10 s | **fixed** | At most one extension of that expiry per transfer and interval |
-| hub | `TransportRServer.KeepAliveThrottleInterval` | 1 s | **fixed** | At most one renewal of a transfer's activity per stream and interval from the bytes it relays; metrics and progress count every read |
-| hub | `ClientRegistryConfiguration.DisconnectedGraceSeconds` | 300 s | `ClientRegistryConfiguration` | How long a registration whose events stream ended is kept |
-| hub | `ClientRegistryConfiguration.ConnectedTtlSeconds` | 120 s | `ClientRegistryConfiguration` | A connected registration without a presence heartbeat from its stream (stores with server-side expiry) |
-| hub | `AccessOptions.AccessSweepIntervalSeconds` | 5 s | `AccessOptions` | Interval between two passes that judge again the clients whose events stream the instance holds, and the participants of its transfers |
-| hub | `AccessOptions.TokenExpiryMarginSeconds` | 0 s | `AccessOptions` | How long a token is still honoured after its `exp` |
-
-### Cross-process invariants
-
-- `StalledProgressTimeoutSeconds`, when set, is greater than `BridgeTimeoutSeconds`: a reconnection looks like a stall from the hub. Refused when the
-  hub starts (`AddDataHub`).
-- `TransferInactivityTimeoutSeconds` is more than twice the shortest heartbeat interval a stream may announce (1 s), or no interval is
-  accepted and every stream is refused. Refused when the hub starts (`AddDataHub`).
-- `DisconnectedGraceSeconds` equals `BridgeTimeoutSeconds` (300 s) on purpose: a registration is not kept longer than the transfer it would resume.
-  Nothing checks it (`ClientRegistryConfiguration`).
-- The per-transfer heartbeat (5 s, fixed) is far below `TransferInactivityTimeoutSeconds` (60 s) (`ClientOptions.HeartbeatInterval`). The hub
-  checks only that its own value is positive.
-- `ConnectedTtlSeconds` is at least `TransferInactivityTimeoutSeconds`: a presence heartbeat may be announced up to half of the latter, and
-  the registration it refreshes must outlive two. Refused when the hub starts (`AddDataHub`).
-- The longest probe pause (15 s, `DataSession.MaxProbePause`) is well inside `TransferInactivityTimeoutSeconds` (60 s): a session
-  finds a hub that comes back within 15 s.
-- The hub's keepalive (15 s) is half the client's silence limit (30 s), so a stream is abandoned only after two keepalives went missing. Nothing
-  compares them, nor either with the idle timeout of a proxy in front of the hub, which has to be above the keepalive.
-- The completion stall bound (`ClientOptions.CompleteStallTimeout`, 60 s, `WithAcknowledgementTimeout`) is the client's own, and at the
-  defaults it is reached first. While `CompleteAsync` waits, the sender's per-transfer heartbeats keep the transfer active, so
-  `TransferInactivityTimeoutSeconds` does not end it. The hub ends the transfer:
-  - for a receiver that went away, no sooner than `BridgeTimeoutSeconds` (300 s) later;
-  - for a receiver still connected but no longer reading, only on `StalledProgressTimeoutSeconds`, where it is set.
-
-  Nothing compares the client's bound with them. Set above the one that applies, it lets the hub end the transfer first, and the sender
-  fails on that ending rather than on its own bound.
-- A client renews `min(TokenRefreshThreshold, half of what is left)` before its token's expiry (`TokenRenewer.Advance`); the hub closes it at most
-  `AccessSweepIntervalSeconds` after the expiry plus `TokenExpiryMarginSeconds` (`AccessOptions`). Nothing compares the two.
 
 ---
 
@@ -274,20 +189,9 @@ to the attempts, which end with the transfer:
 
 In encrypted mode, `Ping` and `Pong` also carry the key exchange ("End-to-End Encryption" in `TransportRArchitecture.md`).
 
-Resumption thus rests on the **receiver's actual state**, the source of truth.
-
 **A batch is the smallest thing this can name, so the receiver hands one to its consumer whole or not at all.** Capacity
 for every item is taken before the first is published, and the hand-off is not cancellable. A batch stopped half way
 would raise no `NextExpectedBatchId`, be resent whole, and deliver its published prefix to the consumer twice.
-
-```csharp
-// Sender Logic
-await ChunkIO.WriteControlAsync(stream, transferGuid, 0, ChunkType.Ping, pingPayload, token);
-// ... wait for Pong ...
-if (pong.NextExpectedBatchId > currentBatch.Id) {
-    Skip(currentBatch); // Already received
-}
-```
 
 ### 3. Hub-Driven Timeout (Dead Transfer Cleanup)
 
@@ -307,7 +211,7 @@ What `TransferCleanupService` judges:
     -   An instance that only looks the transfer up in the shared store, for a misrouted request or to check whether the hub still holds it, starts no state.
 -   **Inactivity policy** (`TransferInactivityTimeoutSeconds`, 60 s): a transfer with no activity at all, neither a heartbeat nor a byte, is ended, whether or not it ever reported. The hub knows a transfer from its registration, or from the first of its streams it accepts. Heartbeats and probes refresh `LastActivityUtc`, so this deliberately does **not** fire for a peer that is connected but stuck.
 -   **Stalled-progress policy** (`StalledProgressTimeoutSeconds`, **disabled** by default): a transfer alive but whose counters have not moved is ended. This is the "Zombie" case (a deadlock or a client issue).
--   **Why the second is opt-in**: from the hub, a reconnection looks like a stall, since neither makes progress. Enabling it means naming the longest outage the deployment intends to survive; a value at or below `BridgeTimeoutSeconds` would kill transfers that would have recovered, and the hub refuses it when it starts.
+-   **Why the second is opt-in**: from the hub, a reconnection looks like a stall, since neither makes progress. Enabling it means naming the longest outage the deployment intends to survive, above `BridgeTimeoutSeconds` (*Cross-process invariants*).
 -   **Not a liveness check**: a transfer whose participant's token ran out, or whose groups may no longer reach each other, is ended by the access sweep instead (see "Token Renewal" in `SecurityArchitecture.md`).
 
 **What the clients see.** A transfer the hub ends is cancelled on both clients with a `cancel-transfer` event, whatever
@@ -334,7 +238,7 @@ Behind a load balancer with sticky sessions, a sender is sent to the instance ho
     | Drops the lost instance, one survivor | Resumes on the survivor |
     | Drops it, two survivors or more | Resumes when both clients' data streams land on the same survivor; otherwise the sender fails after its acknowledgement timeout (60 s) and aborts the transfer |
     | Keeps routing to it (no health check) | The sender fails after its acknowledgement timeout; the receiver reconnects without bound |
--   **What does not cross instances.** The hub tells a client through the stream it holds, so it sends no `cancel-transfer` to a participant held by another instance; that participant learns of the end from the data plane. With affinity handoff on, a transfer the host opens through `ITransferInitiator` is refused unless both clients' streams are on the instance that opens it.
+-   **What does not cross instances.** The hub tells a client through the stream it holds, so it sends no `cancel-transfer` to a participant held by another instance; that participant learns of the end from the data plane.
 
 ### 5. Backpressure (Both Ends, Data Plane Only)
 
@@ -369,9 +273,8 @@ record-sized payloads an unbounded buffer is a memory spike, for multi-megabyte 
 default would look handled and go unchecked. `Build()` warns when neither end is set, and a client that sets only one
 warns once when it first starts the role the other one bounds: a send without a window, a receive without a bound.
 
-**WAN and high-throughput sizing.** On a long round trip the sender's window, in bytes, must cover the bandwidth-delay
-product; the formula and worked figures are under "Sizing for WAN and high-throughput streaming" in
-`src/TransportR.Client/README.md`.
+**On a long round trip**, size the sender's window as "Sizing for WAN and high-throughput streaming" in
+`src/TransportR.Client/README.md` says.
 
 **A producer parked on a full window fails once nothing has been acknowledged for `CompleteStallTimeout`**, with
 `TransferFailedException`, the rule `CompleteAsync` applies. Only an acknowledgement releases it, so a receiver that
@@ -437,14 +340,6 @@ message anyone listens for.
 
 ---
 
-## Protocol Chunk Types
-
-The chunk types are listed once, under "ChunkType Values" in
-[TransportRArchitecture.md](./TransportRArchitecture.md#chunktype-values). This document relies on
-`Ping` and `Pong`, the stream handshake of section 2, and on `Complete` and `CompleteAck` below.
-
----
-
 ## Transfer Completion: EOF Domino Sequence
 
 A transfer ends on **pure dataplane signals**: no control-plane message is used.
@@ -478,15 +373,7 @@ The hub detects completion when `CopyAndFlushAsync()` returns `StreamEndReason.C
 cleanly (step 5). Over segments, that is the segment marked `final`; over a WebSocket, the client's `Close(4000)`, which
 the hub reads as the end of the stream.
 
-```csharp
-var endReason = await CopyAndFlushAsync(input, receiverOutput, bufferSize, onBytesRead, token);
-if (endReason == StreamEndReason.CleanEOF && type == ConnectionType.Data && bridge.Complete()) // Step 5
-{
-    await retirer.RetireAsync(transferId); // state, session and both bridges; nobody is told
-}
-```
-
-**Only that clean end retires the transfer**, and nothing is sent: both participants have seen it end. A rupture is a
+**Only that clean end retires the transfer** (its state, session and both bridges), and nothing is sent: both participants have seen it end. A rupture is a
 transfer that may resume. The receiver's control stream ends cleanly too, but before the sender is known to have read
 the acknowledgement. Once the transfer is retired, a reopened stream meets a transfer the hub no longer knows (`404`),
 which a receiver in its closing phase reads as the end.
@@ -552,11 +439,10 @@ its phase. Every state that is not final can end in:
 - `Failed`: a fatal stream (protocol violation, `404` outside the closing phase), the peer's `Abort`, the hub ending the transfer, nothing acknowledged for `CompleteStallTimeout`, or a batch that does not serialize or decode;
 - `Disposed`: the handle was released first, which queues an `Abort` for the peer.
 
-`Completed`, `Failed` and `Disposed` are final, and `Stopped` completes on the first of them. A released handle keeps an outcome it already has: releasing a completed session leaves it `Completed`.
+`Completed`, `Failed` and `Disposed` are final, and `Stopped` completes on the first of them. Releasing a completed session leaves it `Completed`.
 
-`Reconnecting` probes the hub until it answers, with no retry limit; the pause after each failed probe doubles from 2 s
-to 15 s (*Key Timings*). `ReceiverCompleteReceived` is the only closing phase, so `IsCompleting` is always false on a
-sender.
+`Reconnecting` probes the hub until it answers, with no retry limit. `ReceiverCompleteReceived` is the only closing
+phase, so `IsCompleting` is always false on a sender.
 
 ### Client Internals
 
@@ -584,3 +470,97 @@ Each side writes one stream and reads the other. The write loop drains the outgo
 | Receiver | Control | Data |
 
 What each stream carries is under "ChunkType Values" in [TransportRArchitecture.md](./TransportRArchitecture.md#chunktype-values).
+
+---
+
+## Key Timings
+
+The one table of timings, in two parts. A constant is named by its `Type.Member`, which `./scripts/lint-comments.sh`
+checks exists. *Jittered*: each delay is drawn between half and all of its value.
+
+### What a deployment sets
+
+*Settable* names a builder method on the client, an options class on the hub.
+
+| Side | Name | Default | Settable | What it bounds |
+|---|---|---|---|---|
+| client | `ClientOptions.CompleteStallTimeout` | 60 s | `WithAcknowledgementTimeout` | Time since the last acknowledgement after which `CompleteAsync`, or a producer parked on a full send window, fails. A receiver that accepted `Complete` waits this long for the transfer to close, and a completed sender tries this long to end its data stream |
+| client | `ClientOptions.HandshakeTimeout` | 20 s | `WithHandshakeTimeout`; per call for a host (`handshakeTimeout`, `ITransferInitiator`) | The receiver's answer to `InitTransfer`, and a host-opened sender's; the hub applies its caller's value. Outside 0 to 5 min (a session's lifetime): `400` to a client, `ArgumentOutOfRangeException` to a host |
+| client | `ClientOptions.BatchFlushIntervalMs` | 1000 ms | `WithBatchTimeout` | A partial batch's wait before it is flushed; checked every half interval, a millisecond at the least (`Accumulator<TBatch>.FlushIntervalLoop`) |
+| client | `ClientOptions.TokenRefreshThreshold` | 5 min | `WithTokenRefreshThreshold` | How long before its expiry a token is renewed, and no more than half of what is left of it |
+| hub | `DataPlaneConfiguration.BridgeTimeoutSeconds` | 300 s | `DataPlaneConfiguration` | A bridge short of `Active` waiting for its peer: the hub ends the transfer, which cancels the bridge |
+| hub | `DataPlaneConfiguration.TransferInactivityTimeoutSeconds` | 60 s | `DataPlaneConfiguration` | A transfer with no activity at all: no heartbeat, no byte on either stream |
+| hub | `DataPlaneConfiguration.StalledProgressTimeoutSeconds` | disabled | `DataPlaneConfiguration` | Opt-in: a transfer alive but whose counters do not move |
+| hub | `ClientRegistryConfiguration.DisconnectedGraceSeconds` | 300 s | `ClientRegistryConfiguration` | How long a registration whose events stream ended is kept |
+| hub | `ClientRegistryConfiguration.ConnectedTtlSeconds` | 120 s | `ClientRegistryConfiguration` | A connected registration without a presence heartbeat from its stream (stores with server-side expiry) |
+| hub | `AccessOptions.AccessSweepIntervalSeconds` | 5 s | `AccessOptions` | Interval between two passes that judge again the clients whose events stream the instance holds, and the participants of its transfers |
+| hub | `AccessOptions.TokenExpiryMarginSeconds` | 0 s | `AccessOptions` | How long a token is still honoured after its `exp` |
+| hub | `DataPlaneConfiguration.DrainTimeoutSeconds` | 0 s | `DataPlaneConfiguration` | How long a hub that shuts down waits for its active transfers and bridges to end |
+
+### What has no setting
+
+| Side | Name | Value | What it bounds |
+|---|---|---|---|
+| client | `ClientOptions.PongTimeout` | 10 s | Wait for the in-stream `Pong` that carries the resume point |
+| client | `ReconnectionHandler.ProbeTimeout` | 5 s | One probe while `Reconnecting` (`POST /api/client/{id}/transfers/{transferId}/ping`), to the instance holding the bridge. A `2xx`, or a `404` carrying `TransportR-Refused`, means the hub answers |
+| client | `DataSession.FirstProbePause`, `DataSession.MaxProbePause` | 2 s → 15 s | Pause after an unanswered probe: doubles with each miss, jittered, back to 2 s on each new loss |
+| client | `ReopenPace.FirstPause`, `ReopenPace.MaxPause` | none, then 500 ms → 8 s | Pause before the streams reopen (§2), and before a completed sender opens its data stream again to end it: none after a first loss, then doubling, jittered. Stays below `PongTimeout`, past which a sender stops waiting for a paused receiver's `Pong` |
+| client | `ReopenPace.ProvenAfter` | 30 s | How long streams have to hold for the next loss to count as a first one |
+| client | `DataSession.CompletingPhaseRetryMs` | 500 ms | Receiver: pause between two attempts to reopen a stream once it has received `Complete` |
+| client | `DataSession.LoopErrorPause` | 0.5 to 1 s | Pause after an unexpected error in the session loop, jittered |
+| client | `DataSession.CompleteRetryMs` | 5 s | Interval between two `Complete` signals while nothing acknowledges |
+| client | `DataSession.AbortWriteTimeout` | 2 s | Wait for `Abort` to reach the wire when a handle is released, and for the end of a completed sender's data stream |
+| client | `DataSession.AbortRequestTimeout` | 2 s | The `POST /api/stream/{id}/abort` sent when the `Abort` could not be written |
+| client | `HttpStreamManager.ReadSideEndTimeout` | 2 s | Wait for the hub to end the read stream: after it refused the write stream, before the attempt ends; when a completed receiver's handle is released |
+| client | `ClientConnection.HandshakeMargin` | 10 s | Added to the handshake timeout to bound `InitTransferAsync` as a whole: the request, its replay after a redirect, both answers read. Past it the call fails with `HubRequestFailedException` |
+| client | `ClientOptions.HeartbeatInterval` | 5 s | Per-transfer statistics heartbeat (`POST …/transfers/{transferId}/heartbeat`), which only runs while a transfer does |
+| client | `DataSession.HeartbeatTimeout` | 5 s | One transfer heartbeat; a beat still waiting is not joined by the next |
+| client | `ClientOptions.PresenceHeartbeatInterval` | 15 s | The presence heartbeat (§1b), announced when the events stream opens, each beat bounded by the interval. Also a sender's idle time before it writes a `Ping` (§1), and a WebSocket write stream's keepalive, at both ends |
+| client | `ClientOptions.WebSocketOpenBound` | 5 s | The upgrade and the proof of a WebSocket write stream, together; past it the session uses segments. The write-transport probe's WebSocket has as much, and as much again for its `Close` |
+| client | `HttpStreamManager.ShortLivedRupturesUntilFallback`, `HttpStreamManager.ShortLived` | 3 in a row, each within 30 s of its opening | Cuts of a proven WebSocket after which the session uses segments. A connection that lives 30 s clears the count |
+| client | `ClientOptions.StreamBufferSize` | 512 KB | Not a delay: the buffer in front of a Data stream's write, which is also the largest segment or WebSocket message it sends. A Control stream's is 16 KB (`HttpStreamManager.ControlStreamBufferSize`) |
+| client | `ClientCredentialsOptions.RefreshThreshold` | 5 min | How long before its expiry `WithClientCredentials` stops reusing its cached token, and no more than half of what was left of it. One the hub refused with a `401` is not reused at all |
+| client | `TokenRenewer.RequestTimeout` | 10 s | One `PUT /api/client/{id}/token` |
+| client | `TokenRenewer.FirstRetry`, `TokenRenewer.MaxRetry` | 1 s → 30 s | Delay after a failed renewal: doubling, jittered, until the expiry |
+| client | `ControlChannel.StreamSilenceLimit` | 30 s | A stream that carried nothing, keepalives included, for this long is abandoned and opened again. An opening the hub has not answered with the registration by then fails |
+| client | `ControlChannel.FirstOpenAttempts`, `ControlChannel.FirstOpenDelay`, `ControlChannel.MaxOpenDelay` | 5 attempts, 500 ms → 5 s | Attempts to open the first stream, the delay doubling. A refusal is raised at once: the hub's `404`, and any other `4xx` but `408`, `421`, `429` and a `404` without the hub's mark, a `401` once another token was tried |
+| client | `ControlChannel.FirstReopenDelay`, `ControlChannel.MaxReopenDelay` | 1 s → 30 s | After a stream was lost: doubling, jittered, no limit |
+| hub | `ClientStream.KeepAliveInterval` | 15 s | Quiet on an events stream before the hub writes a `keepalive` event: half the client's silence limit |
+| hub | Client silence | twice the announced presence interval (30 s) | Announced by the client. An events stream the hub has heard nothing from is closed; any request the hub admits from that client counts as hearing from it |
+| hub | Sender's data stream, silence | twice the interval its opening announces (30 s) | Announced by the client. A write stream of the sender's data taken as cut: an epoch with no segment, or a WebSocket whose read has waited that long for a byte. No other write stream is judged on silence |
+| hub | `UploadEpoch.DefaultHoldBound` | 30 s | A segment waiting for the peer to read it: answered `202` with what got through, and the client sends the rest again. Below the 60 s a default nginx allows a request without an answer |
+| hub | `WebSocketInput.ProbeBound` | 10 s | Wait for a WebSocket's probe after the upgrade, the write-transport probe's included, above the client's 5 s so that the client is the one to decide about the path |
+| hub | `WebSocketInput.CloseBound` | 2 s | A `Close` the hub sends, and after a `Close(4409)` its wait for the client's own; the write-transport probe's wait for the client's `Close`, and its answer |
+| hub | `BridgeCleanupService.SweepInterval` | 5 s | Interval between two `BridgeTimeoutSeconds` checks |
+| hub | `BridgeCleanupService.SweepErrorPause` | 10 s | Pause after a failed sweep |
+| hub | `TransferCleanupService.SweepInterval` | 10 s | Interval between two inactivity and stalled-progress checks |
+| hub | `TransferManager.SessionTtl` | 5 min | Expiry of a transfer's session in the `IStateStore`, pushed back by its heartbeats and by the bytes of its streams |
+| hub | `TransferManager.SessionExtensionInterval` | 10 s | At most one extension of that expiry per transfer and interval |
+| hub | `TransportRServer.KeepAliveThrottleInterval` | 1 s | At most one renewal of a transfer's activity per stream and interval from the bytes it relays; metrics and progress count every read |
+
+### Cross-process invariants
+
+- `StalledProgressTimeoutSeconds`, when set, is greater than `BridgeTimeoutSeconds`: a reconnection looks like a stall from the hub. Refused when the
+  hub starts (`AddDataHub`).
+- `TransferInactivityTimeoutSeconds` is more than twice the shortest heartbeat interval a stream may announce (1 s), or no interval is
+  accepted and every stream is refused. Refused when the hub starts (`AddDataHub`).
+- `DisconnectedGraceSeconds` equals `BridgeTimeoutSeconds` (300 s) on purpose: a registration is not kept longer than the transfer it would resume.
+  Nothing checks it (`ClientRegistryConfiguration`).
+- The per-transfer heartbeat (5 s, fixed) is far below `TransferInactivityTimeoutSeconds` (60 s) (`ClientOptions.HeartbeatInterval`). The hub
+  checks only that its own value is positive.
+- `ConnectedTtlSeconds` is at least `TransferInactivityTimeoutSeconds`: a presence heartbeat may be announced up to half of the latter, and
+  the registration it refreshes must outlive two. Refused when the hub starts (`AddDataHub`).
+- The longest probe pause (15 s, `DataSession.MaxProbePause`) is well inside `TransferInactivityTimeoutSeconds` (60 s): a session
+  finds a hub that comes back within 15 s.
+- The hub's keepalive (15 s) is half the client's silence limit (30 s), so a stream is abandoned only after two keepalives went missing. Nothing
+  compares them, nor either with the idle timeout of a proxy in front of the hub, which has to be above the keepalive.
+- The completion stall bound (`ClientOptions.CompleteStallTimeout`, 60 s, `WithAcknowledgementTimeout`) is the client's own, and at the
+  defaults it is reached first. While `CompleteAsync` waits, the sender's per-transfer heartbeats keep the transfer active, so
+  `TransferInactivityTimeoutSeconds` does not end it. The hub ends the transfer:
+  - for a receiver that went away, no sooner than `BridgeTimeoutSeconds` (300 s) later;
+  - for a receiver still connected but no longer reading, only on `StalledProgressTimeoutSeconds`, where it is set.
+
+  Nothing compares the client's bound with them. Set above the one that applies, it lets the hub end the transfer first, and the sender
+  fails on that ending rather than on its own bound.
+- A client renews `min(TokenRefreshThreshold, half of what is left)` before its token's expiry (`TokenRenewer.Advance`); the hub closes it at most
+  `AccessSweepIntervalSeconds` after the expiry plus `TokenExpiryMarginSeconds` (`AccessOptions`). Nothing compares the two.
