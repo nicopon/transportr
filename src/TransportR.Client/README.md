@@ -240,12 +240,7 @@ builder
 - **Roll it out** in two steps: upgrade both nodes, then enable encryption on both together.
 - **No rotation**: change a key on both nodes together. A transfer under way keeps the key it started with.
 - **Check it** with `GetTransfers()[i].Protection`.
-
-| Symptom | Cause |
-|---|---|
-| `EndToEndEncryptionFailed` at one end, `AbandonedByPeer` at the other, before the first batch | The ends are not set alike: encryption or a key on one only, or two different keys |
-| The log says the provider gave no key for a peer | The provider returns `null` for that id: this node lacks the peer's key |
-| `Build()` throws `PlatformNotSupportedException` | The platform has no AES-GCM |
+- **When it fails**, see "Troubleshooting".
 
 ### Serialization
 MessagePack is the recommended default: it takes any POCO without attributes or schema. JSON is about 20 % slower
@@ -365,6 +360,49 @@ Both clients emit distributed tracing spans under `TransportRClientDiagnostics.A
 `transportr.client.init_transfer` around `InitTransferAsync`, with W3C `traceparent`/`tracestate` headers propagated on
 WebSocket upgrades as well as HTTP requests. Use `GetTransfers()` (`TransferInfo`) for per-transfer counters, duration,
 transport, and protection status.
+
+## Troubleshooting
+
+The hub never says why it refuses: the reason is in its log. The client's log (`WithLoggerFactory`) names most other
+causes. "Failures" lists the categories.
+
+### Connecting
+
+| `ConnectAsync` throws | Cause |
+|---|---|
+| `HubRequestFailedException`, `Refused` | The token names no group (`transportr:group:<name>`; in dev mode, `ConnectAsync` was given none), or another subject holds the client id |
+| `HttpRequestException`, 401 | The hub does not accept the token: its expiry, issuer or audience |
+| `HttpRequestException`, 404 | No TransportR route answered: the URL has a wrong path, or a front end does not relay `/api/client` |
+| `HttpRequestException`, 407 | The proxy wants a password: set `DefaultProxyCredentials` in `ConfigureHttpHandler` |
+| `TaskCanceledException`, after two and a half minutes | A front end buffers the events stream instead of relaying it at once |
+
+### Opening a transfer
+
+| Symptom | Cause |
+|---|---|
+| `GetReceiversAsync` lists no one | No other client is registered, or no access rule lets this one send to them |
+| `Refused`, for a receiver it lists | It left (`IsConnected` is false) or, with several hubs, session affinity is not effective |
+| `TargetRefusedOrFailedToPrepare` | The receiver has no handler: attach `OnTransferStarted` before `ConnectAsync` |
+| `HandshakeTimedOut`, receiver connected | Its handler blocks before its first `await` |
+
+### During a transfer
+
+| Symptom | Cause |
+|---|---|
+| `EndedByHub` when the token expires, then 401 | A static token is never renewed: use a provider. With one, check that the front end relays `PUT /api/client/{id}/token` |
+| `AbandonedByPeer` at the receiver, no error at the sender | The sender released its handle without `CompleteAsync` |
+| `AcknowledgementTimedOut`, receiver connected | Its consumer paused that long with a full buffer: raise the sender's `WithAcknowledgementTimeout` |
+| Memory grows at one end | Set both bounds: `WithMaxInFlightBatches` on the sender, `WithReceiveCapacity` on the receiver |
+| Regular cuts, though the transfer completes | A front end's idle limit is under the 15 s between two keepalives |
+| `TransferInfo.WriteTransportFallback` is set | The front end carries no WebSocket; the property says why ("In front of the hub" in the hub's README) |
+
+### With end-to-end encryption
+
+| Symptom | Cause |
+|---|---|
+| `EndToEndEncryptionFailed` at one end, `AbandonedByPeer` at the other, before the first batch | The ends are not set alike: encryption or a key on one only, or two different keys |
+| The log says the provider gave no key for a peer | This node lacks the peer's key: the provider returned `null` |
+| `Build()` throws `PlatformNotSupportedException` | The platform has no AES-GCM |
 
 ## License
 

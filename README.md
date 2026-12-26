@@ -309,11 +309,17 @@ hub. See the [Security guide](./SecurityArchitecture.md).
 
 ## Documentation
 
-| Guide | Covers |
-|-------|-------------|
-| [Architecture](./TransportRArchitecture.md) | Control plane and data plane, wire protocol, HA |
-| [Resilience](./ResilienceArchitecture.md) | Reconnection, resumption, backpressure, how a transfer ends |
+| To use it | Covers |
+|---|---|
+| [Client](./src/TransportR.Client/README.md) | Options, contracts, failures, troubleshooting |
+| [Hub](./src/TransportR.Hub/README.md) | Integration, deployment, transfers the host opens |
+| [Arrow](./src/TransportR.Serialization.Arrow/README.md), [Redis](./src/TransportR.Storage.Redis/README.md) | Moving `RecordBatch`es; the state store of several hubs |
 | [Security](./SecurityArchitecture.md) | Authentication, groups, access rules, token renewal |
+
+| To understand or change it | Covers |
+|---|---|
+| [Architecture](./TransportRArchitecture.md) | Control plane and data plane, wire protocol, HA |
+| [Resilience](./ResilienceArchitecture.md) | Reconnection, resumption, backpressure, how a transfer ends, every timing |
 | [Scripts](./scripts/README.md) | The scenarios, and what each one asserts |
 
 ### Repository layout
