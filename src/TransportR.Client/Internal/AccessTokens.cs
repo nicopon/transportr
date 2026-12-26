@@ -211,6 +211,9 @@ internal sealed class AccessTokens
     /// Holds <paramref name="token"/>, unless <paramref name="inPlaceOf"/>, when given, has been replaced already:
     /// an answer that comes late must not undo that.
     /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// The provider answered without a token, while one is held: that one may still be good.
+    /// </exception>
     private void Hold(string token, string? inPlaceOf = null)
     {
         TaskCompletionSource replaced;
@@ -219,6 +222,11 @@ internal sealed class AccessTokens
             if (inPlaceOf != null && IsReplaced(inPlaceOf, out _)) return;
 
             var held = _held?.Value;
+            if (string.IsNullOrEmpty(token) && !string.IsNullOrEmpty(held))
+            {
+                throw new InvalidOperationException("The token provider returned no token.");
+            }
+
             _held = Held.Of(token);
             if (token == held) return;
 

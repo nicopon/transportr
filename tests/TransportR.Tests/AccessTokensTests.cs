@@ -7,7 +7,7 @@ using TransportR.Tests.Infrastructure;
 namespace TransportR.Tests;
 
 /// <summary>
-/// The replacement of a token the hub refused, against a provider that is slow or silent:
+/// The replacement of a token the hub refused, against a provider that is slow, silent or answers nothing:
 /// what was refused together waits for one answer, but not for one that does not come.
 /// </summary>
 public class AccessTokensTests
@@ -116,6 +116,35 @@ public class AccessTokensTests
         client.Answer(2, "token-2");
 
         Assert.Equal("token-2", await waiting.WaitAsync(Bound));
+    }
+
+    [Fact]
+    public async Task ARenewalAnsweredWithoutAToken_LeavesTheOneHeld()
+    {
+        var client = new Client();
+        var renewal = client.Tokens.AcquireAsync();
+        client.Answer(1, "");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => renewal.WaitAsync(Bound));
+        Assert.Equal("token-1", await client.Tokens.GetAsync());
+        Assert.Equal(1, client.Calls);
+    }
+
+    [Fact]
+    public async Task ARefusalAnsweredWithoutAToken_IsAskedAboutAgain()
+    {
+        var client = new Client();
+        var first = client.Refuse("token-1", 1);
+        await client.AskedAsync(1);
+        client.Answer(1, "");
+        Assert.Null(await first[0].WaitAsync(Bound));
+
+        Assert.Equal("token-1", await client.Tokens.GetAsync());
+        var second = client.Refuse("token-1", 1);
+        await client.AskedAsync(2);
+        client.Answer(2, "token-2");
+
+        Assert.Equal("token-2", await second[0].WaitAsync(Bound));
     }
 
     /// <summary>The tokens of a client that holds <c>token-1</c>, and a provider whose calls the test answers one by one.</summary>
