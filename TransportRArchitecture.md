@@ -113,14 +113,16 @@ opening, by its policy (`WithWriteTransport`):
 Above the transport nothing differs (`Ping`/`Pong`, resumption, the end sequence). The hub copies the bytes of both
 transports unread: what it reads is the transport's own, an epoch and an offset, a WebSocket's probe and `Close` status.
 
-**The write-transport probe informs and decides nothing.** With `WithWriteTransportProbe()` (off by default), a client
+#### The write-transport probe
+
+**It informs and decides nothing.** With `WithWriteTransportProbe()` (off by default), a client
 opens a write stream of the same form with no transfer behind it, in the background after each registration
 (`/api/stream/probe/send`, naming its events stream in `connection`). It tries a WebSocket and its proof, else an empty
 `POST`, as the policy allows, judged as an opening is. The hub announces what reached it, before any transfer
-(*Observability*). Each transfer still finds its own transport when its stream opens, and the proof does not see a
+("In front of the hub" in the hub's README). Each transfer still finds its own transport when its stream opens, and the proof does not see a
 front end that holds bytes back after it.
 
-**A WebSocket opens in this order.**
+#### Opening a WebSocket
 
 1. The client sends the upgrade with `X-Connection-Type`, the token, the affinity cookie and `heartbeatMs` (the presence
    interval, which every WebSocket announces).
@@ -157,6 +159,8 @@ front end that holds bytes back after it.
 | `401` | replace the token and open once more, or end the attempt when no other can be had |
 | any other answer (`404` without that header, `200`, `403`, `405`, `421`, `426`, `5xx`), a cut before the answer, no answer within 5 s, a proof unanswered or cut | the path carries no WebSocket |
 
+#### Falling back on segments
+
 On a path with no WebSocket, the client uses segments until the session ends, in the same attempt and before the first
 byte. It says why in a warning and in `TransferInfo.WriteTransportFallback`, and the next transfer tries a WebSocket
 again. Under `RequireWebSocket` the transfer fails instead, with a message that names no path or setting. A path that
@@ -167,7 +171,7 @@ Three cuts in a row, each within 30 s of its opening, also mean the path carries
 that cuts every socket (on a frame size, a firewall) would have the session reconnect for ever where segments pass. A
 connection that lives 30 s clears the count, and a refusal is not a cut.
 
-**A WebSocket ends in one of three ways.**
+#### How a WebSocket ends
 
 - **Cleanly**: `Close(4000)` in each direction, the client's after its last flush and the hub's once the bridge has
   closed the stream. The status is private because that end retires the transfer: a front end that cuts with a `Close`
@@ -179,7 +183,9 @@ connection that lives 30 s clears the count, and a refusal is not a cut.
 - **Cut**: the connection fails, or closes with another status. The client keeps a read pending to see it, since a
   `Close` nobody reads leaves its writes succeeding as if nothing had happened.
 
-**Segments** are the fallback, and pass wherever a request does. A front end that buffers a request body holds back the
+#### Segments
+
+Segments are the fallback, and pass wherever a request does. A front end that buffers a request body holds back the
 few bytes a stream ends on (an acknowledgement, a `Pong`) until the request is over, and a short request is over at
 once. Each segment carries the next bytes of one opening of the stream, its **epoch**, at their **offset** in it
 (`DataPlane`). The hub reads the epoch and the offset from the query, never a byte of the body.
@@ -203,6 +209,8 @@ once. Each segment carries the next bytes of one opening of the stream, its **ep
 - **The end.** The last segment carries `final=true` and goes after the `CompleteAck`. The hub answers it once the
   bridge has closed the stream (*Transfer Completion* in `ResilienceArchitecture.md`).
 
+#### HTTP/1.1, not HTTP/2
+
 Both transports are HTTP/1.1, and the client says so on every request, an upgrade included (`HttpVersion.Version11`,
 `RequestVersionExact`, in `HttpStreamManager`). It is a decision, not a default left alone:
 
@@ -219,14 +227,8 @@ What this asks of a front end, and the environments it has been validated in, ar
 
 ### Resilience & Reliability
 
-TransportR utilizes a **Dataplane First** resilience strategy:
-
-- **Stream Handshake (Ping/Pong)**: After a cut, the client probes the hub with a request, then reopens its streams once it answers. A Ping/Pong on the new data stream tells the sender where the receiver stands.
-- **Packet-Level Resumption**: Receiver names the next batch it expects, the one to resume from, eliminating the need for Hub-side state (Checkpoints).
-- **Sender-side Buffering**: Payloads are kept until End-to-End ACK is received.
-- **Hub Lifecycle Management**: Hub terminates transfers that go silent (timeout), and, if configured, those that stop progressing.
-
-See [ResilienceArchitecture.md](./ResilienceArchitecture.md) for the complete design.
+The data plane recovers by itself: a client reopens the streams it lost, and the receiver names the batch to resume from,
+so the hub keeps no checkpoint. See [ResilienceArchitecture.md](./ResilienceArchitecture.md) for the complete design.
 
 ### Security
 
@@ -248,8 +250,6 @@ TransportR supports horizontal scaling (Active/Active) for Hubs:
    cookie that reaches that instance, and sends that one `InitTransfer` request again with it. Its own events stream
    does not move, and neither do its other transfers. A stream opened without a cookie, whose response sets one, is
    opened once more carrying it: the registration would otherwise record no instance.
-4. **TestProxy**: a YARP-based reference implementation for testing HA locally; `ha-transfer-affinity` is the scenario
-   that exercises the redirection and the affinity of each transfer.
 
 **HA requires effective affinity, not merely preferred affinity.** The per-transfer progress counters (`TransferState`:
 items sent, acks, last activity) stay in a dictionary local to the instance that registered the transfer or accepted
@@ -271,15 +271,8 @@ for a case the deployment already excludes.
 
 ## Observability
 
-`TransportR.Hub` emits built-in BCL `System.Diagnostics.Metrics.Meter` metrics and `System.Diagnostics.ActivitySource`
-spans with zero external dependencies; `TransportR.Client` emits `ActivitySource` tracing (propagating W3C
-`traceparent`/`tracestate` headers on WebSocket upgrades as well as HTTP requests), alongside `IHubProgressMonitor` (hub)
-and `GetTransfers()` (`TransferInfo`, client). See [the hub README](src/TransportR.Hub/README.md) and
-[the client README](src/TransportR.Client/README.md) for the `TransportRHubDiagnostics` and
-`TransportRClientDiagnostics` identifiers and instrument names.
-
-The hub announces the transport of each write stream it takes on, to its log and to
-`IHubProgressMonitor.OnWriteStreamOpened`, and of each write-transport probe to `OnWriteTransportProbed`.
+The hub's metrics, its spans and `IHubProgressMonitor` are in [the hub README](src/TransportR.Hub/README.md); the client's
+spans and `GetTransfers()` in [the client README](src/TransportR.Client/README.md).
 
 ---
 
@@ -323,7 +316,7 @@ The sender's data stream carries `Ping`, the batches, `Complete` and `Abort`; th
 `Pong`, `CompleteAck` and `Abort`. Any other type on the stream an end reads, an unknown one included, is a protocol
 violation, refused at its header, in clear as encrypted.
 
-> **Architectural Note:** The transport layer is **serializer-agnostic**. The `IBatchSerializer<T>` interface allows pluggable implementations (MessagePack, JSON, Arrow). A batch body the receiver cannot decode fails its session instead of being resent (§1 in `ResilienceArchitecture.md`).
+A batch body the receiver cannot decode fails its session instead of being resent (§1 in `ResilienceArchitecture.md`).
 
 ### End-to-End Encryption
 
@@ -402,21 +395,3 @@ sequenceDiagram
   which level a transfer runs at.
 
 A transfer in clear is byte for byte what it was: version 2, the same header, no payload on a control chunk.
-
----
-
-## Integration
-
-See [README.md](./README.md) for code examples (Server, Sender, Receiver), and the hub's
-[README](./src/TransportR.Hub/README.md#transfers-the-host-opens) for transfers the host opens.
-
----
-
-## Performance
-
-The measured rates, their conditions and what caps one transfer are in the README, under
-["Performance, and its conditions"](./README.md#performance-and-its-conditions).
-
-Run benchmarks: `./scripts/run-benchmark.sh`
-
----
