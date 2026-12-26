@@ -168,11 +168,7 @@ public class ControlChannelTests
         await using var channel = Create(hub, clock, new LogRecorder());
 
         var opening = channel.OpenAsync(groups: null, CancellationToken.None);
-        for (var i = 0; i < 1000 && !opening.IsCompleted; i++)
-        {
-            clock.Advance(TimeSpan.FromSeconds(1));
-            await Task.Delay(5);
-        }
+        await AdvanceUntilCompletedAsync(clock, opening);
 
         var refusal = await Assert.ThrowsAsync<HttpRequestException>(() => opening);
         Assert.Equal(status, refusal.StatusCode);
@@ -191,6 +187,180 @@ public class ControlChannelTests
             var response = new HttpResponseMessage(status);
             if (setCookie != null) response.Headers.Add("Set-Cookie", setCookie);
             return Task.FromResult(response);
+        }
+    }
+
+    /// <summary>How an opening gets no answer: neither the caller nor the client's end cancelled it.</summary>
+    public enum Unanswered
+    {
+        /// <summary>No response at all: packets dropped on the way, or a front end that holds the answer back.</summary>
+        NoResponse,
+
+        /// <summary>A response whose stream never carries the registration.</summary>
+        NoRegistration,
+
+        /// <summary>The handler gives up by itself, as one whose <c>ConnectTimeout</c> the host set does.</summary>
+        ConnectTimeout
+    }
+
+    [Theory]
+    [InlineData(Unanswered.NoResponse)]
+    [InlineData(Unanswered.NoRegistration)]
+    [InlineData(Unanswered.ConnectTimeout)]
+    public async Task AnOpeningNothingAnswers_IsAHubOutOfReach_NotACancellation(Unanswered how)
+    {
+        var hub = new SilentHub(how);
+        var clock = new FakeTimeProvider();
+        var log = new LogRecorder();
+        await using var channel = Create(hub, clock, log);
+
+        var opening = channel.OpenAsync(groups: null, CancellationToken.None);
+        await AdvanceUntilCompletedAsync(clock, opening);
+
+        // A caller that takes a cancellation for its own would stop there without a word.
+        var failure = await Assert.ThrowsAsync<HttpRequestException>(() => opening);
+        Assert.Equal(ControlChannel.NoAnswerMessage, failure.Message);
+        Assert.Null(failure.StatusCode);
+        Assert.IsAssignableFrom<OperationCanceledException>(failure.InnerException);
+        Assert.Equal(5, hub.Openings);
+        Assert.True(log.Has(LogLevel.Warning, ControlChannel.NoAnswerMessage));
+        Assert.False(channel.IsOpen);
+    }
+
+    [Fact]
+    public async Task AnOpeningCutBeforeTheRegistration_IsAHubOutOfReach()
+    {
+        var hub = new CuttingHub(from: 1);
+        var clock = new FakeTimeProvider();
+        var log = new LogRecorder();
+        await using var channel = Create(hub, clock, log);
+
+        var opening = channel.OpenAsync(groups: null, CancellationToken.None);
+        await AdvanceUntilCompletedAsync(clock, opening);
+
+        var failure = await Assert.ThrowsAsync<HttpRequestException>(() => opening);
+        Assert.Null(failure.StatusCode);
+        Assert.IsType<IOException>(failure.InnerException);
+        Assert.Equal(5, hub.Openings);
+        // The attempts log the message alone: what cut the stream has to be in it.
+        Assert.True(log.Has(LogLevel.Warning, CuttingHub.Why));
+        Assert.False(channel.IsOpen);
+    }
+
+    [Fact]
+    public async Task AReplacementCutBeforeTheRegistration_IsAHubOutOfReach_AndLeavesTheStreamItHeld()
+    {
+        var hub = new CuttingHub(from: 2);
+        await using var channel = Create(hub, new FakeTimeProvider(), new LogRecorder());
+        await channel.OpenAsync(groups: null, CancellationToken.None);
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => channel.ReplaceAsync(token: null, CancellationToken.None));
+
+        Assert.Equal(2, hub.Openings);
+        Assert.True(channel.IsOpen);
+    }
+
+    [Fact]
+    public async Task AnOpeningItsCallerCancels_IsACancellation_AndIsNotTriedAgain()
+    {
+        var hub = new SilentHub(Unanswered.NoResponse);
+        await using var channel = Create(hub, new FakeTimeProvider(), new LogRecorder());
+        using var caller = new CancellationTokenSource();
+
+        var opening = channel.OpenAsync(groups: null, caller.Token);
+        await Until(() => hub.Openings == 1);
+        caller.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => opening.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(1, hub.Openings);
+    }
+
+    [Fact]
+    public async Task AReplacementTheEndOfTheClientCuts_IsACancellation()
+    {
+        var hub = new HeldHub();
+        hub.Hold(2);
+        var channel = Create(hub, new FakeTimeProvider(), new LogRecorder());
+        await channel.OpenAsync(groups: null, CancellationToken.None);
+
+        var replacement = channel.ReplaceAsync(token: null, CancellationToken.None);
+        await Until(() => hub.Openings == 2);
+        await channel.DisposeAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => replacement.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task AReplacementNothingAnswers_IsAHubOutOfReach()
+    {
+        var hub = new HeldHub();
+        hub.Hold(2);
+        var clock = new FakeTimeProvider();
+        await using var channel = Create(hub, clock, new LogRecorder());
+        await channel.OpenAsync(groups: null, CancellationToken.None);
+
+        var replacement = channel.ReplaceAsync(token: null, CancellationToken.None);
+        await Until(() => hub.Openings == 2);
+        await AdvanceUntilCompletedAsync(clock, replacement);
+
+        var failure = await Assert.ThrowsAsync<HttpRequestException>(() => replacement);
+        Assert.Equal(ControlChannel.NoAnswerMessage, failure.Message);
+    }
+
+    /// <summary>
+    /// Registers the client on the openings before <paramref name="from"/>, and cuts the others once their
+    /// headers are read.
+    /// </summary>
+    private sealed class CuttingHub(int from) : HttpMessageHandler
+    {
+        public const string Why = "Connection reset by peer.";
+
+        private int _openings;
+
+        public int Openings => Volatile.Read(ref _openings);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var opening = Interlocked.Increment(ref _openings);
+            if (opening < from) return await RegisteredAsync($"c-{opening}", cancellationToken);
+
+            var pipe = new Pipe();
+            pipe.Writer.Complete(new IOException(Why));
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(pipe.Reader.AsStream()) };
+        }
+    }
+
+    private static async Task AdvanceUntilCompletedAsync(FakeTimeProvider clock, Task task)
+    {
+        for (var i = 0; i < 1000 && !task.IsCompleted; i++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(1));
+            await Task.Delay(5);
+        }
+
+        Assert.True(task.IsCompleted);
+    }
+
+    private sealed class SilentHub(Unanswered how) : HttpMessageHandler
+    {
+        private int _openings;
+
+        public int Openings => Volatile.Read(ref _openings);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _openings);
+            switch (how)
+            {
+                case Unanswered.ConnectTimeout:
+                    throw new TaskCanceledException("The operation was canceled.",
+                        new TimeoutException("A connection could not be established within the configured ConnectTimeout."));
+                case Unanswered.NoRegistration:
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new Pipe().Reader.AsStream()) };
+                default:
+                    await Task.Delay(Timeout.Infinite, cancellationToken);
+                    throw new OperationCanceledException(cancellationToken);
+            }
         }
     }
 

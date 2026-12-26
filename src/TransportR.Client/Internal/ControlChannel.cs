@@ -21,6 +21,9 @@ namespace TransportR.Client.Internal;
 /// </remarks>
 internal sealed class ControlChannel : IAsyncDisposable
 {
+    /// <summary>The message of an opening nothing answered in time.</summary>
+    internal const string NoAnswerMessage = "The hub did not answer in time.";
+
     // Twice the hub's keepalive interval: a stream that carried nothing for this long is taken as cut.
     private static readonly TimeSpan StreamSilenceLimit = TimeSpan.FromSeconds(30);
 
@@ -517,13 +520,28 @@ internal sealed class ControlChannel : IAsyncDisposable
             opening.Dispose();
             return new EventStream(response, events, cancel, lifetimeReg, registered.ConnectionId, cookies);
         }
-        catch
+        catch (Exception ex)
         {
             opening.Dispose();
             lifetimeReg.Dispose();
             request.Dispose();
             response?.Dispose();
             cancel.Dispose();
+
+            // Neither the caller nor the end of the client: the bound above, or one the host set on its handler.
+            // Left as a cancellation, it would pass for the caller's own.
+            if (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested && !_lifetime.IsCancellationRequested)
+            {
+                throw new HttpRequestException(NoAnswerMessage, ex);
+            }
+
+            // Cut once its headers were read, where HttpClient no longer makes an HttpRequestException of it.
+            // The cause goes in the message, which is all the log of an attempt gives.
+            if (ex is IOException)
+            {
+                throw new HttpRequestException($"The hub's stream was cut before the registration: {ex.Message}", ex);
+            }
+
             throw;
         }
     }

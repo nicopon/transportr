@@ -374,7 +374,7 @@ causes. "Failures" lists the categories.
 | `HttpRequestException`, 401 | The hub does not accept the token: its expiry, issuer or audience |
 | `HttpRequestException`, 404 | No TransportR route answered: the URL has a wrong path, or a front end does not relay `/api/client` |
 | `HttpRequestException`, 407 | The proxy wants a password: set `DefaultProxyCredentials` in `ConfigureHttpHandler` |
-| `TaskCanceledException`, after two and a half minutes | A front end buffers the events stream instead of relaying it at once |
+| `HttpRequestException`, no answer in time, after two and a half minutes | A firewall drops the packets, or a front end buffers the events stream instead of relaying it at once |
 
 ### Opening a transfer
 
