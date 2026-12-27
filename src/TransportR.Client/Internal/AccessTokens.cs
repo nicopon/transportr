@@ -16,9 +16,9 @@ namespace TransportR.Client.Internal;
 /// </remarks>
 internal sealed class AccessTokens
 {
-    // How long what was refused on a token waits for the one request that asks for another, before it asks too.
-    // That request is not cut: its provider may be slow, not silent.
-    private static readonly TimeSpan SharedAnswerLimit = TimeSpan.FromSeconds(10);
+    // How long what waits for a token, here and in ClientCredentialsTokenProvider, shares the one request that asks
+    // for it, before it asks too. That request is not cut: its provider may be slow, not silent.
+    internal static readonly TimeSpan SharedAnswerLimit = TimeSpan.FromSeconds(10);
 
     private readonly ILogger _logger;
     private readonly Func<CancellationToken, Task<string>>? _provider;

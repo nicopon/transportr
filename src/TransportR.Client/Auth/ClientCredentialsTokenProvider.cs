@@ -16,10 +16,14 @@ internal class ClientCredentialsTokenProvider : IDisposable
     private readonly bool _ownsHttpClient;
     private readonly ILogger<ClientCredentialsTokenProvider>? _logger;
     private readonly TimeProvider _time;
-    private readonly SemaphoreSlim _tokenLock = new(1, 1);
+    private readonly Lock _lock = new();
 
+    // Written under _lock, except by Forget.
     private volatile HeldToken? _cached;
-    private int _disposed;
+
+    // What waits for the next token, until one is obtained.
+    private Round? _round;
+    private bool _disposed;
 
     /// <summary>
     /// Creates a new token provider with the specified options.
@@ -57,30 +61,91 @@ internal class ClientCredentialsTokenProvider : IDisposable
     /// Gets a valid access token, acquiring or refreshing as needed.
     /// This method is thread-safe.
     /// </summary>
+    /// <remarks>
+    /// Callers share the request in progress, for <see cref="AccessTokens.SharedAnswerLimit"/> from its start:
+    /// one of them then asks too, and the first token obtained serves them all. A failure is its caller's only.
+    /// </remarks>
+    /// <exception cref="ObjectDisposedException">The provider is disposed, or was while the caller waited.</exception>
     public async Task<string> GetTokenAsync(CancellationToken cancellationToken = default)
     {
-        if (TryReuse() is { } cached) return cached;
+        while (true)
+        {
+            Round round;
+            Asking asking;
+            TimeSpan wait;
+            lock (_lock)
+            {
+                if (TryReuse() is { } cached) return cached;
+                ObjectDisposedException.ThrowIf(_disposed, this);
 
-        await _tokenLock.WaitAsync(cancellationToken);
+                round = _round ??= new Round();
+                wait = round.Asking is { } current ? AccessTokens.SharedAnswerLimit - _time.GetElapsedTime(current.Since) : TimeSpan.Zero;
+                if (wait <= TimeSpan.Zero) round.Asking = new Asking(_time.GetTimestamp());
+                asking = round.Asking!;
+            }
+
+            if (wait <= TimeSpan.Zero) return await AskAsync(round, asking, cancellationToken);
+
+            try
+            {
+                await Task.WhenAny(asking.Over.Task, round.Answer.Task).WaitAsync(wait, _time, cancellationToken);
+            }
+            catch (TimeoutException)
+            {
+            }
+
+            // From the round, not the cache: a token whose expiry cannot be read is never reused.
+            if (round.Answer.Task.IsCompleted) return await AnswerOfAsync(round);
+        }
+    }
+
+    private async Task<string> AskAsync(Round round, Asking asking, CancellationToken cancellationToken)
+    {
         try
         {
-            // Another caller may have refreshed it while this one waited.
-            if (TryReuse() is { } refreshed) return refreshed;
-
+            using var request = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, round.Ended.Token);
             _logger?.LogInformation("Acquiring token from {TokenEndpoint}...", _options.TokenEndpoint);
 
-            var token = new HeldToken(await AcquireTokenAsync(cancellationToken), _options.RefreshThreshold, _time);
-            _cached = token;
-
-            _logger?.LogInformation("Token acquired, expires at {Expiry}", token.Expiry?.ToString("u") ?? "unknown");
-
-            return token.Value;
+            var token = new HeldToken(await AcquireTokenAsync(request.Token), _options.RefreshThreshold, _time);
+            if (End(round, token)) _logger?.LogInformation("Token acquired, expires at {Expiry}", token.Expiry?.ToString("u") ?? "unknown");
+        }
+        catch (Exception) when (round.Answer.Task.IsCompleted)
+        {
+            // Overtaken: what became of this request no longer matters.
         }
         finally
         {
-            _tokenLock.Release();
+            lock (_lock)
+            {
+                if (round.Asking == asking) round.Asking = null;
+            }
+
+            asking.Over.TrySetResult();
         }
+
+        return await AnswerOfAsync(round);
     }
+
+    /// <summary>
+    /// Serves <paramref name="token"/>, null when the provider is disposed, to all that waits in
+    /// <paramref name="round"/>, and cancels the requests left. False when the round has ended already.
+    /// </summary>
+    private bool End(Round round, HeldToken? token)
+    {
+        lock (_lock)
+        {
+            if (!round.Answer.TrySetResult(token?.Value)) return false;
+
+            if (token != null) _cached = token;
+            _round = null;
+        }
+
+        round.Ended.Cancel();
+        return true;
+    }
+
+    private async Task<string> AnswerOfAsync(Round round) =>
+        await round.Answer.Task ?? throw new ObjectDisposedException(GetType().FullName);
 
     /// <summary>The cached token, unless it is due or tells nothing of its expiry.</summary>
     private string? TryReuse() =>
@@ -127,14 +192,45 @@ internal class ClientCredentialsTokenProvider : IDisposable
             throw new InvalidOperationException("Token response did not contain access_token");
         }
 
-        return tokenElement.GetString()
-            ?? throw new InvalidOperationException("access_token was null");
+        // It would be served to every caller, and end the requests that may still bring one.
+        return tokenElement.GetString() is { Length: > 0 } token
+            ? token
+            : throw new InvalidOperationException("access_token was null or empty");
     }
 
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        _tokenLock.Dispose();
+        Round? waiting;
+        lock (_lock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            waiting = _round;
+        }
+
+        if (waiting != null) End(waiting, token: null);
         if (_ownsHttpClient) _httpClient.Dispose();
+    }
+
+    /// <summary>All that waits for the same token, whichever request obtains it.</summary>
+    private sealed class Round
+    {
+        /// <summary>The last request made, while it waits for its answer.</summary>
+        public Asking? Asking { get; set; }
+
+        /// <summary>Ends with the first token obtained, or with null when the provider is disposed.</summary>
+        public TaskCompletionSource<string?> Answer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>Cancels the requests still without an answer, once <see cref="Answer"/> has ended.</summary>
+        public CancellationTokenSource Ended { get; } = new();
+    }
+
+    /// <summary>A request to the identity provider, and since when.</summary>
+    private sealed class Asking(long since)
+    {
+        public long Since { get; } = since;
+
+        /// <summary>Ends with the request, whatever became of it.</summary>
+        public TaskCompletionSource Over { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 }
