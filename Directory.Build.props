@@ -44,7 +44,7 @@
        release added is not guarded. -->
   <PropertyGroup Condition="!$(MSBuildProjectFullPath.Contains('samples')) and !$(MSBuildProjectFullPath.Contains('tests'))">
     <EnablePackageValidation>true</EnablePackageValidation>
-    <PackageValidationBaselineVersion>1.0.2</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion>1.0.3</PackageValidationBaselineVersion>
     <ApiCompatEnableRuleCannotChangeParameterName>true</ApiCompatEnableRuleCannotChangeParameterName>
   </PropertyGroup>
 </Project>
