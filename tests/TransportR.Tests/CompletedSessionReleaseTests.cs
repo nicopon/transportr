@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 using TransportR.Client.Models;
 using TransportR.Client.Protocol;
 using TransportR.Client.Sessions;
@@ -43,9 +44,11 @@ public class CompletedSessionReleaseTests
     [Fact]
     public async Task ACompletedSender_WhoseLastSegmentIsRefused_OpensItsStreamAgainToEndIt()
     {
+        // The control stream stays open and the clock stands still: a session that waited on either would never ask again.
         var hub = new RefusingHub(refusals: 1);
-        await using var session = new TestSession(
-            new StubSessionContext(new HttpClient(hub)), Guid.NewGuid().ToString(), batchSize: 10, dataUrl: "http://test/data", affinity: null);
+        var context = new StubSessionContext(new HttpClient(hub));
+        context.Options.TimeProvider = new FakeTimeProvider();
+        await using var session = new TestSession(context, Guid.NewGuid().ToString(), batchSize: 10, dataUrl: "http://test/data", affinity: null);
         await session.StartSenderAsync();
 
         await session.CompleteAsync().WaitAsync(TimeSpan.FromSeconds(10));
@@ -414,7 +417,7 @@ public class CompletedSessionReleaseTests
             if (request.Method != HttpMethod.Post)
             {
                 var transferId = Guid.Parse(request.RequestUri!.Segments[^2].TrimEnd('/'));
-                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new RepeatedAck(transferId)) };
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new RepeatedAck(transferId, () => !_ends.IsEmpty)) };
             }
 
             if (!Segments.IsFinal(request)) return await Segments.RelayAsync(request, Stream.Null, cancellationToken);
@@ -487,9 +490,10 @@ public class CompletedSessionReleaseTests
 
     /// <summary>
     /// A CompleteAck every so often, for as long as the stream is read: the sender asks for the
-    /// acknowledgement again at intervals, and one that arrives before it has asked is dropped.
+    /// acknowledgement again at intervals, and one that arrives before it has asked is dropped. Once
+    /// <paramref name="silent"/>, the stream stays open and carries nothing more, as a real one does.
     /// </summary>
-    private sealed class RepeatedAck(Guid transferId) : Stream
+    private sealed class RepeatedAck(Guid transferId, Func<bool>? silent = null) : Stream
     {
         private byte[] _pending = [];
         private int _offset;
@@ -499,6 +503,7 @@ public class CompletedSessionReleaseTests
             if (_offset >= _pending.Length)
             {
                 await Task.Delay(100, cancellationToken);
+                if (silent?.Invoke() == true) await Task.Delay(Timeout.Infinite, cancellationToken);
                 using var chunk = new MemoryStream();
                 await ChunkIO.WriteControlAsync(chunk, transferId, 0, ChunkType.CompleteAck, cancellationToken);
                 _pending = chunk.ToArray();
