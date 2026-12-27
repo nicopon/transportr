@@ -913,116 +913,73 @@ internal class DataSession : IDataSession
     }
 
     /// <summary>
-    /// Opens the session's streams and waits for the first of them to end, translating that
-    /// outcome into the next state. Returns as soon as one stream is done; the caller's loop
-    /// decides whether to open them again.
+    /// Opens the session's streams, waits for the attempt to end and acts on what <see cref="StreamEnd"/>
+    /// says of it. The caller's loop opens them again if the state still calls for it.
     /// </summary>
     private async Task RunStreamsUntilOneEndsAsync(StreamPumps pumps, CancellationToken token)
     {
         _httpStreamManager.StartStreams(IsSender, pumps.WriteLoop, pumps.ReadLoop, token);
 
-        // Wait for ANY stream to finish (returns on failure or completion)
-        // If one fails, HttpStreamManager returns result of failing task.
-        var senderTask = _httpStreamManager.SenderTask;
-        var receiverTask = _httpStreamManager.ReceiverTask;
+        var attempt = (IsSender ? _httpStreamManager.SenderTask : _httpStreamManager.ReceiverTask)!;
+        var written = _httpStreamManager.WriteTask!;
 
-        var activeTasks = new List<Task<HttpStreamManager.StreamResult>>();
-        if (senderTask != null) activeTasks.Add(senderTask);
-        if (receiverTask != null) activeTasks.Add(receiverTask);
-
-        if (activeTasks.Count > 0)
+        // The end of the stream this side writes may settle the transfer before the attempt as a whole ends.
+        if (await Task.WhenAny(attempt, written) == written)
         {
+            // A completed sender has nothing left to read. The attempt itself ends later on a refusal, once
+            // the control stream has had time to deliver what the hub had relayed, and that time would come
+            // off the release's.
+            if (IsSender && _fsm.CurrentState == SessionState.Completed) return;
+
             // A receiver's closing phase ends with its control stream, answered once the hub has read the
-            // acknowledgement. Its data GET is read on until the hub ends it, after the sender's data
-            // stream, so the attempt as a whole ends a step later than the transfer does.
-            if (receiverTask != null && _httpStreamManager.WriteTask is { } writeTask
-                && await Task.WhenAny(receiverTask, writeTask) == writeTask
-                && writeTask.Result.Outcome == StreamOutcome.Ended
-                && IsInCompletingPhase)
+            // acknowledgement. Its data GET is read on until the hub ends it, after the sender's data stream.
+            if (IsInCompletingPhase && (await written).Outcome == StreamOutcome.Ended)
             {
                 _config.Logger.LogInformation("Control stream ended while in completing phase: the hub read the acknowledgement. Transfer confirmed Completed.");
                 _fsm.TransitionTo(SessionState.Completed);
                 return;
             }
+        }
 
-            // A completed sender has nothing left to read. The attempt itself ends later on a refusal, once
-            // the control stream has had time to deliver what the hub had relayed, and that time would come
-            // off the release's.
-            if (senderTask != null && _httpStreamManager.WriteTask is { } dataTask
-                && await Task.WhenAny(senderTask, dataTask) == dataTask
-                && _fsm.CurrentState == SessionState.Completed)
-            {
-                return;
-            }
+        var result = await attempt;
+        if (result.IsSuccess)
+        {
+            _config.Logger.LogInformation("Stream finished successfully. Re-evaluating state.");
+        }
+        else if (result.Outcome == StreamOutcome.Retryable)
+        {
+            _config.Logger.LogWarning("Stream failed (Retryable): {Error}. Transitioning to Reconnecting.", result.ErrorMessage);
+        }
 
-            var finished = await Task.WhenAny(activeTasks);
-            var result = await finished;
+        switch (StreamEnd.After(result.Outcome, IsInCompletingPhase))
+        {
+            case StreamEndAction.Reconnect:
+                _fsm.OnStreamsLost();
+                break;
 
-            if (result.Outcome == StreamOutcome.Retryable)
-            {
-                _config.Logger.LogWarning("Stream failed (Retryable): {Error}. Transitioning to Reconnecting.", result.ErrorMessage);
-                if (!IsInCompletingPhase)
-                {
-                    _fsm.OnStreamsLost();
-                }
-                else
-                {
-                    _config.Logger.LogInformation("Retrying stream connection while in completing phase.");
-                    await Task.Delay(TimeSpan.FromMilliseconds(CompletingPhaseRetryMs), _time, token);
-                }
-            }
-            else if (result.Outcome == StreamOutcome.Gone && IsInCompletingPhase)
-            {
-                // The hub forgets a transfer when the sender's data stream ends cleanly, which comes after
-                // the acknowledgement: a stream reopened in the closing phase that finds the transfer
-                // gone has found it finished.
-                _config.Logger.LogInformation("Transfer Gone (404) received while in completing phase. Transfer confirmed Completed.");
+            case StreamEndAction.Reopen:
+                _config.Logger.LogInformation("Streams replaced while in completing phase. Opening them again.");
+                break;
+
+            case StreamEndAction.ReopenAfterPause:
+                _config.Logger.LogInformation("Retrying stream connection while in completing phase.");
+                await Task.Delay(TimeSpan.FromMilliseconds(CompletingPhaseRetryMs), _time, token);
+                break;
+
+            case StreamEndAction.Complete:
+                _config.Logger.LogInformation(result.Outcome == StreamOutcome.Gone
+                    ? "Transfer Gone (404) received while in completing phase. Transfer confirmed Completed."
+                    : "Stream finished while in completing phase (Domino effect). Transfer confirmed Completed.");
                 _fsm.TransitionTo(SessionState.Completed);
-            }
-            else if (!result.IsSuccess)
-            {
-                _config.Logger.LogError("Stream failed (Fatal): {Error}. Sessions FAILED.", result.ErrorMessage);
+                break;
 
-                // Outside the closing phase a Gone is the hub refusing the transfer's streams, which it
-                // answers alike for a transfer it ended or lost and for a client it no longer admits.
+            case StreamEndAction.Fail:
+                _config.Logger.LogError("Stream failed (Fatal): {Error}. Sessions FAILED.", result.ErrorMessage);
                 FailTransfer(
                     result.Outcome == StreamOutcome.Gone ? TransferFailureCategory.EndedByHub : result.Failure,
                     $"The data stream failed permanently: {result.ErrorMessage}",
                     result.Cause);
-            }
-            else
-            {
-                // A graceful close means only that the stream ended, not that
-                // the transfer did: HttpStreamManager reports success whenever a
-                // read or write loop finishes without throwing, and a dropped
-                // connection can end one that way. What the two cases are told
-                // apart by is the phase, below — in the completing phase the
-                // close is the expected end, outside it the peer went away and
-                // we reconnect. A 404 does not arrive here at all; it is fatal
-                // and handled in the branch above.
-                _config.Logger.LogInformation("Stream finished successfully. Re-evaluating state.");
-
-                // Already Completed means the domino sequence finished before
-                // this stream unwound; there is nothing left to decide.
-                if (_fsm.CurrentState != SessionState.Completed)
-                {
-                    if (IsInCompletingPhase && result.Outcome == StreamOutcome.Cancelled)
-                    {
-                        // The session cut them itself (TriggerReconnect): nothing says the hub has read
-                        // the acknowledgement, which the streams opened next carry again.
-                        _config.Logger.LogInformation("Streams replaced while in completing phase. Opening them again.");
-                    }
-                    else if (IsInCompletingPhase)
-                    {
-                        _config.Logger.LogInformation("Stream finished while in completing phase (Domino effect). Transfer confirmed Completed.");
-                        _fsm.TransitionTo(SessionState.Completed);
-                    }
-                    else
-                    {
-                        _fsm.OnStreamsLost();
-                    }
-                }
-            }
+                break;
         }
     }
 
