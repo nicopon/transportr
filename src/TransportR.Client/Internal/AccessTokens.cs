@@ -17,7 +17,7 @@ namespace TransportR.Client.Internal;
 internal sealed class AccessTokens
 {
     // How long what waits for a token, here and in ClientCredentialsTokenProvider, shares the one request that asks
-    // for it, before it asks too. That request is not cut: its provider may be slow, not silent.
+    // for it, before it asks too. That request goes on: its provider may be slow, not silent.
     internal static readonly TimeSpan SharedAnswerLimit = TimeSpan.FromSeconds(10);
 
     private readonly ILogger _logger;

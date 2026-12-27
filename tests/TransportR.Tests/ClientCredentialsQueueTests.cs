@@ -167,11 +167,31 @@ public class ClientCredentialsQueueTests
         var waiting = idp.Ask(1)[0];
 
         caller.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => asking.WaitAsync(Bound));
+        var cancelled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => asking.WaitAsync(Bound));
+        Assert.Equal(caller.Token, cancelled.CancellationToken);
         await idp.AskedAsync(2);
         var token = idp.Answer(2);
 
         Assert.Equal(token, await waiting.WaitAsync(Bound));
+    }
+
+    [Fact]
+    public async Task ACallerThatCancelsWhileItWaits_EndsAtOnce_AndLeavesTheRequestToTheOthers()
+    {
+        using var idp = new Idp();
+        using var caller = new CancellationTokenSource();
+        var asking = idp.Ask(1)[0];
+        await idp.AskedAsync(1);
+        var waiting = idp.Credentials.GetTokenAsync(caller.Token);
+
+        caller.Cancel();
+        var cancelled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting.WaitAsync(Bound));
+        Assert.Equal(caller.Token, cancelled.CancellationToken);
+        Assert.False(idp.WasCancelled(1));
+        var token = idp.Answer(1);
+
+        Assert.Equal(token, await asking.WaitAsync(Bound));
+        Assert.Equal(1, idp.Calls);
     }
 
     [Fact]

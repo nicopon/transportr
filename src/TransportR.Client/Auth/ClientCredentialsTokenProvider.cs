@@ -65,7 +65,9 @@ internal class ClientCredentialsTokenProvider : IDisposable
     /// Callers share the request in progress, for <see cref="AccessTokens.SharedAnswerLimit"/> from its start:
     /// one of them then asks too, and the first token obtained serves them all. A failure is its caller's only.
     /// </remarks>
-    /// <exception cref="ObjectDisposedException">The provider is disposed, or was while the caller waited.</exception>
+    /// <exception cref="ObjectDisposedException">
+    /// The provider is disposed and holds no token still good, or was disposed while the caller waited.
+    /// </exception>
     public async Task<string> GetTokenAsync(CancellationToken cancellationToken = default)
     {
         while (true)
@@ -112,6 +114,11 @@ internal class ClientCredentialsTokenProvider : IDisposable
         catch (Exception) when (round.Answer.Task.IsCompleted)
         {
             // Overtaken: what became of this request no longer matters.
+        }
+        catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested)
+        {
+            // The request ran on a token of its own, by which a caller cannot tell its own cancellation.
+            throw new TaskCanceledException(ex.Message, ex, cancellationToken);
         }
         finally
         {
