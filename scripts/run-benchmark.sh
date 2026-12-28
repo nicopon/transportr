@@ -293,12 +293,12 @@ if [ "$ENABLE_HA" == "true" ]; then
     for ((h=0; h<HUB_COUNT; h++)); do
         hub_ports="${hub_ports:+$hub_ports,}$((5001 + h))"
     done
-    log_info "Starting HA Infrastructure (TestProxy + $HUB_COUNT Hubs, health check: ${PROXY_HEALTH_CHECK:-none})..."
+    log_info "Starting HA Infrastructure (TestProxy + $HUB_COUNT Hubs, health check: ${PROXY_HEALTH_CHECK:-none}${PROXY_HEALTH_PATH:+ on $PROXY_HEALTH_PATH})..."
 
     # 1. Start Test Proxy
     log_step "Starting TestProxy (5000)..."
     PROXY_LOAD_BALANCING="$PROXY_LOAD_BALANCING" PROXY_UPGRADE="$PROXY_UPGRADE" \
-    PROXY_HUB_PORTS="$hub_ports" PROXY_HEALTH_CHECK="$PROXY_HEALTH_CHECK" \
+    PROXY_HUB_PORTS="$hub_ports" PROXY_HEALTH_CHECK="$PROXY_HEALTH_CHECK" PROXY_HEALTH_PATH="$PROXY_HEALTH_PATH" \
     dotnet tests/TransportR.TestProxy/bin/Release/net10.0/TransportR.TestProxy.dll > "$OUTPUT_DIR/proxy.log" 2>&1 &
     PROXY_PID=$!
     register_pid $PROXY_PID

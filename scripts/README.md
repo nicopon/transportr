@@ -144,7 +144,8 @@ An HA run (`ENABLE_HA=true`) takes these variables, read by `run-benchmark.sh` a
 | Variable | Meaning |
 |----------|---------|
 | `HUB_COUNT` | Hubs behind the TestProxy, on ports 5001 upward (default 2, at most 6) |
-| `PROXY_HEALTH_CHECK` | `none` (default): the proxy never learns a hub is gone. `active`: it polls each hub's `/health` every 2 s. `passive`: it judges each hub by the transport failures of what it forwards |
+| `PROXY_HEALTH_CHECK` | `none` (default): the proxy never learns a hub is gone. `active`: it polls each hub every 2 s. `passive`: it judges each hub by the transport failures of what it forwards |
+| `PROXY_HEALTH_PATH` | What the `active` check polls (default `/health`; `/health/ready` is the readiness endpoint). Refused with another check |
 | `HA_KILL_BRIDGE_HUB_AT_SECONDS` | That long after the sender starts, the hub whose log says it pipes the transfer's data bridge is killed with `SIGKILL`. The run then waits for the clients, up to `TRANSFER_TIMEOUT_SECONDS`, and writes what came of the transfer to `instance-loss.log` and `instance-loss.csv`: each side's outcome and delay, the lines received, where the clients registered, and the hub each request of the transfer reached after the kill. It fails only when the kill did not fall mid-transfer, unless the scenario expects an outcome |
 | `DRAIN_TIMEOUT_SECONDS` | `DataPlaneConfiguration.DrainTimeoutSeconds` of the sample hubs |
 | `SHUTDOWN_TIMEOUT_SECONDS` | `HostOptions.ShutdownTimeout` of the sample hubs |

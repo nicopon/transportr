@@ -57,10 +57,16 @@ if (hubPorts.Length is 0 or > 26)
 // affinity cookie names a dead hub is answered 502 for as long as it keeps the cookie. Once a hub is
 // unhealthy, YARP's default affinity failure policy sends the request to another one.
 //   none    no health check (the default)
-//   active  polls each hub's /health every 2 s; two failures in a row take it out
+//   active  polls each hub every 2 s, on PROXY_HEALTH_PATH (/health unless set); two failures in a
+//           row take it out
 //   passive judges each hub by the transport failures of the requests it forwards there
 var healthCheckMode = Environment.GetEnvironmentVariable("PROXY_HEALTH_CHECK");
 if (string.IsNullOrEmpty(healthCheckMode)) healthCheckMode = "none";
+var healthPath = Environment.GetEnvironmentVariable("PROXY_HEALTH_PATH");
+if (!string.IsNullOrEmpty(healthPath) && healthCheckMode != "active")
+{
+    throw new InvalidOperationException($"PROXY_HEALTH_PATH is what an active health check polls, and PROXY_HEALTH_CHECK is {healthCheckMode}");
+}
 var healthCheck = healthCheckMode switch
 {
     "none" => null,
@@ -72,7 +78,7 @@ var healthCheck = healthCheckMode switch
             Interval = TimeSpan.FromSeconds(2),
             Timeout = TimeSpan.FromSeconds(1),
             Policy = "ConsecutiveFailures",
-            Path = "/health"
+            Path = string.IsNullOrEmpty(healthPath) ? "/health" : healthPath
         }
     },
     "passive" => new HealthCheckConfig
