@@ -80,6 +80,8 @@ Unified benchmark runner with scenario support.
 | `ha-instance-loss` | 2 hubs on Redis behind the TestProxy, which polls their `/health`; the hub that holds the transfer's bridge is killed (`SIGKILL`) mid-transfer. The transfer must complete on the survivor. In `test-all.sh` |
 | `ha-instance-loss-3` | The same with 3 hubs; records the outcome, judges nothing (below) |
 | `ha-instance-loss-no-hc` | The same with 2 hubs and no health check at the proxy; records the outcome, judges nothing |
+| `ha-drain` | `ha-instance-loss` with the hub stopped instead (`SIGTERM`, drain of 40 s, shutdown bounded at 60 s), the proxy polling `/health/ready`; records the outcome, judges nothing |
+| `ha-drain-segments` | `ha-drain` with both clients told to use segments only |
 | `segments-default` | The `default` transfer with both clients told to use segments only (`WRITE_TRANSPORT=SegmentsOnly`); every write stream must have opened over segments |
 | `segments-chaos-cut-sender` | `chaos-cut-sender` with segments only |
 | `ws-upgrade-refused` | HA mode with the TestProxy stripping the WebSocket upgrade (`PROXY_UPGRADE=strip`): each client must say why it has no WebSocket and carry the transfer over segments |
