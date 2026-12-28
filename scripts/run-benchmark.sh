@@ -245,6 +245,14 @@ if [ -n "$RECEIVER_AUTH_CLIENTID" ]; then
     export Receiver__Auth__Scope="$RECEIVER_AUTH_SCOPE"
 fi
 
+# The sample hub's shutdown bounds. Unset, it keeps the library's and the host's own.
+if [ -n "$DRAIN_TIMEOUT_SECONDS" ]; then
+    export DRAIN_TIMEOUT_SECONDS
+fi
+if [ -n "$SHUTDOWN_TIMEOUT_SECONDS" ]; then
+    export SHUTDOWN_TIMEOUT_SECONDS
+fi
+
 # Logging
 export Logging__LogLevel__Default="Information"
 export Logging__LogLevel__TransportR="Information"

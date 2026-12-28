@@ -1,3 +1,4 @@
+using System.Globalization;
 using DataHub.Adapters;
 using DataHub.Middleware;
 using DataHub.Services;
@@ -84,6 +85,21 @@ builder.Services.AddSingleton<TransportR.Hub.IHubProgressMonitor, ProgressMonito
 
 // Add DataHub Library Services with identity provider configuration
 var dataHubBuilder = builder.Services.AddDataHub();
+
+// Shutdown bounds, for a run that stops a hub. Unset leaves the library's and the host's own.
+var drainTimeoutSeconds = Environment.GetEnvironmentVariable("DRAIN_TIMEOUT_SECONDS");
+if (!string.IsNullOrEmpty(drainTimeoutSeconds))
+{
+    var seconds = int.Parse(drainTimeoutSeconds, NumberStyles.None, CultureInfo.InvariantCulture);
+    dataHubBuilder.ConfigureDataPlane(options => options.DrainTimeoutSeconds = seconds);
+}
+
+var shutdownTimeoutSeconds = Environment.GetEnvironmentVariable("SHUTDOWN_TIMEOUT_SECONDS");
+if (!string.IsNullOrEmpty(shutdownTimeoutSeconds))
+{
+    var timeout = TimeSpan.FromSeconds(int.Parse(shutdownTimeoutSeconds, NumberStyles.None, CultureInfo.InvariantCulture));
+    builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = timeout);
+}
 
 // Configure State Store (InMemory vs TestProxy)
 // Configure State Store (InMemory vs TestProxy vs Redis)
