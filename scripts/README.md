@@ -146,10 +146,22 @@ An HA run (`ENABLE_HA=true`) takes these variables, read by `run-benchmark.sh` a
 | `HUB_COUNT` | Hubs behind the TestProxy, on ports 5001 upward (default 2, at most 6) |
 | `PROXY_HEALTH_CHECK` | `none` (default): the proxy never learns a hub is gone. `active`: it polls each hub every 2 s. `passive`: it judges each hub by the transport failures of what it forwards |
 | `PROXY_HEALTH_PATH` | What the `active` check polls (default `/health`; `/health/ready` is the readiness endpoint). Refused with another check |
-| `HA_KILL_BRIDGE_HUB_AT_SECONDS` | That long after the sender starts, the hub whose log says it pipes the transfer's data bridge is killed with `SIGKILL`. The run then waits for the clients, up to `TRANSFER_TIMEOUT_SECONDS`, and writes what came of the transfer to `instance-loss.log` and `instance-loss.csv`: each side's outcome and delay, the lines received, where the clients registered, and the hub each request of the transfer reached after the kill. It fails only when the kill did not fall mid-transfer, unless the scenario expects an outcome |
+| `HA_KILL_BRIDGE_HUB_AT_SECONDS` | That long after the sender starts, the hub whose log says it pipes the transfer's data bridge is sent `HA_KILL_SIGNAL` |
+| `HA_KILL_SIGNAL` | `KILL` (default): a crash. `TERM`: a planned stop, which runs the host's shutdown and the hub's drain |
 | `DRAIN_TIMEOUT_SECONDS` | `DataPlaneConfiguration.DrainTimeoutSeconds` of the sample hubs |
 | `SHUTDOWN_TIMEOUT_SECONDS` | `HostOptions.ShutdownTimeout` of the sample hubs |
 | `HA_INSTANCE_LOSS_EXPECT` | `completed`: the run also fails unless both clients completed and the receivers wrote every item, once and in order. Unset: the outcome is recorded, not judged |
+
+The run then waits for the clients and the signalled hub, up to `TRANSFER_TIMEOUT_SECONDS`, and writes
+`instance-loss.log` and `instance-loss.csv`:
+
+- each side's outcome and delay, the lines received and whether they are the source's items, where the clients registered;
+- how long the signalled hub lived on, and the longest time the receivers made no progress;
+- how many requests of the transfer the proxy sent to each hub after the signal, refused ones included.
+
+The run fails when the signal did not fall mid-transfer, whether or not the scenario expects an outcome. With
+`ASSERT_WRITE_TRANSPORT`, it also fails when a side did not **first** open its write stream over it: later openings are
+part of the record.
 
 ### `test-all.sh`, `verify-loop.sh`
 

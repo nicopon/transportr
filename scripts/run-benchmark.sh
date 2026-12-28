@@ -259,7 +259,15 @@ export Logging__LogLevel__TransportR="Information"
 export ShowProgress=true
 
 if [ -n "$HA_KILL_BRIDGE_HUB_AT_SECONDS" ] && [ "$ENABLE_HA" != "true" ]; then
-    log_error "HA_KILL_BRIDGE_HUB_AT_SECONDS kills one hub of several, and needs ENABLE_HA=true"
+    log_error "HA_KILL_BRIDGE_HUB_AT_SECONDS takes down one hub of several, and needs ENABLE_HA=true"
+    exit 1
+fi
+if [ -n "$HA_KILL_SIGNAL" ] && [ -z "$HA_KILL_BRIDGE_HUB_AT_SECONDS" ]; then
+    log_error "HA_KILL_SIGNAL names what takes a hub down, and needs HA_KILL_BRIDGE_HUB_AT_SECONDS"
+    exit 1
+fi
+if [ -n "$HA_KILL_SIGNAL" ] && [ "$HA_KILL_SIGNAL" != "KILL" ] && [ "$HA_KILL_SIGNAL" != "TERM" ]; then
+    log_error "Unknown HA_KILL_SIGNAL: $HA_KILL_SIGNAL (KILL or TERM)"
     exit 1
 fi
 if [ -n "$HA_INSTANCE_LOSS_EXPECT" ] && [ -z "$HA_KILL_BRIDGE_HUB_AT_SECONDS" ]; then
@@ -378,7 +386,7 @@ fi
 start_sender
 SENDER_STARTED_AT=$(date +%s)
 
-# A run that kills the hub holding the bridge records what came of the transfer, judges it when the
+# A run that takes down the hub holding the bridge records what came of the transfer, judges it when the
 # scenario names the outcome it expects, and ends here.
 if [ -n "$HA_KILL_BRIDGE_HUB_AT_SECONDS" ]; then
     source "$SCRIPT_DIR/lib/instance-loss.sh"
