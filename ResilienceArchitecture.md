@@ -285,6 +285,9 @@ Behind a load balancer with sticky sessions, a sender is sent to the instance ho
     silence, and one that ends otherwise stays ended (§3). The readiness check reports the outage within
     `DataHubHealthCheck.StoreTimeout`, under the second a load balancer's probe commonly waits: a later answer would take
     every instance out of rotation at once. Measured by `ha-store-outage` and `ha-store-outage-parked`.
+-   **The shared store back empty** can fail a transfer: "When Redis comes back empty" in
+    `src/TransportR.Storage.Redis/README.md` says which. The hub does not write a lost session again from its own state: that would make
+    one instance's memory a second home of what the instances share.
 -   **What does not cross instances.** The hub tells a client through the stream it holds, so it sends no `cancel-transfer` to a participant held by another instance; that participant learns of the end from the data plane.
 
 ### 5. Backpressure (Both Ends, Data Plane Only)

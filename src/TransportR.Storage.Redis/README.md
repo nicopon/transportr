@@ -52,6 +52,24 @@ it on shutdown.
 - Redis 6.2 or later: ending a transfer uses `GETDEL`. The test suite runs on a `redis:7.0` container.
 - Sticky sessions at the load balancer, because the per-transfer progress counters are not stored here ("High Availability" in
   `TransportRArchitecture.md`).
+- **A Redis that keeps what it was given**: persistence, so that a restart does not empty it, and a replica close behind
+  its primary, so that a failover does not. Redis replicates asynchronously: `min-replicas-to-write` and
+  `min-replicas-max-lag` bound what a failover may lose, and do not bring it to nothing.
+
+### When Redis comes back empty
+
+The registrations and the sessions of the transfers in flight are gone.
+
+| | What happens |
+|---|---|
+| A registration | Comes back on its own: when the client reopens its events stream, or at its next presence heartbeat (15 s at most) |
+| A session | Is not created again |
+| A transfer whose streams stay open | Goes on to its end |
+| A transfer whose data stream is cut, with authentication | **Fails** if the stream reopens before its client is registered again: the hub refuses it (`404`), which the client reads as the end (`TransferFailedException`) |
+| A transfer that loses its hub instance | Fails: the other instances find no session to take it over from |
+
+An outage that loses nothing does not have these effects: the transfers go on, or wait for Redis to resume ("Affinity
+Handoff" in `ResilienceArchitecture.md`).
 
 ## Dependencies
 
