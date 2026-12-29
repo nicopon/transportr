@@ -80,8 +80,8 @@ Unified benchmark runner with scenario support.
 | `ha-instance-loss` | 2 hubs on Redis behind the TestProxy, which polls their `/health`; the hub that holds the transfer's bridge is killed (`SIGKILL`) mid-transfer. The transfer must complete on the survivor. In `test-all.sh` |
 | `ha-instance-loss-3` | The same with 3 hubs; records the outcome, judges nothing (below) |
 | `ha-instance-loss-no-hc` | The same with 2 hubs and no health check at the proxy; records the outcome, judges nothing |
-| `ha-drain` | `ha-instance-loss` with the hub stopped instead (`SIGTERM`, drain of 40 s, shutdown bounded at 60 s), the proxy polling `/health/ready`; records the outcome, judges nothing |
-| `ha-drain-segments` | `ha-drain` with both clients told to use segments only |
+| `ha-drain` | `ha-instance-loss` with the hub stopped instead (`SIGTERM`, drain of 40 s, shutdown bounded at 60 s), the proxy polling `/health/ready`. The transfer must complete on the other hub, within a bound on its longest stall and on how long the stopped hub lives on. In `test-all.sh` |
+| `ha-drain-segments` | `ha-drain` with both clients told to use segments only. In `test-all.sh` |
 | `segments-default` | The `default` transfer with both clients told to use segments only (`WRITE_TRANSPORT=SegmentsOnly`); every write stream must have opened over segments |
 | `segments-chaos-cut-sender` | `chaos-cut-sender` with segments only |
 | `ws-upgrade-refused` | HA mode with the TestProxy stripping the WebSocket upgrade (`PROXY_UPGRADE=strip`): each client must say why it has no WebSocket and carry the transfer over segments |
@@ -153,6 +153,8 @@ An HA run (`ENABLE_HA=true`) takes these variables, read by `run-benchmark.sh` a
 | `DRAIN_TIMEOUT_SECONDS` | `DataPlaneConfiguration.DrainTimeoutSeconds` of the sample hubs |
 | `SHUTDOWN_TIMEOUT_SECONDS` | `HostOptions.ShutdownTimeout` of the sample hubs |
 | `HA_INSTANCE_LOSS_EXPECT` | `completed`: the run also fails unless both clients completed and the receivers wrote every item, once and in order. Unset: the outcome is recorded, not judged |
+| `HA_MAX_STALL_SECONDS` | With `completed`: the longest time the receivers may make no progress after the signal. Unset: recorded, not judged |
+| `HA_MAX_HUB_LIFETIME_SECONDS` | With `completed`: how long the signalled hub may live on after the signal. Unset: recorded, not judged |
 
 The run then waits for the clients and the signalled hub, up to `TRANSFER_TIMEOUT_SECONDS`, and writes
 `instance-loss.log` and `instance-loss.csv`:

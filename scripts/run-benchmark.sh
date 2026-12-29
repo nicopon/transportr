@@ -278,6 +278,10 @@ if [ -n "$HA_INSTANCE_LOSS_EXPECT" ] && [ "$HA_INSTANCE_LOSS_EXPECT" != "complet
     log_error "HA_INSTANCE_LOSS_EXPECT=$HA_INSTANCE_LOSS_EXPECT: 'completed' is the only outcome a run can expect"
     exit 1
 fi
+if [ -n "$HA_MAX_STALL_SECONDS$HA_MAX_HUB_LIFETIME_SECONDS" ] && [ "$HA_INSTANCE_LOSS_EXPECT" != "completed" ]; then
+    log_error "HA_MAX_STALL_SECONDS and HA_MAX_HUB_LIFETIME_SECONDS bound a transfer that completes, and need HA_INSTANCE_LOSS_EXPECT=completed"
+    exit 1
+fi
 
 # nginx fronts a single hub: HA and chaos each place their own proxy in the clients' path
 if [ "$ENABLE_NGINX" == "true" ] && { [ "$ENABLE_HA" == "true" ] || [ "$ENABLE_CHAOS" == "true" ]; }; then

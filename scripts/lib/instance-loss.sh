@@ -6,7 +6,9 @@
 # the host's shutdown and the hub's drain. The run then waits for the clients and that hub to end, up
 # to TRANSFER_TIMEOUT_SECONDS after the sender started, and records what came of the transfer: what
 # a lost instance does to a transfer in flight depends on the load balancer in front. The run judges
-# the outcome only when the scenario names the one it expects (HA_INSTANCE_LOSS_EXPECT=completed).
+# the outcome only when the scenario names the one it expects (HA_INSTANCE_LOSS_EXPECT=completed), and
+# then, when it sets them, how long the receivers made no progress (HA_MAX_STALL_SECONDS) and how long
+# the signalled hub lived on (HA_MAX_HUB_LIFETIME_SECONDS): a transfer can complete with both far off.
 # Otherwise it fails only when the signal did not fall mid-transfer, or, with ASSERT_WRITE_TRANSPORT,
 # when a side did not first open its write stream over it: what a client reopens its stream over
 # afterwards is part of the record.
@@ -99,6 +101,12 @@ write_openings() {
 tally() {
     awk 'NF { if (!($0 in n)) order[++k] = $0; n[$0]++ }
         END { for (i = 1; i <= k; i++) printf "%s%s x%d", (i > 1 ? ", " : ""), order[i], n[order[i]] }'
+}
+
+# Whether the duration $1, as "7.6s", is at most $2 seconds. "still alive after 7.6s" is within no bound.
+within() {
+    case "$1" in *" "*) return 1 ;; esac
+    awk -v duration="${1%s}" -v bound="$2" 'BEGIN { exit !(duration + 0 <= bound + 0) }'
 }
 
 # What one side's structured log says of the transfer: "completed", "failed: <exception>", or "none".
@@ -265,6 +273,16 @@ observe_instance_loss() {
             return 1
         fi
         check_item_output || return 1
+        local late=0
+        if [ -n "$HA_MAX_STALL_SECONDS" ] && ! within "${stall}s" "$HA_MAX_STALL_SECONDS"; then
+            log_error "❌ The receivers made no progress for ${stall}s after the signal, more than the ${HA_MAX_STALL_SECONDS}s allowed"
+            late=1
+        fi
+        if [ -n "$HA_MAX_HUB_LIFETIME_SECONDS" ] && ! within "$hub_lifetime" "$HA_MAX_HUB_LIFETIME_SECONDS"; then
+            log_error "❌ Hub $hub lived on for longer than the ${HA_MAX_HUB_LIFETIME_SECONDS}s allowed after the signal: $hub_lifetime"
+            late=1
+        fi
+        [ "$late" -eq 0 ] || return 1
         log_info "✅ The transfer completed across the loss of hub $hub"
     fi
 }
