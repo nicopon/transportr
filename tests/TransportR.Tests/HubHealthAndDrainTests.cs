@@ -19,6 +19,7 @@ using TransportR.Hub;
 using TransportR.Hub.Health;
 using TransportR.Hub.Interfaces;
 using TransportR.Hub.Services;
+using TransportR.Hub.Streams;
 using TransportR.Protocol;
 using TransportR.Serialization.MessagePack;
 using TransportR.Tests.Infrastructure;
@@ -372,125 +373,103 @@ public class HubHealthAndDrainTests
     }
 
     [Fact]
-    public async Task HubDrainService_StopAsync_WaitsUntilBridgesAndTransfersClear_OrTimeoutExpires()
+    public async Task HubDrainService_StoppingAsync_WaitsUntilBridgesAndTransfersClear()
     {
-        var clock = new FakeTimeProvider();
-        var drain = new HubDrainState();
-        var bridges = new BridgeManager(NullLoggerFactory.Instance, clock);
-        var transfers = new TransferManager(new InMemoryStateStore(timeProvider: clock), clock);
-        using var lifetime = new StubLifetime();
+        using var hub = new DrainingHub(drainTimeoutSeconds: 5);
+        await hub.Service.StartAsync(CancellationToken.None);
 
-        var service = new HubDrainService(
-            drain,
-            new ClientStreams(clock),
-            bridges,
-            transfers,
-            Options.Create(new DataPlaneConfiguration { DrainTimeoutSeconds = 5 }),
-            lifetime,
-            clock,
-            NullLogger<HubDrainService>.Instance);
+        // Open a bridge and start stopping; the wait must last until the bridge is removed.
+        hub.Bridges.GetOrCreate("t-drain", ConnectionType.Data);
+        var stopping = hub.Service.StoppingAsync(CancellationToken.None);
 
-        await service.StartAsync(CancellationToken.None);
-
-        // Open a bridge and start stopping; stop must wait until we remove the bridge.
-        bridges.GetOrCreate("t-drain", ConnectionType.Data);
-        var stopTask = service.StopAsync(CancellationToken.None);
-
-        Assert.True(drain.IsDraining);
+        Assert.True(hub.Drain.IsDraining);
         await Task.Yield();
-        Assert.False(stopTask.IsCompleted);
+        Assert.False(stopping.IsCompleted);
 
-        bridges.TryRemove(BridgeManager.KeyFor("t-drain", ConnectionType.Data), out _);
-        clock.Advance(TimeSpan.FromMilliseconds(150));
-        await stopTask.WaitAsync(TimeSpan.FromSeconds(3));
+        hub.Bridges.TryRemove(BridgeManager.KeyFor("t-drain", ConnectionType.Data), out _);
+        hub.Clock.Advance(TimeSpan.FromMilliseconds(150));
+        await stopping.WaitAsync(TimeSpan.FromSeconds(3));
     }
 
     [Fact]
-    public async Task HubDrainService_StopAsync_WaitsForActiveTransferWithoutBridges()
+    public async Task HubDrainService_StoppingAsync_WaitsForActiveTransferWithoutBridges()
     {
-        var clock = new FakeTimeProvider();
-        var drain = new HubDrainState();
-        var bridges = new BridgeManager(NullLoggerFactory.Instance, clock);
-        var transfers = new TransferManager(new InMemoryStateStore(timeProvider: clock), clock);
-        using var lifetime = new StubLifetime();
+        using var hub = new DrainingHub(drainTimeoutSeconds: 5);
+        await hub.Transfers.RegisterParticipantsAsync("t-handshake", Guid.NewGuid(), Guid.NewGuid());
 
-        await transfers.RegisterParticipantsAsync("t-handshake", Guid.NewGuid(), Guid.NewGuid());
-
-        var service = new HubDrainService(
-            drain,
-            new ClientStreams(clock),
-            bridges,
-            transfers,
-            Options.Create(new DataPlaneConfiguration { DrainTimeoutSeconds = 5 }),
-            lifetime,
-            clock,
-            NullLogger<HubDrainService>.Instance);
-
-        var stopTask = service.StopAsync(CancellationToken.None);
+        var stopping = hub.Service.StoppingAsync(CancellationToken.None);
         await Task.Yield();
-        Assert.False(stopTask.IsCompleted);
+        Assert.False(stopping.IsCompleted);
 
-        await transfers.RemoveTransferAsync("t-handshake");
-        clock.Advance(TimeSpan.FromMilliseconds(150));
-        await stopTask.WaitAsync(TimeSpan.FromSeconds(3));
+        await hub.Transfers.RemoveTransferAsync("t-handshake");
+        hub.Clock.Advance(TimeSpan.FromMilliseconds(150));
+        await stopping.WaitAsync(TimeSpan.FromSeconds(3));
     }
 
     [Fact]
-    public async Task HubDrainService_StopAsync_ReturnsWhenDrainTimeoutElapsesWithOpenBridge()
+    public async Task HubDrainService_StoppingAsync_ReturnsWhenDrainTimeoutElapsesWithOpenBridge()
     {
-        var clock = new FakeTimeProvider();
-        var drain = new HubDrainState();
-        var bridges = new BridgeManager(NullLoggerFactory.Instance, clock);
-        var transfers = new TransferManager(new InMemoryStateStore(timeProvider: clock), clock);
-        using var lifetime = new StubLifetime();
+        using var hub = new DrainingHub(drainTimeoutSeconds: 1);
 
-        var service = new HubDrainService(
-            drain,
-            new ClientStreams(clock),
-            bridges,
-            transfers,
-            Options.Create(new DataPlaneConfiguration { DrainTimeoutSeconds = 1 }),
-            lifetime,
-            clock,
-            NullLogger<HubDrainService>.Instance);
-
-        bridges.GetOrCreate("t-stuck", ConnectionType.Data);
-        var stopTask = service.StopAsync(CancellationToken.None);
+        hub.Bridges.GetOrCreate("t-stuck", ConnectionType.Data);
+        var stopping = hub.Service.StoppingAsync(CancellationToken.None);
         await Task.Yield();
-        Assert.False(stopTask.IsCompleted);
+        Assert.False(stopping.IsCompleted);
 
-        clock.Advance(TimeSpan.FromSeconds(2));
-        await stopTask.WaitAsync(TimeSpan.FromSeconds(3));
-        Assert.True(drain.IsDraining);
+        hub.Clock.Advance(TimeSpan.FromSeconds(2));
+        await stopping.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.True(hub.Drain.IsDraining);
     }
 
     [Fact]
     public async Task HubDrainService_ApplicationStopping_BeginsDraining_EvenWhenDrainTimeoutIsZero()
     {
-        var clock = new FakeTimeProvider();
-        var drain = new HubDrainState();
-        var bridges = new BridgeManager(NullLoggerFactory.Instance, clock);
-        var transfers = new TransferManager(new InMemoryStateStore(timeProvider: clock), clock);
-        using var lifetime = new StubLifetime();
+        using var hub = new DrainingHub(drainTimeoutSeconds: 0);
 
-        var service = new HubDrainService(
-            drain,
-            new ClientStreams(clock),
-            bridges,
-            transfers,
-            Options.Create(new DataPlaneConfiguration { DrainTimeoutSeconds = 0 }),
-            lifetime,
-            clock,
-            NullLogger<HubDrainService>.Instance);
+        await hub.Service.StartAsync(CancellationToken.None);
+        Assert.False(hub.Drain.IsDraining);
 
-        await service.StartAsync(CancellationToken.None);
-        Assert.False(drain.IsDraining);
+        hub.Lifetime.TriggerStopping();
+        Assert.True(hub.Drain.IsDraining);
 
-        lifetime.TriggerStopping();
-        Assert.True(drain.IsDraining);
+        hub.Bridges.GetOrCreate("t-nowait", ConnectionType.Data);
+        await hub.Service.StoppingAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(1));
+        await hub.Service.StoppedAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(1));
+    }
 
-        bridges.GetOrCreate("t-nowait", ConnectionType.Data);
-        await service.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(1));
+    /// <summary>The drain service alone, on a clock the test moves.</summary>
+    private sealed class DrainingHub : IDisposable
+    {
+        public DrainingHub(int drainTimeoutSeconds)
+        {
+            var store = new InMemoryStateStore(timeProvider: Clock);
+            Bridges = new BridgeManager(NullLoggerFactory.Instance, Clock);
+            Transfers = new TransferManager(store, Clock);
+            var streams = new ClientStreams(Clock);
+            Service = new HubDrainService(
+                Drain,
+                streams,
+                Bridges,
+                Transfers,
+                new TransferTerminator(
+                    Transfers, Bridges, store, new ClientStreamNotifier(streams),
+                    new UploadEpochs(Clock, NullLogger<UploadEpochs>.Instance), NullLogger<TransferTerminator>.Instance),
+                store,
+                Options.Create(new DataPlaneConfiguration { DrainTimeoutSeconds = drainTimeoutSeconds }),
+                Options.Create(new HostOptions()),
+                Lifetime,
+                Clock,
+                NullLogger<HubDrainService>.Instance);
+        }
+
+        public FakeTimeProvider Clock { get; } = new();
+        public HubDrainState Drain { get; } = new();
+        public StubLifetime Lifetime { get; } = new();
+        public BridgeManager Bridges { get; }
+        public TransferManager Transfers { get; }
+        public HubDrainService Service { get; }
+
+        public void Dispose() => Lifetime.Dispose();
     }
 
     /// <summary>

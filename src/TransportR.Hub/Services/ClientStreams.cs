@@ -118,12 +118,17 @@ internal sealed class ClientStreams
     /// Closes every stream this instance holds. Each client opens its stream again, which reaches
     /// another instance once the load balancer has stopped sending it here.
     /// </summary>
-    internal void CloseAll(string reason)
+    /// <returns>The connection ids of the streams closed.</returns>
+    internal IReadOnlySet<string> CloseAll(string reason)
     {
+        var closed = new HashSet<string>();
         foreach (var stream in _streams.Values)
         {
             stream.Close(reason);
+            closed.Add(stream.ConnectionId);
         }
+
+        return closed;
     }
 
     /// <returns>True when this instance holds the stream and has closed it.</returns>

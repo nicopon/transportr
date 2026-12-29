@@ -27,6 +27,9 @@ internal class ConnectionBridge
     public BridgeState State => _fsm.CurrentState;
     public DateTime LastActivity { get; private set; }
 
+    /// <summary>True while the stream this bridge writes to is registered.</summary>
+    public bool ReceiverConnected => _fsm.ReceiverConnected;
+
     /// <summary>
     /// The token of the sender's current stream generation. Taken under the bridge lock: a reset
     /// disposes the source it replaces, and reading <c>.Token</c> off a disposed source throws.

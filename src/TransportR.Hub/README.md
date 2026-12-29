@@ -78,13 +78,18 @@ app.Run();
 - **Health checks and graceful drain.** Register `builder.Services.AddHealthChecks().AddDataHub()` and map a readiness
   endpoint. It reports the configured failure status (`Unhealthy` by default) as soon as the host enters shutdown, and
   `storeFailureStatus` (`Degraded` by default, answered `200`) when a probe of `IStateStore` fails: the store is shared,
-  and a failure with it would take every instance out at once. Entering shutdown (`ApplicationStopping`) always marks
-  the hub draining: it refuses new transfers and registrations (`503` with `TransportR-Refused: 1`) and closes the
-  clients' event streams, so that they register on another instance; bridges and data streams are left to finish.
-  `DataPlaneConfiguration.DrainTimeoutSeconds` (0 by default) sets how long `StopAsync` waits for active transfers and
-  bridges to clear. Raise `HostOptions.ShutdownTimeout` (30 s by
-  default) whenever `DrainTimeoutSeconds` exceeds it, and keep `HostOptions.ServicesStopConcurrently` disabled when
-  Kestrel must stay up during the drain.
+  and a failure with it would take every instance out at once. A hub that shuts down always drains: it refuses new
+  transfers and registrations (`503` with `TransportR-Refused: 1`) and closes the clients' event streams, so that they
+  register on another instance. For the transfers in flight:
+  - **Set `DataPlaneConfiguration.DrainTimeoutSeconds`** (0 by default) to how long a stop may wait for them. The server
+    takes their requests until the last one has ended, or that time is up. At 0 it stops at once: a transfer over
+    segments breaks, and one over a WebSocket has until `HostOptions.ShutdownTimeout`.
+  - **With a second instance**, a transfer moves there once one of its clients has: the hub cuts the other client, which
+    resumes on that instance too, and no longer waits for the transfer.
+  - **Keep `DrainTimeoutSeconds` under `HostOptions.ShutdownTimeout`** (30 s by default), which bounds the whole
+    shutdown; the hub logs a warning at startup when it is not.
+  - **Keep it under `ClientRegistryConfiguration.DisconnectedGraceSeconds`** (300 s by default) as well: past that, the
+    draining hub has forgotten its clients, and with authentication a transfer that is cut no longer resumes there.
 - **Discovery subject.** `ClientInfo.Subject` stays `null` by default; enable `ClientRegistryConfiguration.ExposeSubjectInDiscovery`
   when callers need to identify peers by their attested JWT subject during discovery.
 - **Built-in metrics and tracing.** Subscribe an OpenTelemetry or `dotnet-counters` listener to

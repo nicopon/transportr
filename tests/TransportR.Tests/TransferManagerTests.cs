@@ -367,6 +367,8 @@ public class TransferManagerTests
             await inner.ReapAsync(transferId, reason, cancellationToken);
             if (transferId == "witness") WitnessReaped.TrySetResult();
         }
+
+        public void Release(string transferId) => inner.Release(transferId);
     }
 
     /// <summary>The in-memory store, with session writes the test can refuse, hold or count.</summary>

@@ -99,5 +99,7 @@ public class HubClockTests
             Reaped.TrySetResult(transferId);
             return Task.CompletedTask;
         }
+
+        public void Release(string transferId) => throw new NotSupportedException();
     }
 }

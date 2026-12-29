@@ -53,17 +53,24 @@ public sealed class DataPlaneConfiguration
     public int? StalledProgressTimeoutSeconds { get; set; }
 
     /// <summary>
-    /// Optional timeout in seconds to wait during graceful shutdown for active transfers and bridges
-    /// to finish. Default: 0 seconds (do not wait). Negative values are refused at startup.
+    /// How long, in seconds, a hub that shuts down waits for its active transfers to finish. Default: 0 (do
+    /// not wait). Negative values are refused at startup.
     /// </summary>
     /// <remarks>
-    /// Shutdown always marks the hub draining as soon as <c>ApplicationStopping</c> fires (returning
-    /// <c>503</c> to new transfer requests and reporting the configured failure status on the hub
-    /// health check); this option bounds how long <c>StopAsync</c> waits for active transfers and
-    /// bridges to clear. ASP.NET Core's <c>HostOptions.ShutdownTimeout</c> (30 s by default) also
-    /// bounds host shutdown and must be raised when this value exceeds it; keep
-    /// <c>HostOptions.ServicesStopConcurrently</c> disabled if other hosted services must stop
-    /// sequentially around Kestrel.
+    /// <para>
+    /// The wait comes before the host stops any of its services, whether or not it stops them concurrently: the
+    /// server still takes what the transfers in flight ask of it, each segment of a write stream and each
+    /// stream reopened after a cut. It ends early once no transfer is left. One that a client has gone on with
+    /// on another instance is not waited for.
+    /// </para>
+    /// <para>
+    /// <c>HostOptions.ShutdownTimeout</c> (30 s by default) bounds the whole shutdown, this wait included, and
+    /// must be raised when this value exceeds it. The hub warns at startup when it does.
+    /// </para>
+    /// <para>
+    /// Whatever this value, shutdown marks the hub draining: it answers <c>503</c> to new transfer requests and
+    /// registrations, and its health check reports the configured failure status.
+    /// </para>
     /// </remarks>
     public int DrainTimeoutSeconds { get; set; } = 0;
 }

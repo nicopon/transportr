@@ -238,6 +238,22 @@ Behind a load balancer with sticky sessions, a sender is sent to the instance ho
     | Drops the lost instance, one survivor | Resumes on the survivor |
     | Drops it, two survivors or more | Resumes when both clients' data streams land on the same survivor; otherwise the sender fails after its acknowledgement timeout (60 s) and aborts the transfer |
     | Keeps routing to it (no health check) | The sender fails after its acknowledgement timeout; the receiver reconnects without bound |
+-   **A planned stop** hands the transfers over (`HubDrainService`). The instance closes its clients' events streams, keeps
+    its server up for `DrainTimeoutSeconds`, and lets a transfer go once one of its clients has left. The other client
+    then reopens its streams, through the load balancer, and resumes where the first one went.
+    -   *A client has left* when it has held no read stream here for `GoneAfter` and the shared store shows it connected
+        through another instance. One that was only cut has not: its registration still names the stream the drain
+        closed. A hub alone therefore never lets a transfer go, and a cut transfer resumes on it while the drain waits.
+    -   *Letting go* releases the transfer as a reaper does an adopted one (§3): the shared session stays, for the
+        instance that adopts it.
+    -   *The deferred refusal of a write stream* (`WebSocketInput.EndAsync`) is left as it is. It spares two clients that
+        reconnect to one instance from cutting each other in turn, at a price: a sender waiting for an acknowledgement
+        learns that its receiver left at its next `Ping`, then waits `ReadSideEndTimeout`, 17 s in all. Ending its read
+        stream tells it at once, and nobody takes turns, since the client that left is on another instance. If the load
+        balancer sends both back here, `GoneAgainAfter` leaves them the time to find each other.
+    -   *What remains*: with both clients registered on the stopped instance, each restarts its streams on the survivor as
+        it registers there. The receiver coming second cuts the stream the sender has just opened, and the deferred
+        refusal applies there: up to 17 s without progress.
 -   **What does not cross instances.** The hub tells a client through the stream it holds, so it sends no `cancel-transfer` to a participant held by another instance; that participant learns of the end from the data plane.
 
 ### 5. Backpressure (Both Ends, Data Plane Only)
@@ -495,7 +511,7 @@ checks exists. *Jittered*: each delay is drawn between half and all of its value
 | hub | `ClientRegistryConfiguration.ConnectedTtlSeconds` | 120 s | `ClientRegistryConfiguration` | A connected registration without a presence heartbeat from its stream (stores with server-side expiry) |
 | hub | `AccessOptions.AccessSweepIntervalSeconds` | 5 s | `AccessOptions` | Interval between two passes that judge again the clients whose events stream the instance holds, and the participants of its transfers |
 | hub | `AccessOptions.TokenExpiryMarginSeconds` | 0 s | `AccessOptions` | How long a token is still honoured after its `exp` |
-| hub | `DataPlaneConfiguration.DrainTimeoutSeconds` | 0 s | `DataPlaneConfiguration` | How long a hub that shuts down waits for its active transfers and bridges to end |
+| hub | `DataPlaneConfiguration.DrainTimeoutSeconds` | 0 s | `DataPlaneConfiguration` | How long a hub that shuts down waits for its active transfers to end, before the host stops its server (§4). Within `HostOptions.ShutdownTimeout`, which bounds the whole shutdown |
 
 ### What has no setting
 
@@ -535,6 +551,7 @@ checks exists. *Jittered*: each delay is drawn between half and all of its value
 | hub | `BridgeCleanupService.SweepInterval` | 5 s | Interval between two `BridgeTimeoutSeconds` checks |
 | hub | `BridgeCleanupService.SweepErrorPause` | 10 s | Pause after a failed sweep |
 | hub | `TransferCleanupService.SweepInterval` | 10 s | Interval between two inactivity and stalled-progress checks |
+| hub | `HubDrainService.GoneAfter`, `HubDrainService.GoneAgainAfter` | 1 s, 10 s | How long a client registered on another instance has held no read stream here before a draining hub lets its transfer go (§4); the second for a transfer that came back after that |
 | hub | `TransferManager.SessionTtl` | 5 min | Expiry of a transfer's session in the `IStateStore`, pushed back by its heartbeats and by the bytes of its streams |
 | hub | `TransferManager.SessionExtensionInterval` | 10 s | At most one extension of that expiry per transfer and interval |
 | hub | `TransportRServer.KeepAliveThrottleInterval` | 1 s | At most one renewal of a transfer's activity per stream and interval from the bytes it relays; metrics and progress count every read |
@@ -553,6 +570,8 @@ checks exists. *Jittered*: each delay is drawn between half and all of its value
   the registration it refreshes must outlive two. Refused when the hub starts (`AddDataHub`).
 - The longest probe pause (15 s, `DataSession.MaxProbePause`) is well inside `TransferInactivityTimeoutSeconds` (60 s): a session
   finds a hub that comes back within 15 s.
+- `HubDrainService.GoneAgainAfter` (10 s) is above the longest pause between two reopenings (8 s, `ReopenPace.MaxPause`), or two clients sent back
+  to a draining hub could miss each other for ever. Nothing compares them.
 - The hub's keepalive (15 s) is half the client's silence limit (30 s), so a stream is abandoned only after two keepalives went missing. Nothing
   compares them, nor either with the idle timeout of a proxy in front of the hub, which has to be above the keepalive.
 - The completion stall bound (`ClientOptions.CompleteStallTimeout`, 60 s, `WithAcknowledgementTimeout`) is the client's own, and at the

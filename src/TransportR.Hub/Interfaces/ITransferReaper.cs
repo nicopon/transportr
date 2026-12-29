@@ -21,4 +21,11 @@ internal interface ITransferReaper
     /// it would destroy a healthy one. A transfer nobody carries any more is left to its session's expiry.
     /// </remarks>
     Task ReapAsync(string transferId, string reason, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Releases <paramref name="transferId"/> on this instance, whichever registered it: drops its state here,
+    /// cancels its bridges, which ends the read streams its clients hold here, keeps the shared session and
+    /// tells no client. The transfer goes on where its clients open their streams next. Never throws.
+    /// </summary>
+    void Release(string transferId);
 }

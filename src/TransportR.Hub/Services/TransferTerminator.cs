@@ -152,6 +152,15 @@ internal class TransferTerminator : ITransferTerminator, ITransferRetirer, ITran
             return;
         }
 
+        Release(transferId);
+        _logger.LogInformation(
+            "Transfer {TransferId} released on this instance ({Reason}): another instance registered it. " +
+            "Its shared session stays, for the instance that carries it or until it expires.",
+            transferId, reason);
+    }
+
+    public void Release(string transferId)
+    {
         try
         {
             _transferManager.Forget(transferId);
@@ -160,11 +169,6 @@ internal class TransferTerminator : ITransferTerminator, ITransferRetirer, ITran
                 bridge.Cancel();
                 _epochs.Abandon(bridge.BridgeKey);
             }
-
-            _logger.LogInformation(
-                "Transfer {TransferId} released on this instance ({Reason}): another instance registered it. " +
-                "Its shared session stays, for the instance that carries it or until it expires.",
-                transferId, reason);
         }
         catch (Exception ex)
         {
