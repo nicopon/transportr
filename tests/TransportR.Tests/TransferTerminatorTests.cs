@@ -221,6 +221,7 @@ public class TransferTerminatorTests
             return inner.RemoveTransferAsync(transferId);
         }
 
+        public IReadOnlyCollection<string> OwedRemovals() => inner.OwedRemovals();
         public Task RegisterParticipantsAsync(string transferId, Guid senderId, Guid receiverId, bool openedBySender) =>
             inner.RegisterParticipantsAsync(transferId, senderId, receiverId, openedBySender);
         public Task<TransferParticipants?> GetParticipantsAsync(string transferId) => inner.GetParticipantsAsync(transferId);

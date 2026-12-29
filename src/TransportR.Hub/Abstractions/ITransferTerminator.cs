@@ -16,6 +16,13 @@ namespace TransportR.Hub;
 /// bridges and its local state until the transfer ends on its own or one of its sweeps ends it. The
 /// method does not throw or return anything that tells the two cases apart.
 /// </para>
+/// <para>
+/// While the state store fails, the transfer ends on this instance and its session stays in the store. The
+/// instance refuses the streams its clients reopen, which they read as the end, and deletes the session as soon
+/// as the store answers, unless it has stopped by then. A client that reaches another instance of a replicated
+/// hub first finds the session there: the transfer goes on if both do, and one that is alone waits for its peer
+/// until <see cref="DataPlaneConfiguration.BridgeTimeoutSeconds"/> has passed.
+/// </para>
 /// </remarks>
 public interface ITransferTerminator
 {

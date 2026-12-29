@@ -66,9 +66,20 @@ internal interface ITransferManager
     /// hub, whether it succeeded, timed out or never got past its handshake: the hub keeps no
     /// transfer history to move a finished one into, so there is no outcome for the caller to name here.
     /// </summary>
+    /// <remarks>
+    /// Throws when the store does not delete the shared session. The transfer is gone from this instance all the
+    /// same, which refuses its streams and owes the removal (<see cref="OwedRemovals"/>): calling this again is
+    /// how it is made good.
+    /// </remarks>
     /// <param name="transferId">The transfer identifier.</param>
     /// <returns><c>true</c> if this hub instance held and removed an active transfer entry; otherwise <c>false</c>.</returns>
     Task<bool> RemoveTransferAsync(string transferId);
+
+    /// <summary>
+    /// The transfers whose removal the store failed and that are still to be removed from it. One whose session
+    /// has expired since is dropped here: there is nothing left to remove.
+    /// </summary>
+    IReadOnlyCollection<string> OwedRemovals();
 
     /// <summary>
     /// Number of active transfers held on this hub instance.

@@ -236,6 +236,9 @@ public static class TransportRHubExtensions
         // Transfer cleanup service (Timeouts)
         services.AddHostedService<TransferCleanupService>();
 
+        // Makes good the ends whose session the store did not delete
+        services.AddHostedService<OwedRemovalService>();
+
         services.AddSingleton<ITransferNotifier, ClientStreamNotifier>();
 
         // Registered as itself too: the control route drives the same handshake through members the

@@ -225,6 +225,20 @@ What `TransferCleanupService` judges:
         outage, and applies what it reads at its first pass afterwards, a token that expired meanwhile included.
 -   **Not a liveness check**: a transfer whose participant's token ran out, or whose groups may no longer reach each other, is ended by the access sweep instead (see "Token Renewal" in `SecurityArchitecture.md`).
 
+**An end the store did not take.** A transfer that ends while the store fails leaves its session there, where a
+reopened stream would find it and bring the transfer back. The instance that ended it cuts its streams all the same, and
+owes the removal:
+
+-   *It refuses the transfer's streams* (`404`), which the clients read as the end. They learn of it once the store is
+    back: they reopen a stream only after a probe the hub has answered, and it admits a probe from the store.
+-   *It deletes the session* as soon as the store answers (`OwedRemovalService`), and gives up once the session has
+    expired by itself (`SessionTtl`).
+-   *The debt is local*, work to do again and not a state: an instance that stops takes it along, and the session is left to expire.
+-   *Another instance knows nothing of it.* A stream that reaches one between the store's return and the deletion adopts
+    the transfer there, which the deletion does not undo. With both clients there, the transfer goes on to its end. With
+    one, the other is told of the end, and the first waits for its peer until that instance releases the bridge
+    (`BridgeTimeoutSeconds`) and refuses it, or until a timeout of its own comes first.
+
 **What the clients see.** A transfer the hub ends is cancelled on both clients with a `cancel-transfer` event, whatever
 ended it: these policies, a bridge past its timeout, the access sweep, a host, or a participant's abort request (§6).
 
@@ -563,6 +577,7 @@ checks exists. *Jittered*: each delay is drawn between half and all of its value
 | hub | `BridgeCleanupService.SweepErrorPause` | 10 s | Pause after a failed sweep |
 | hub | `TransferCleanupService.SweepInterval` | 10 s | Interval between two inactivity and stalled-progress checks |
 | hub | `HubDrainService.GoneAfter`, `HubDrainService.GoneAgainAfter` | 1 s, 10 s | How long a client registered on another instance has held no read stream here before a draining hub lets its transfer go (§4); the second for a transfer that came back after that |
+| hub | `OwedRemovalService.RetryInterval` | 1 s | Interval between two attempts to delete the sessions of transfers that ended while the state store failed |
 | hub | `TransferManager.SessionTtl` | 5 min | Expiry of a transfer's session in the `IStateStore`, pushed back by its heartbeats and by the bytes of its streams |
 | hub | `TransferManager.SessionExtensionInterval` | 10 s | At most one extension of that expiry per transfer and interval |
 | hub | `TransportRServer.KeepAliveThrottleInterval` | 1 s | At most one renewal of a transfer's activity per stream and interval from the bytes it relays; metrics and progress count every read |

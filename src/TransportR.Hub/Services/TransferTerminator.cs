@@ -49,8 +49,9 @@ internal class TransferTerminator : ITransferTerminator, ITransferRetirer, ITran
     {
         try
         {
-            // Participants are read first: removing the transfer takes them with it.
-            var participants = await _transferManager.GetParticipantsAsync(transferId);
+            // Both are read first: removing the transfer takes them with it.
+            var held = _transferManager.GetTransfer(transferId) != null;
+            var participants = await ReadParticipantsAsync(transferId);
 
             bool removedTransfer;
             List<ConnectionBridge> bridges;
@@ -61,9 +62,10 @@ internal class TransferTerminator : ITransferTerminator, ITransferRetirer, ITran
             catch (Exception ex)
             {
                 // A withdrawn right takes effect here, so the streams are cut whatever the store answers.
-                // The session left there expires: nothing extends it any more.
-                _logger.LogError(ex, "The state store did not delete the session of transfer {TransferId}", transferId);
-                (removedTransfer, bridges) = (true, RemoveBridges(transferId));
+                // The session stays there for now: this instance refuses the streams its clients reopen, and
+                // deletes it once the store answers.
+                _logger.LogError(ex, "The state store did not delete the session of transfer {TransferId}: it is deleted once the store answers", transferId);
+                (removedTransfer, bridges) = (held, RemoveBridges(transferId));
             }
 
             if (removedTransfer || bridges.Count > 0)
@@ -90,6 +92,20 @@ internal class TransferTerminator : ITransferTerminator, ITransferRetirer, ITran
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to terminate transfer {TransferId}", transferId);
+        }
+    }
+
+    // The store is read for a transfer this instance does not hold, and an end does not depend on its answer.
+    private async Task<TransferParticipants?> ReadParticipantsAsync(string transferId)
+    {
+        try
+        {
+            return await _transferManager.GetParticipantsAsync(transferId);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("The participants of transfer {TransferId} are not told of its end: {Message}", transferId, ex.Message);
+            return null;
         }
     }
 

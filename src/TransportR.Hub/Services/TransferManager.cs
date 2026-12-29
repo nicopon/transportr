@@ -20,8 +20,10 @@ internal class TransferManager : ITransferManager
 
     private readonly ConcurrentDictionary<string, TransferState> _transfers = new();
 
-    // Transfers that left _transfers and whose session the store has yet to delete.
-    private readonly ConcurrentDictionary<string, byte> _removing = new();
+    // Transfers that left _transfers and whose session the store has yet to delete: null while it is asked to,
+    // or, once it has failed to, the time by which the session has expired by itself. What is owed here is work
+    // to do again and not a state the instances share, so it is not in the store and goes with the process.
+    private readonly ConcurrentDictionary<string, DateTime?> _removing = new();
 
     private readonly IStateStore _stateStore;
     private readonly TimeProvider _time;
@@ -59,6 +61,10 @@ internal class TransferManager : ITransferManager
         {
             return state.Participants;
         }
+
+        // The session that is still in the store is that of a transfer this instance ended: a client told
+        // otherwise would reopen its streams for as long as the session is there.
+        if (_removing.ContainsKey(transferId)) return null;
 
         var session = await _stateStore.GetSessionAsync(transferId).ConfigureAwait(false);
         return session == null ? null : new TransferParticipants(session.SenderId, session.ReceiverId);
@@ -135,18 +141,35 @@ internal class TransferManager : ITransferManager
     {
         // Until the store has deleted the shared session, a stream reopening here would find it there
         // and bring the transfer back on this instance.
-        _removing[transferId] = 0;
+        _removing.TryAdd(transferId, null);
         try
         {
             var removed = _transfers.TryRemove(transferId, out var removedState);
             removedState?.SignalEnded();
             await _stateStore.DeleteSessionAsync(transferId).ConfigureAwait(false);
+            _removing.TryRemove(transferId, out _);
             return removed;
         }
-        finally
+        catch
         {
-            _removing.TryRemove(transferId, out _);
+            _removing.TryUpdate(transferId, Now.Add(_sessionTtl), null);
+            throw;
         }
+    }
+
+    public IReadOnlyCollection<string> OwedRemovals()
+    {
+        var now = Now;
+        var owed = new List<string>();
+        foreach (var removal in _removing)
+        {
+            if (removal.Value is not { } expiresAt) continue;
+
+            if (now < expiresAt) owed.Add(removal.Key);
+            else _removing.TryRemove(removal);
+        }
+
+        return owed;
     }
 
     public bool Forget(string transferId)
