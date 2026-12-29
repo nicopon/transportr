@@ -78,7 +78,8 @@ app.Run();
 - **Health checks and graceful drain.** Register `builder.Services.AddHealthChecks().AddDataHub()` and map a readiness
   endpoint. It reports the configured failure status (`Unhealthy` by default) as soon as the host enters shutdown, and
   `storeFailureStatus` (`Degraded` by default, answered `200`) when a probe of `IStateStore` fails: the store is shared,
-  and a failure with it would take every instance out at once. A hub that shuts down always drains: it refuses new
+  and a failure with it would take every instance out at once. The probe is given half a second, so a load balancer
+  whose own timeout is 1 s reads the answer; set that timeout no lower. A hub that shuts down always drains: it refuses new
   transfers and registrations (`503` with `TransportR-Refused: 1`) and closes the clients' event streams, so that they
   register on another instance. For the transfers in flight:
   - **Set `DataPlaneConfiguration.DrainTimeoutSeconds`** (0 by default) to how long a stop may wait for them. The server

@@ -13,7 +13,8 @@ public static class DataHubHealthCheckExtensions
     /// <summary>
     /// Adds a readiness health check for the TransportR hub: <paramref name="failureStatus"/>
     /// (<see cref="HealthStatus.Unhealthy"/> unless given) while the hub is draining, and
-    /// <paramref name="storeFailureStatus"/> when a probe of <see cref="IStateStore"/> fails.
+    /// <paramref name="storeFailureStatus"/> when a probe of <see cref="IStateStore"/> fails or is not answered
+    /// within half a second.
     /// </summary>
     /// <param name="storeFailureStatus">
     /// <see cref="HealthStatus.Degraded"/> by default, which a readiness endpoint answers with a 200: the
@@ -34,7 +35,8 @@ public static class DataHubHealthCheckExtensions
             services => new DataHubHealthCheck(
                 services.GetRequiredService<IStateStore>(),
                 services.GetRequiredService<HubDrainState>(),
-                storeFailureStatus),
+                storeFailureStatus,
+                services.GetRequiredService<TimeProvider>()),
             failureStatus,
             tags,
             timeout));

@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Time.Testing;
 using TransportR.Client;
@@ -161,15 +162,32 @@ public class StoreOutageTests
         Assert.Equal((TransferFailureCategory.EndedByHub, TransferFailureCategory.EndedByHub), (atTheSender.Category, atTheReceiver.Category));
     }
 
+    [Fact]
+    public async Task ReadinessIsAnsweredWithinASecond_OfAStoreThatDoesNotAnswer()
+    {
+        var clock = new FakeTimeProvider();
+        var store = new OutageStore(clock) { Silent = true };
+        using var host = CreateHost(store, clock, configureServices: services => services.AddHealthChecks().AddDataHub());
+
+        var readiness = host.Services.GetRequiredService<HealthCheckService>().CheckHealthAsync();
+        await EventuallyAsync(() => Task.FromResult(store.Unanswered > 0), "the store asked");
+        await Task.Delay(100);
+        clock.Advance(TimeSpan.FromMilliseconds(900));
+
+        Assert.Equal(HealthStatus.Degraded, (await readiness.WaitAsync(TimeSpan.FromSeconds(5))).Status);
+    }
+
     private static IHost CreateHost(
         OutageStore store,
         TimeProvider clock,
-        Action<DataPlaneConfiguration>? configure = null) =>
+        Action<DataPlaneConfiguration>? configure = null,
+        Action<IServiceCollection>? configureServices = null) =>
         TestHubServerFactory.CreateHost(services =>
         {
             services.AddSingleton(clock);
             services.Replace(ServiceDescriptor.Singleton<IStateStore>(store));
             services.Configure<DataPlaneConfiguration>(options => configure?.Invoke(options));
+            configureServices?.Invoke(services);
         });
 
     private static async Task RegisterClientsAsync(OutageStore store)

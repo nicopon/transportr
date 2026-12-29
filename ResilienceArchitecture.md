@@ -279,6 +279,12 @@ Behind a load balancer with sticky sessions, a sender is sent to the instance ho
     -   *What remains*: with both clients registered on the stopped instance, each restarts its streams on the survivor as
         it registers there. The receiver coming second cuts the stream the sender has just opened, and the deferred
         refusal applies there: up to 17 s without progress.
+-   **The shared store out of reach** costs a transfer time, not its life. A relayed byte asks nothing of the store, so
+    open streams go on. A request the hub admits from it fails (`500`): a stream cut meanwhile reopens once the store is
+    back, and an events stream unheard for twice its heartbeat interval closes until then. No transfer is ended for its
+    silence, and one that ends otherwise stays ended (§3). The readiness check reports the outage within
+    `DataHubHealthCheck.StoreTimeout`, under the second a load balancer's probe commonly waits: a later answer would take
+    every instance out of rotation at once. Measured by `ha-store-outage` and `ha-store-outage-parked`.
 -   **What does not cross instances.** The hub tells a client through the stream it holds, so it sends no `cancel-transfer` to a participant held by another instance; that participant learns of the end from the data plane.
 
 ### 5. Backpressure (Both Ends, Data Plane Only)
@@ -573,6 +579,7 @@ checks exists. *Jittered*: each delay is drawn between half and all of its value
 | hub | `UploadEpoch.DefaultHoldBound` | 30 s | A segment waiting for the peer to read it: answered `202` with what got through, and the client sends the rest again. Below the 60 s a default nginx allows a request without an answer |
 | hub | `WebSocketInput.ProbeBound` | 10 s | Wait for a WebSocket's probe after the upgrade, the write-transport probe's included, above the client's 5 s so that the client is the one to decide about the path |
 | hub | `WebSocketInput.CloseBound` | 2 s | A `Close` the hub sends, and after a `Close(4409)` its wait for the client's own; the write-transport probe's wait for the client's `Close`, and its answer |
+| hub | `DataHubHealthCheck.StoreTimeout` | 500 ms | Wait of the readiness check for the state store, before it reports `storeFailureStatus` |
 | hub | `BridgeCleanupService.SweepInterval` | 5 s | Interval between two `BridgeTimeoutSeconds` checks |
 | hub | `BridgeCleanupService.SweepErrorPause` | 10 s | Pause after a failed sweep |
 | hub | `TransferCleanupService.SweepInterval` | 10 s | Interval between two inactivity and stalled-progress checks |
