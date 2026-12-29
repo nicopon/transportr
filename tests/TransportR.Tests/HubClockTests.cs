@@ -66,10 +66,11 @@ public class HubClockTests
     {
         var clock = new FakeTimeProvider();
         var config = new DataPlaneConfiguration();
-        var transfers = new TransferManager(new InMemoryStateStore(timeProvider: clock), clock);
+        var store = new InMemoryStateStore(timeProvider: clock);
+        var transfers = new TransferManager(store, clock);
         var reaper = new RecordingReaper();
         using var cleanup = new TransferCleanupService(
-            transfers, reaper, Options.Create(config), NullLogger<TransferCleanupService>.Instance, clock);
+            transfers, reaper, new StoreReachability(store, NullLogger<StoreReachability>.Instance, clock), Options.Create(config), NullLogger<TransferCleanupService>.Instance, clock);
 
         await startTheTransfer(transfers);
         await cleanup.StartAsync(CancellationToken.None);

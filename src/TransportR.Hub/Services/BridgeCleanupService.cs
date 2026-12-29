@@ -22,6 +22,7 @@ internal class BridgeCleanupService : BackgroundService
     private readonly ILogger<BridgeCleanupService> _logger;
     private readonly ITransferReaper _reaper;
     private readonly BridgeManager _bridgeManager;
+    private readonly StoreReachability _store;
     private readonly DataPlaneConfiguration _config;
     private readonly TimeProvider _time;
 
@@ -29,6 +30,7 @@ internal class BridgeCleanupService : BackgroundService
         ILogger<BridgeCleanupService> logger,
         ITransferReaper reaper,
         BridgeManager bridgeManager,
+        StoreReachability store,
         IOptions<DataPlaneConfiguration> config,
         TimeProvider? timeProvider = null)
     {
@@ -36,6 +38,7 @@ internal class BridgeCleanupService : BackgroundService
         _logger = logger;
         _reaper = reaper;
         _bridgeManager = bridgeManager;
+        _store = store;
         _config = config.Value;
     }
 
@@ -67,19 +70,17 @@ internal class BridgeCleanupService : BackgroundService
     private async Task CleanupStaleBridgesAsync(CancellationToken ct)
     {
         var timeout = TimeSpan.FromSeconds(_config.BridgeTimeoutSeconds);
-        var now = _time.GetUtcNow().UtcDateTime;
+
+        // The peer a bridge waits for is admitted from the store: an outage keeps it away.
+        var countsFrom = await _store.SilenceCountsFromAsync(
+            from => _bridgeManager.Bridges.Any(entry => WaitingFor(entry.Value, from) >= timeout),
+            ct).ConfigureAwait(false);
+        if (countsFrom is not { } waitsFrom) return;
 
         foreach (var kvp in _bridgeManager.Bridges)
         {
             var bridge = kvp.Value;
-
-            // An Active bridge is judged by TransferCleanupService, on the bytes its streams carry and
-            // the transfer's heartbeats; this sweep only ends a bridge stuck waiting for a peer.
-            if (bridge.State == BridgeState.Active)
-                continue;
-
-            var idleTime = now - bridge.LastActivity;
-            if (idleTime < timeout)
+            if (WaitingFor(bridge, waitsFrom) is not { } idleTime || idleTime < timeout)
                 continue;
 
             _logger.LogWarning("Bridge {BridgeKey} timed out after {IdleSeconds}s of inactivity.",
@@ -87,5 +88,15 @@ internal class BridgeCleanupService : BackgroundService
 
             await _reaper.ReapAsync(bridge.TransferId, TransferEndReasons.BridgeTimeout, ct).ConfigureAwait(false);
         }
+    }
+
+    // Null for an Active bridge, which TransferCleanupService judges, on the bytes its streams carry and the
+    // transfer's heartbeats; this sweep only ends a bridge stuck waiting for a peer.
+    private TimeSpan? WaitingFor(ConnectionBridge bridge, DateTime waitsFrom)
+    {
+        if (bridge.State == BridgeState.Active) return null;
+
+        var since = bridge.LastActivity > waitsFrom ? bridge.LastActivity : waitsFrom;
+        return _time.GetUtcNow().UtcDateTime - since;
     }
 }

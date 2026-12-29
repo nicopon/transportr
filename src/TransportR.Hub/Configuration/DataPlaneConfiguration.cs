@@ -30,6 +30,10 @@ public sealed class DataPlaneConfiguration
     /// progress keeps refreshing this, on purpose — it is what stops a network glitch from killing
     /// a healthy transfer. Use <see cref="StalledProgressTimeoutSeconds"/> to bound that case as
     /// well.
+    /// <para>
+    /// The hub admits heartbeats from the state store. While the store does not answer, neither this timeout nor
+    /// the two others of this class end a transfer; each starts over once it answers again.
+    /// </para>
     /// </remarks>
     public int TransferInactivityTimeoutSeconds { get; set; } = 60;
 

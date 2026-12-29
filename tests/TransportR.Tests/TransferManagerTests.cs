@@ -338,7 +338,7 @@ public class TransferManagerTests
             new UploadEpochs(clock, NullLogger<UploadEpochs>.Instance), NullLogger<TransferTerminator>.Instance));
         var config = new DataPlaneConfiguration();
         using var cleanup = new TransferCleanupService(
-            replica, reaper, Options.Create(config), NullLogger<TransferCleanupService>.Instance, clock);
+            replica, reaper, new StoreReachability(store, NullLogger<StoreReachability>.Instance, clock), Options.Create(config), NullLogger<TransferCleanupService>.Instance, clock);
 
         await replica.RegisterParticipantsAsync("witness", Guid.NewGuid(), Guid.NewGuid());
         await cleanup.StartAsync(CancellationToken.None);

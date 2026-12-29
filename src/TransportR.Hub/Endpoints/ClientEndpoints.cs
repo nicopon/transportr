@@ -40,6 +40,7 @@ internal sealed class ClientEndpoints
     private readonly ClientStreams _streams;
     private readonly TransferInitiator _initiator;
     private readonly ITransferManager _transferManager;
+    private readonly StoreReachability _storeReachability;
     private readonly AffinityOptions _affinityOptions;
     private readonly TimeSpan _inactivityTimeout;
     private readonly bool _exposeSubjectInDiscovery;
@@ -54,6 +55,7 @@ internal sealed class ClientEndpoints
         ClientStreams streams,
         TransferInitiator initiator,
         ITransferManager transferManager,
+        StoreReachability storeReachability,
         IOptions<AffinityOptions> affinityOptions,
         IOptions<DataPlaneConfiguration> dataPlane,
         TimeProvider timeProvider,
@@ -67,6 +69,7 @@ internal sealed class ClientEndpoints
         _streams = streams;
         _initiator = initiator;
         _transferManager = transferManager;
+        _storeReachability = storeReachability;
         _affinityOptions = affinityOptions.Value;
         _inactivityTimeout = TimeSpan.FromSeconds(dataPlane.Value.TransferInactivityTimeoutSeconds);
         _exposeSubjectInDiscovery = clientRegistry.Value.ExposeSubjectInDiscovery;
@@ -478,7 +481,17 @@ internal sealed class ClientEndpoints
     /// </summary>
     private async Task<ClientRegistration?> AdmitAsync(HttpContext context, Guid clientId)
     {
-        var client = await _stateStore.GetClientAsync(clientId);
+        ClientRegistration? client;
+        try
+        {
+            client = await _stateStore.GetClientAsync(clientId);
+        }
+        catch
+        {
+            _storeReachability.NoteFailure();
+            throw;
+        }
+
         if (client == null || !RegisteredCaller.Attests(_identityProvider, context.User, client))
         {
             _logger.LogWarning("Request of {ClientId} refused: {Reason}", clientId,

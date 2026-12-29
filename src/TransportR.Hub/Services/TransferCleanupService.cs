@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using TransportR.Hub.Diagnostics;
 using TransportR.Hub.Interfaces;
+using TransportR.Hub.Models;
 
 namespace TransportR.Hub.Services;
 
@@ -12,6 +13,7 @@ internal class TransferCleanupService : BackgroundService
 
     private readonly ITransferManager _transferManager;
     private readonly ITransferReaper _reaper;
+    private readonly StoreReachability _store;
     private readonly ILogger<TransferCleanupService> _logger;
     private readonly TimeProvider _time;
 
@@ -24,6 +26,7 @@ internal class TransferCleanupService : BackgroundService
     public TransferCleanupService(
         ITransferManager transferManager,
         ITransferReaper reaper,
+        StoreReachability store,
         IOptions<DataPlaneConfiguration> config,
         ILogger<TransferCleanupService> logger,
         TimeProvider? timeProvider = null)
@@ -35,6 +38,7 @@ internal class TransferCleanupService : BackgroundService
             : null;
         _transferManager = transferManager;
         _reaper = reaper;
+        _store = store;
         _logger = logger;
     }
 
@@ -62,15 +66,17 @@ internal class TransferCleanupService : BackgroundService
 
     private async Task CleanupStaleTransfersAsync(CancellationToken ct)
     {
-        var now = _time.GetUtcNow().UtcDateTime;
-        var transfers = _transferManager.GetAllTransfers();
+        var countsFrom = await _store.SilenceCountsFromAsync(
+            from => _transferManager.GetAllTransfers().Any(transfer => IsInactive(transfer, from) || IsStalled(transfer, from)),
+            ct);
+        if (countsFrom is not { } silenceFrom) return;
 
-        foreach (var transfer in transfers)
+        foreach (var transfer in _transferManager.GetAllTransfers())
         {
             // LastActivityUtc covers Heartbeats and Pings (KeepAlive), so it only fires once the
             // peer has gone silent entirely - that is what keeps a network glitch from killing a
             // healthy transfer.
-            if (now - transfer.LastActivityUtc > _inactivityTimeout)
+            if (IsInactive(transfer, silenceFrom))
             {
                 _logger.LogWarning("Transfer {TransferId} INACTIVE (LastActivity: {LastActivity}).",
                     transfer.TransferId, transfer.LastActivityUtc);
@@ -81,8 +87,7 @@ internal class TransferCleanupService : BackgroundService
 
             // A peer that heartbeats but never advances is invisible to the check above. Opt-in,
             // because a reconnection looks exactly like this from here.
-            if (_stalledProgressTimeout is { } stalledTimeout &&
-                now - transfer.LastProgressUtc > stalledTimeout)
+            if (IsStalled(transfer, silenceFrom))
             {
                 _logger.LogWarning(
                     "Transfer {TransferId} STALLED: alive but no progress since {LastProgress} " +
@@ -94,4 +99,14 @@ internal class TransferCleanupService : BackgroundService
             }
         }
     }
+
+    private bool IsInactive(TransferState transfer, DateTime silenceFrom) =>
+        SilentFor(transfer.LastActivityUtc, silenceFrom) > _inactivityTimeout;
+
+    // Progress is read off the heartbeats alone, so it stops with the store even on a transfer whose data flows.
+    private bool IsStalled(TransferState transfer, DateTime silenceFrom) =>
+        _stalledProgressTimeout is { } timeout && SilentFor(transfer.LastProgressUtc, silenceFrom) > timeout;
+
+    private TimeSpan SilentFor(DateTime lastHeard, DateTime silenceFrom) =>
+        _time.GetUtcNow().UtcDateTime - (lastHeard > silenceFrom ? lastHeard : silenceFrom);
 }

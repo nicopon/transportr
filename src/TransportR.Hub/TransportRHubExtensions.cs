@@ -219,6 +219,9 @@ public static class TransportRHubExtensions
         services.AddSingleton<IAccessReconciler, AccessReconciler>();
         services.AddHostedService<AccessSweepService>();
 
+        // Whether a silence is the clients' or the store's, for the two sweeps below.
+        services.AddSingleton<StoreReachability>();
+
         // Bridge cleanup service
         services.AddHostedService<BridgeCleanupService>();
 

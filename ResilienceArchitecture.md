@@ -212,6 +212,17 @@ What `TransferCleanupService` judges:
 -   **Inactivity policy** (`TransferInactivityTimeoutSeconds`, 60 s): a transfer with no activity at all, neither a heartbeat nor a byte, is ended, whether or not it ever reported. The hub knows a transfer from its registration, or from the first of its streams it accepts. Heartbeats and probes refresh `LastActivityUtc`, so this deliberately does **not** fire for a peer that is connected but stuck.
 -   **Stalled-progress policy** (`StalledProgressTimeoutSeconds`, **disabled** by default): a transfer alive but whose counters have not moved is ended. This is the "Zombie" case (a deadlock or a client issue).
 -   **Why the second is opt-in**: from the hub, a reconnection looks like a stall, since neither makes progress. Enabling it means naming the longest outage the deployment intends to survive, above `BridgeTimeoutSeconds` (*Cross-process invariants*).
+-   **While the state store does not answer, neither reaper ends anything** (`StoreReachability`). The hub admits a
+    heartbeat, a probe or a reopened stream from the store, so an outage silences live transfers, stops their counters
+    and keeps a bridge's peer away.
+    -   *Once it answers again*, a silence counts from the first pass that finds it so: every transfer has a whole
+        timeout to be heard.
+    -   *An outage can begin and end between two passes*: a heartbeat or a probe the store failed counts as one.
+    -   *The price* is a dead transfer kept for the outage and one more timeout. A store that fails again meanwhile
+        starts the count over.
+    -   *A pass asks the store once*, and only when it has something to end or a failure to clear.
+    -   *The access sweep is not concerned*: it reads the rights it judges from the store. It judges nothing during an
+        outage, and applies what it reads at its first pass afterwards, a token that expired meanwhile included.
 -   **Not a liveness check**: a transfer whose participant's token ran out, or whose groups may no longer reach each other, is ended by the access sweep instead (see "Token Renewal" in `SecurityArchitecture.md`).
 
 **What the clients see.** A transfer the hub ends is cancelled on both clients with a `cancel-transfer` event, whatever

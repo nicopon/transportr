@@ -141,6 +141,7 @@ public class AccessDecisionTests
             streams,
             new TransferInitiator(streams, store, transfers, policy, affinity, Options.Create(new AccessOptions()), logs.Factory.CreateLogger<TransferInitiator>(), clock, new HubDrainState()),
             transfers,
+            new StoreReachability(store, logs.Factory.CreateLogger<StoreReachability>(), clock),
             affinity,
             Options.Create(new DataPlaneConfiguration()),
             clock,

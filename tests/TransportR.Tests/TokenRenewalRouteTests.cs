@@ -195,6 +195,7 @@ public class TokenRenewalRouteTests
             streams,
             new TransferInitiator(streams, store, transfers, policy, affinity, Options.Create(new AccessOptions()), NullLogger<TransferInitiator>.Instance, clock, drain),
             transfers,
+            new StoreReachability(store, NullLogger<StoreReachability>.Instance, clock),
             affinity,
             Options.Create(new DataPlaneConfiguration()),
             clock,
