@@ -87,6 +87,19 @@ wait_for_redis() {
     # Optional: Send PING? simplified check via nc/port open is usually enough for local dev
 }
 
+# redis-cli against the Redis start_redis started and no other: a FLUSHALL sent to whatever answers on the
+# port could empty someone else's store.
+own_redis_cli() {
+    if [ -n "$REDIS_CONTAINER" ]; then
+        docker exec "$REDIS_CONTAINER" redis-cli "$@"
+    elif [ -n "$REDIS_PID" ] && kill -0 "$REDIS_PID" 2>/dev/null && command -v redis-cli >/dev/null 2>&1; then
+        redis-cli -p "$REDIS_PORT" "$@"
+    else
+        log_error "No redis-cli for the Redis of this run" >&2
+        return 1
+    fi
+}
+
 # Stop Redis
 stop_redis() {
     if [ -n "$REDIS_CONTAINER" ]; then

@@ -57,27 +57,38 @@ start_toxiproxy() {
     log_info "Toxiproxy started (PID: $TOXIPROXY_PID)"
 }
 
-# Create proxy for the Hub
-create_hub_proxy() {
-    log_step "Creating Hub proxy (localhost:$HUB_PROXY_PORT -> localhost:$HUB_REAL_PORT)..."
-    
+# A proxy named $1, from localhost:$2 to localhost:$3, on the server start_toxiproxy started.
+create_proxy() {
+    local name=$1 listen=$2 upstream=$3
     local cli
     cli=$(toxiproxy_tool toxiproxy-cli) || return 1
-    
+
     # Create proxy - proxy name is the last positional argument. A failed create is tolerated only
     # if the proxy is there afterwards (a leftover from an earlier run makes it fail); the check
     # below is what decides, so the CLI's own message is kept for when it does not pass.
     local create_output
     create_output=$("$cli" -h "localhost:$TOXIPROXY_PORT" create \
-        -l "localhost:$HUB_PROXY_PORT" \
-        -u "localhost:$HUB_REAL_PORT" \
-        hub_proxy 2>&1) || true
+        -l "localhost:$listen" \
+        -u "localhost:$upstream" \
+        "$name" 2>&1) || true
 
-    if ! curl -sf "http://localhost:$TOXIPROXY_PORT/proxies/hub_proxy" > /dev/null; then
-        log_error "Hub proxy does not exist after creating it. toxiproxy-cli said: ${create_output:-<nothing>}"
+    if ! curl -sf "http://localhost:$TOXIPROXY_PORT/proxies/$name" > /dev/null; then
+        log_error "Proxy $name does not exist after creating it. toxiproxy-cli said: ${create_output:-<nothing>}"
         return 1
     fi
+}
 
+# Disabled ($2 false), the proxy $1 closes what goes through it and refuses new connections. Non-zero when the
+# server did not take the change.
+set_proxy_enabled() {
+    curl -sf -X POST "http://localhost:$TOXIPROXY_PORT/proxies/$1" \
+        -H "Content-Type: application/json" -d "{\"enabled\":$2}" > /dev/null
+}
+
+# Create proxy for the Hub
+create_hub_proxy() {
+    log_step "Creating Hub proxy (localhost:$HUB_PROXY_PORT -> localhost:$HUB_REAL_PORT)..."
+    create_proxy hub_proxy "$HUB_PROXY_PORT" "$HUB_REAL_PORT" || return 1
     log_info "Hub proxy created"
     
     # Apply permanent bandwidth limit (100 Mbps = 12.5 MB/s = 12500 KB/s)

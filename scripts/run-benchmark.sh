@@ -66,7 +66,7 @@ cleanup() {
     if [ "$ENABLE_IDP" == "true" ]; then
         stop_idp 2>/dev/null || true
     fi
-    if [ "$ENABLE_CHAOS" == "true" ]; then
+    if [ "$ENABLE_CHAOS" == "true" ] || [ -n "$REDIS_PROXY_PORT" ]; then
         stop_toxiproxy 2>/dev/null || true
     fi
     if [ -n "$USE_REDIS" ]; then
@@ -117,8 +117,13 @@ fi
 # Ensure test data exists
 ensure_test_data ${NUM_ITEMS:-2000000}
 
-# Start Toxiproxy if chaos mode is enabled
-if [ "$ENABLE_CHAOS" == "true" ]; then
+if [ -n "$REDIS_PROXY_PORT" ] && [ -z "$USE_REDIS" ]; then
+    log_error "REDIS_PROXY_PORT puts a proxy in front of the run's Redis, and needs USE_REDIS"
+    exit 1
+fi
+
+# Start Toxiproxy if chaos mode is enabled, or if a proxy stands in front of Redis
+if [ "$ENABLE_CHAOS" == "true" ] || [ -n "$REDIS_PROXY_PORT" ]; then
     source "$SCRIPT_DIR/lib/chaos.sh"
     start_toxiproxy || exit 1
 fi
@@ -127,6 +132,11 @@ fi
 if [ -n "$USE_REDIS" ]; then
     source "$SCRIPT_DIR/lib/redis.sh"
     start_redis || exit 1
+fi
+
+if [ -n "$REDIS_PROXY_PORT" ]; then
+    create_proxy redis_proxy "$REDIS_PROXY_PORT" "$REDIS_PORT" || exit 1
+    log_info "Redis proxy on port $REDIS_PROXY_PORT, in front of $REDIS_PORT"
 fi
 
 # Configure environment
@@ -283,6 +293,33 @@ if [ -n "$HA_MAX_STALL_SECONDS$HA_MAX_HUB_LIFETIME_SECONDS" ] && [ "$HA_INSTANCE
     exit 1
 fi
 
+if [ -n "$REDIS_FAULT_AT_SECONDS" ]; then
+    if [ "$ENABLE_HA" != "true" ] || [ -z "$USE_REDIS" ]; then
+        log_error "REDIS_FAULT_AT_SECONDS fails the store the hubs share, and needs ENABLE_HA=true and USE_REDIS"
+        exit 1
+    fi
+    if [ -n "$HA_KILL_BRIDGE_HUB_AT_SECONDS" ]; then
+        log_error "REDIS_FAULT_AT_SECONDS and HA_KILL_BRIDGE_HUB_AT_SECONDS are each one fault, and a run takes one"
+        exit 1
+    fi
+    case "$REDIS_FAULT" in
+        outage)
+            if [ -z "$REDIS_PROXY_PORT" ] || [ -z "$REDIS_OUTAGE_SECONDS" ]; then
+                log_error "REDIS_FAULT=outage cuts the proxy in front of Redis, and needs REDIS_PROXY_PORT and REDIS_OUTAGE_SECONDS"
+                exit 1
+            fi ;;
+        flush)
+            if [ "$ENABLE_CHAOS" != "true" ] || [ -n "$REDIS_OUTAGE_SECONDS" ]; then
+                log_error "REDIS_FAULT=flush closes the clients' connections through the hub proxy: it needs ENABLE_CHAOS=true and takes no REDIS_OUTAGE_SECONDS"
+                exit 1
+            fi ;;
+        *) log_error "Unknown REDIS_FAULT: $REDIS_FAULT (outage or flush)"; exit 1 ;;
+    esac
+elif [ -n "$REDIS_FAULT$REDIS_OUTAGE_SECONDS" ]; then
+    log_error "REDIS_FAULT and REDIS_OUTAGE_SECONDS describe a fault, and need REDIS_FAULT_AT_SECONDS"
+    exit 1
+fi
+
 # nginx fronts a single hub: HA and chaos each place their own proxy in the clients' path
 if [ "$ENABLE_NGINX" == "true" ] && { [ "$ENABLE_HA" == "true" ] || [ "$ENABLE_CHAOS" == "true" ]; }; then
     log_error "ENABLE_NGINX stands in front of a single hub and cannot be combined with ENABLE_HA or ENABLE_CHAOS"
@@ -374,7 +411,8 @@ if [ "$ENABLE_CHAOS" == "true" ]; then
     case "${CHAOS_PROGRAM:-loop}" in
         loop) start_chaos_injection ;;
         hold) ;;  # started below, once the sender is running
-        *) log_error "Unknown CHAOS_PROGRAM: $CHAOS_PROGRAM (loop or hold)"; exit 1 ;;
+        none) ;;  # the proxy is there for a fault the run injects itself
+        *) log_error "Unknown CHAOS_PROGRAM: $CHAOS_PROGRAM (loop, hold or none)"; exit 1 ;;
     esac
 fi
 
@@ -397,6 +435,16 @@ if [ -n "$HA_KILL_BRIDGE_HUB_AT_SECONDS" ]; then
     start_bridge_hub_kill "$HA_KILL_BRIDGE_HUB_AT_SECONDS"
     observe_instance_loss "$SENDER_STARTED_AT" || exit 1
     log_info "✅ $SCENARIO_NAME recorded: $OUTPUT_DIR/instance-loss.log"
+    exit 0
+fi
+
+# A run that fails the shared store records what came of the transfer, judges nothing, and ends here.
+if [ -n "$REDIS_FAULT_AT_SECONDS" ]; then
+    source "$SCRIPT_DIR/lib/instance-loss.sh"
+    source "$SCRIPT_DIR/lib/store-outage.sh"
+    start_store_fault
+    observe_store_fault "$SENDER_STARTED_AT" || exit 1
+    log_info "✅ $SCENARIO_NAME recorded: $OUTPUT_DIR/store-outage.log"
     exit 0
 fi
 

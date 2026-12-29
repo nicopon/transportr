@@ -109,6 +109,23 @@ within() {
     awk -v duration="${1%s}" -v bound="$2" 'BEGIN { exit !(duration + 0 <= bound + 0) }'
 }
 
+# "<seconds> <from> <interval>": from the time $2 to the last receiver's exit, or to the end of the samples of
+# $1, the longest time the receivers' CSVs did not grow, how long after $2 it began, and the widest gap
+# between two samples. The silence after the last line counts unless the transfer completed ($3 is 1).
+longest_stall() {
+    awk -v t0="$2" -v completed="$3" '
+        $1 < t0 { next }
+        !seen { seen = 1; mark = t0; size = $2; previous = $1 }
+        { if ($1 - previous > interval) interval = $1 - previous; previous = $1 }
+        $2 != size { if ($1 - mark > longest) { longest = $1 - mark; from = mark - t0 } mark = $1; size = $2 }
+        { end = $1 }
+        $4 == 0 { exit }
+        END {
+            if (!completed && end - mark > longest) { longest = end - mark; from = mark - t0 }
+            printf "%.1f %.1f %.2f", longest, from, interval
+        }' "$1"
+}
+
 # What one side's structured log says of the transfer: "completed", "failed: <exception>", or "none".
 # $1 is the glob of its logs in $OUTPUT_DIR, $2 the line of a success, $3 the line of a failure, which
 # the exception follows.
@@ -190,20 +207,9 @@ observe_instance_loss() {
         { last = $1 }
         END { if (!ended) printf "still alive after %.1fs", last - t0 }' "$samples")
 
-    # From the signal to the last receiver's exit, or to the end of the observation: the longest time
-    # the CSVs did not grow. The silence after the last line counts unless the transfer completed.
     local completed=0 stall stall_from interval
     [ "$receiver_outcome" == "completed" ] && completed=1
-    read -r stall stall_from interval <<< "$(awk -v t0="$t0" -v completed="$completed" '
-        NR == 1 { mark = t0; size = $2; previous = $1 }
-        NR > 1 { if ($1 - previous > interval) interval = $1 - previous; previous = $1 }
-        $2 != size { if ($1 - mark > longest) { longest = $1 - mark; from = mark - t0 } mark = $1; size = $2 }
-        { end = $1 }
-        $4 == 0 { exit }
-        END {
-            if (!completed && end - mark > longest) { longest = end - mark; from = mark - t0 }
-            printf "%.1f %.1f %.2f", longest, from, interval
-        }' "$samples")"
+    read -r stall stall_from interval <<< "$(longest_stall "$samples" "$t0" "$completed")"
 
     # A line count alone lets a duplicate make up for a missing item. Recorded here, and judged only
     # with HA_INSTANCE_LOSS_EXPECT.
