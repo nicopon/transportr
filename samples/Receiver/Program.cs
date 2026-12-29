@@ -190,7 +190,7 @@ try
                 await using (transfer)
                 {
                     logger.LogInformation("[Transfer {TransferId}] Starting reception (BatchSize: {BatchSize})", transfer.TransferId, transfer.BatchSize);
-                    await ProcessStreamAsync(transfer, broker, receiverOptions.OutputDirectory, showProgress, receiverOptions.ConsumeItemsPerSecond, cts.Token, logger);
+                    await ProcessStreamAsync(transfer, broker, receiverOptions.OutputDirectory, showProgress, receiverOptions.ConsumeItemsPerSecond, receiverOptions.ConsumeHoldSeconds, cts.Token, logger);
 
                     // ProcessStreamAsync's loop already waits for the shutdown handshake before
                     // returning (and throws into the same catch below if it fails), so this now
@@ -401,7 +401,7 @@ static async Task<long> WriteByteStreamAsync(ByteReceive transfer, string output
     return file.Length;
 }
 
-static async Task<long> ProcessStreamAsync(Receive<Order> transfer, IDataClient broker, string outputDirectory, bool showProgress, int consumeItemsPerSecond, CancellationToken cancellationToken, Microsoft.Extensions.Logging.ILogger logger)
+static async Task<long> ProcessStreamAsync(Receive<Order> transfer, IDataClient broker, string outputDirectory, bool showProgress, int consumeItemsPerSecond, int consumeHoldSeconds, CancellationToken cancellationToken, Microsoft.Extensions.Logging.ILogger logger)
 {
     var csvFile = Path.Combine(outputDirectory, $"orders_{transfer.TransferId}.csv");
     using var writer = new StreamWriter(csvFile, false);
@@ -438,6 +438,13 @@ static async Task<long> ProcessStreamAsync(Receive<Order> transfer, IDataClient 
             }
 
             await writer.WriteLineAsync($"{order.OrderId},{order.OrderDate:O},{order.CustomerName},{order.CustomerEmail},{order.ShippingAddress},{order.BillingAddress},{order.TotalAmount},{order.TaxAmount},{order.DiscountAmount},{order.Currency},{order.PaymentMethod},{order.Status},{order.ShippingPriority},{order.TrackingNumber},{order.Notes}");
+
+            if (consumeHoldSeconds > 0 && itemsReceived == ReceiverOptions.ItemsBeforeHold)
+            {
+                await writer.FlushAsync(cancellationToken);
+                logger.LogInformation("[Transfer {TransferId}] Consumer held for {Seconds}s after {ItemsReceived} items", transfer.TransferId, consumeHoldSeconds, itemsReceived);
+                await Task.Delay(TimeSpan.FromSeconds(consumeHoldSeconds), cancellationToken);
+            }
 
             if (itemsReceived % 20000 == 0 && !showProgress)
             {

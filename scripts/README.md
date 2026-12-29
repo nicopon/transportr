@@ -82,8 +82,8 @@ Unified benchmark runner with scenario support.
 | `ha-instance-loss-no-hc` | The same with 2 hubs and no health check at the proxy; records the outcome, judges nothing |
 | `ha-drain` | `ha-instance-loss` with the hub stopped instead (`SIGTERM`, drain of 40 s, shutdown bounded at 60 s), the proxy polling `/health/ready`. The transfer must complete on the other hub, within a bound on its longest stall and on how long the stopped hub lives on. In `test-all.sh` |
 | `ha-drain-segments` | `ha-drain` with both clients told to use segments only. In `test-all.sh` |
-| `ha-store-outage` | 2 hubs on Redis, with a Toxiproxy between them and Redis; the proxy is disabled for 20 s while the transfer flows. Records the outcome, judges nothing (below) |
-| `ha-store-outage-parked` | The same with the receiver of `parked-receiver`, Redis out for 90 s. Records the outcome, judges nothing. About nine minutes |
+| `ha-store-outage` | 2 hubs on Redis, with a Toxiproxy between them and Redis; the proxy is disabled for 20 s while the transfer flows. The transfer must complete, and the TestProxy, which polls `/health/ready`, must keep both hubs in rotation (below). In `test-all.sh` |
+| `ha-store-outage-parked` | The same with Redis out for 60 s, longer than the hubs' inactivity timeout (32 s here), under a receiver that takes nothing meanwhile: the pipe is full, and the hub reads nothing of the transfer. No hub may end it, and it must complete once the consumer goes on. About three minutes. In `test-all.sh` |
 | `ha-store-emptied` | 2 hubs under JWT authentication (TestIdp): Redis is flushed mid-transfer and the clients' connections are closed at once. Records the outcome, judges nothing |
 | `segments-default` | The `default` transfer with both clients told to use segments only (`WRITE_TRANSPORT=SegmentsOnly`); every write stream must have opened over segments |
 | `segments-chaos-cut-sender` | `chaos-cut-sender` with segments only |
@@ -180,6 +180,11 @@ An HA run on Redis takes these variables, read by `run-benchmark.sh` and `lib/st
 | `REDIS_FAULT_AT_SECONDS` | That long after the sender starts, `REDIS_FAULT` falls on the store |
 | `REDIS_FAULT` | `outage`: the Redis proxy is disabled, which closes the hubs' connections and refuses new ones; the data stays and keeps expiring. `flush`: `FLUSHALL`, then the clients' connections through the hub proxy are closed (`ENABLE_CHAOS=true`, `CHAOS_PROGRAM=none`) |
 | `REDIS_OUTAGE_SECONDS` | With `outage`: how long the proxy stays disabled |
+| `REDIS_FAULT_EXPECT` | `completed`: the outcome is judged (below). Unset, it is only recorded |
+| `REDIS_FAULT_ON_PARKED_TRANSFER` | `true`: a hub that read any of the transfer during the outage is a setup error |
+| `CONSUME_HOLD_SECONDS` | The sample receiver stops consuming for that long after its 1000th item, which parks the transfer |
+| `ACKNOWLEDGEMENT_TIMEOUT_SECONDS` | `AcknowledgementTimeout` of the sample sender, which a hold has to stay under |
+| `TRANSFER_INACTIVITY_TIMEOUT_SECONDS` | `DataPlaneConfiguration.TransferInactivityTimeoutSeconds` of the sample hubs |
 
 The run then waits for the clients, up to `TRANSFER_TIMEOUT_SECONDS`, and writes `store-outage.log` and
 `store-outage.csv`:
@@ -192,8 +197,12 @@ The run then waits for the clients, up to `TRANSFER_TIMEOUT_SECONDS`, and writes
   store, and how long after the store came back both were normal again;
 - after an outage, the keys that expired during it; after a flush, when each registration was back in the store.
 
-The outcome is not judged. The run fails only when it set no scene: the fault did not fall mid-transfer, or no hub met it
-(no store error logged during an outage; nothing logged of the clients or the transfer after a flush).
+With `REDIS_FAULT_EXPECT=completed`, the run fails unless both sides complete with every item once and in order, no hub
+ended the transfer from the fault on, and the proxy took no hub out of rotation. The first alone would prove little: a
+transfer the hub ends can come back with the store, and complete.
+
+Any run fails when it set no scene: the fault did not fall mid-transfer, or no hub met it (no store error logged during
+an outage; nothing logged of the clients or the transfer after a flush).
 
 ### `test-all.sh`, `verify-loop.sh`
 

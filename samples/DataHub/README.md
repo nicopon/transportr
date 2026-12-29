@@ -32,6 +32,7 @@ The hub's own routes are listed under "Communication Channels" in `TransportRArc
 | `USE_TEST_PROXY` | — | TestProxy URL: its state store and affinity handoff (ignored when `USE_REDIS` is set) |
 | `OUTPUT_DIR` | output | Where `hub.log` is written |
 | `DRAIN_TIMEOUT_SECONDS` | — | `DataPlaneConfiguration.DrainTimeoutSeconds` |
+| `TRANSFER_INACTIVITY_TIMEOUT_SECONDS` | — | `DataPlaneConfiguration.TransferInactivityTimeoutSeconds` |
 | `SHUTDOWN_TIMEOUT_SECONDS` | — | `HostOptions.ShutdownTimeout`, in seconds |
 | `Logging__LogLevel__Default` | Information | Log level |
 

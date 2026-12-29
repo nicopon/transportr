@@ -94,6 +94,14 @@ if (!string.IsNullOrEmpty(drainTimeoutSeconds))
     dataHubBuilder.ConfigureDataPlane(options => options.DrainTimeoutSeconds = seconds);
 }
 
+// Shorter than the library's, for a run that waits for the inactivity sweep.
+var inactivityTimeoutSeconds = Environment.GetEnvironmentVariable("TRANSFER_INACTIVITY_TIMEOUT_SECONDS");
+if (!string.IsNullOrEmpty(inactivityTimeoutSeconds))
+{
+    var seconds = int.Parse(inactivityTimeoutSeconds, NumberStyles.None, CultureInfo.InvariantCulture);
+    dataHubBuilder.ConfigureDataPlane(options => options.TransferInactivityTimeoutSeconds = seconds);
+}
+
 var shutdownTimeoutSeconds = Environment.GetEnvironmentVariable("SHUTDOWN_TIMEOUT_SECONDS");
 if (!string.IsNullOrEmpty(shutdownTimeoutSeconds))
 {

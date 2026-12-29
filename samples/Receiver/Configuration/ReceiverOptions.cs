@@ -44,6 +44,19 @@ public class ReceiverOptions
     public int ConsumeItemsPerSecond { get; set; } = 0;
 
     /// <summary>
+    /// Holds the consumer for that long once it has written <see cref="ItemsBeforeHold"/> items, then lets it
+    /// go on. Zero (the default) never holds it.
+    /// </summary>
+    /// <remarks>
+    /// With a bounded receive buffer the receiver is parked meanwhile, and the whole pipe up to the sender
+    /// fills behind it. A pace slow enough to do the same never ends in a reasonable time.
+    /// </remarks>
+    public int ConsumeHoldSeconds { get; set; } = 0;
+
+    /// <summary>What the consumer writes before a hold, so that the transfer is seen to be under way.</summary>
+    public const int ItemsBeforeHold = 1000;
+
+    /// <summary>
     /// Seals every batch end to end. Both ends of a transfer have to set it alike.
     /// </summary>
     public bool EndToEndEncryption { get; set; }

@@ -16,6 +16,12 @@ public class SenderOptions
     public int? MaxInFlightBatches { get; set; }
 
     /// <summary>
+    /// How long the sender goes without an acknowledgement before it fails the transfer. Null keeps the
+    /// client default. To raise for a receiver that stays parked for longer than that.
+    /// </summary>
+    public int? AcknowledgementTimeoutSeconds { get; set; }
+
+    /// <summary>
     /// What may carry the write stream. Null keeps the client default.
     /// </summary>
     public WriteTransportPolicy? WriteTransport { get; set; }

@@ -147,8 +147,8 @@ export HEALTH_URL="http://localhost:$HUB_PORT/health"
 # A byte stream has no items to count, and the clients refuse a setting that does: say so here, before
 # anything starts, rather than from a client that fails to build.
 if [ -n "$BYTE_STREAM_BATCH_BYTES" ] \
-   && { [ -n "$BATCH_SIZE" ] || [ -n "$RECEIVE_MAX_ITEMS" ] || [ -n "$SOURCE_MAX_ITEMS" ] || [ -n "$CONSUME_ITEMS_PER_SECOND" ]; }; then
-    log_error "BATCH_SIZE, RECEIVE_MAX_ITEMS, SOURCE_MAX_ITEMS and CONSUME_ITEMS_PER_SECOND count items and cannot be combined with BYTE_STREAM_BATCH_BYTES"
+   && { [ -n "$BATCH_SIZE" ] || [ -n "$RECEIVE_MAX_ITEMS" ] || [ -n "$SOURCE_MAX_ITEMS" ] || [ -n "$CONSUME_ITEMS_PER_SECOND$CONSUME_HOLD_SECONDS" ]; }; then
+    log_error "BATCH_SIZE, RECEIVE_MAX_ITEMS, SOURCE_MAX_ITEMS, CONSUME_ITEMS_PER_SECOND and CONSUME_HOLD_SECONDS count items and cannot be combined with BYTE_STREAM_BATCH_BYTES"
     exit 1
 fi
 
@@ -185,6 +185,10 @@ export Sender__BatchFlushIntervalMs="$BATCH_FLUSH_INTERVAL_MS"
 # Only exported when a scenario asks for it; unset means the historical unbounded sender.
 if [ -n "$MAX_IN_FLIGHT_BATCHES" ]; then
     export Sender__MaxInFlightBatches="$MAX_IN_FLIGHT_BATCHES"
+fi
+# Unset keeps the client's own bound. Raised for a receiver that a scenario parks for longer than that.
+if [ -n "$ACKNOWLEDGEMENT_TIMEOUT_SECONDS" ]; then
+    export Sender__AcknowledgementTimeoutSeconds="$ACKNOWLEDGEMENT_TIMEOUT_SECONDS"
 fi
 # Unset leaves each client on its default policy, which prefers a WebSocket and falls back to segments.
 if [ -n "$WRITE_TRANSPORT" ]; then
@@ -239,6 +243,9 @@ fi
 if [ -n "$CONSUME_ITEMS_PER_SECOND" ]; then
     export Receiver__ConsumeItemsPerSecond="$CONSUME_ITEMS_PER_SECOND"
 fi
+if [ -n "$CONSUME_HOLD_SECONDS" ]; then
+    export Receiver__ConsumeHoldSeconds="$CONSUME_HOLD_SECONDS"
+fi
 
 # The byte-stream mode: the one figure it needs is the budget of a batch, and the samples take it on both
 # ends. Unset, the clients carry items; the batch size of those does not exist in this mode.
@@ -255,7 +262,10 @@ if [ -n "$RECEIVER_AUTH_CLIENTID" ]; then
     export Receiver__Auth__Scope="$RECEIVER_AUTH_SCOPE"
 fi
 
-# The sample hub's shutdown bounds. Unset, it keeps the library's and the host's own.
+# The sample hub's inactivity and shutdown bounds. Unset, it keeps the library's and the host's own.
+if [ -n "$TRANSFER_INACTIVITY_TIMEOUT_SECONDS" ]; then
+    export TRANSFER_INACTIVITY_TIMEOUT_SECONDS
+fi
 if [ -n "$DRAIN_TIMEOUT_SECONDS" ]; then
     export DRAIN_TIMEOUT_SECONDS
 fi
@@ -315,8 +325,12 @@ if [ -n "$REDIS_FAULT_AT_SECONDS" ]; then
             fi ;;
         *) log_error "Unknown REDIS_FAULT: $REDIS_FAULT (outage or flush)"; exit 1 ;;
     esac
-elif [ -n "$REDIS_FAULT$REDIS_OUTAGE_SECONDS" ]; then
-    log_error "REDIS_FAULT and REDIS_OUTAGE_SECONDS describe a fault, and need REDIS_FAULT_AT_SECONDS"
+    if [ -n "$REDIS_FAULT_EXPECT" ] && [ "$REDIS_FAULT_EXPECT" != "completed" ]; then
+        log_error "REDIS_FAULT_EXPECT=$REDIS_FAULT_EXPECT: 'completed' is the only outcome a run can expect"
+        exit 1
+    fi
+elif [ -n "$REDIS_FAULT$REDIS_OUTAGE_SECONDS$REDIS_FAULT_EXPECT$REDIS_FAULT_ON_PARKED_TRANSFER" ]; then
+    log_error "REDIS_FAULT, REDIS_OUTAGE_SECONDS, REDIS_FAULT_EXPECT and REDIS_FAULT_ON_PARKED_TRANSFER describe a fault, and need REDIS_FAULT_AT_SECONDS"
     exit 1
 fi
 
@@ -438,7 +452,8 @@ if [ -n "$HA_KILL_BRIDGE_HUB_AT_SECONDS" ]; then
     exit 0
 fi
 
-# A run that fails the shared store records what came of the transfer, judges nothing, and ends here.
+# A run that fails the shared store records what came of the transfer, judges it when the scenario names the
+# outcome it expects, and ends here.
 if [ -n "$REDIS_FAULT_AT_SECONDS" ]; then
     source "$SCRIPT_DIR/lib/instance-loss.sh"
     source "$SCRIPT_DIR/lib/store-outage.sh"

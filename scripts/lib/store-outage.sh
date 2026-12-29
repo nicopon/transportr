@@ -5,8 +5,10 @@
 #   outage  the proxy in front of it (REDIS_PROXY_PORT) is disabled for REDIS_OUTAGE_SECONDS: the hubs lose their
 #           connections and are refused new ones, and the store keeps its data. Expiries run on meanwhile.
 #   flush   FLUSHALL, then the connections the clients hold through the hub proxy (ENABLE_CHAOS) are closed
-# The outcome is recorded, never judged. The run fails only as a setup error: the fault did not fall mid-transfer,
-# or no hub met it.
+# The outcome is recorded, and judged with REDIS_FAULT_EXPECT=completed: the transfer completes, every item once
+# and in order, no hub ends it, and the proxy takes no hub out of rotation. Otherwise the run fails only as a setup
+# error: the fault did not fall mid-transfer, no hub met it, or, with REDIS_FAULT_ON_PARKED_TRANSFER=true, the hub
+# was still reading the transfer.
 #
 # Written to $OUTPUT_DIR:
 #   store-outage-events.log    each moment of the fault, with the lines received and whether the sender was alive
@@ -388,6 +390,10 @@ observe_store_fault() {
     health_changes=$(echo "$after" | sed -nE "s/.*Active health state of destination .(hub-[a-z]). .* is set to .([A-Za-z]+).*/\1 \2/p" | tr '\n' ',' | sed 's/,$//; s/,/, /g')
     strayed=$(echo "$after" | grep -c "Destination matching to the request affinity key is not found" || true)
 
+    # Renewed on the bytes a hub reads, so none that failed during the outage says it was reading nothing.
+    local renewals=""
+    [ -n "$lasted" ] && renewals=$(failed_renewals "$transfer" "$from" "$(local_stamp "$t1")")
+
     local sender_hub receiver_hub bridges sender_openings receiver_openings
     sender_hub=$(hubs_logging "connected with groups \[senders")
     receiver_hub=$(hubs_logging "connected with groups \[receivers")
@@ -410,7 +416,7 @@ observe_store_fault() {
         echo "hubs that piped the data bridge, before or after: ${bridges:-none}"
         echo "proxy, changes of the hubs' health from the fault on: ${health_changes:-none}; requests whose affinity hub was not available: $strayed"
         echo "store errors logged from the fault on: $errors"
-        [ -n "$lasted" ] && echo "session renewals that failed during the outage (the hub was reading the transfer): $(failed_renewals "$transfer" "$from" "$(local_stamp "$t1")")"
+        [ -n "$lasted" ] && echo "session renewals that failed during the outage (the hub was reading the transfer): $renewals"
         echo "first end of the transfer a hub logged: ${end_line:-none}"
         echo "first request about it a hub refused before that: ${refusal_line:-none}"
         for side in sender receiver; do
@@ -461,5 +467,29 @@ observe_store_fault() {
     if [ "$REDIS_FAULT" == "flush" ] && [ -z "$met" ]; then
         log_error "❌ Setup error: no hub logged anything of the clients or the transfer after the flush"
         return 1
+    fi
+    if [ "$REDIS_FAULT_ON_PARKED_TRANSFER" == "true" ] && [ "$renewals" != "none" ]; then
+        log_error "❌ Setup error: the pipe was not full, the hub was reading the transfer during the outage ($renewals)"
+        return 1
+    fi
+
+    if [ "$REDIS_FAULT_EXPECT" == "completed" ]; then
+        local failed=0 ended
+        if [ "$sender_outcome" != "completed" ] || [ "$receiver_outcome" != "completed" ] || [ "$items" != "yes" ]; then
+            log_error "❌ The transfer did not complete across the fault: sender $sender_outcome, receiver $receiver_outcome, $lines lines, every item once and in order: $items"
+            failed=1
+        fi
+        # A transfer a hub ends can still complete, when its streams reopen on a session that was not deleted.
+        ended=$(grep -E "INACTIVE|STALLED|ended \(|ended at the request" "$OUTPUT_DIR/store-outage-hub.log" | head -1 | cut -c1-260)
+        if [ -n "$ended" ]; then
+            log_error "❌ A hub ended the transfer: $ended"
+            failed=1
+        fi
+        if echo "$health_changes" | grep -q "Unhealthy"; then
+            log_error "❌ The proxy took a hub out of rotation, for a store that both hubs share: $health_changes"
+            failed=1
+        fi
+        [ "$failed" -eq 0 ] || return 1
+        log_info "✅ The transfer completed across the fault"
     fi
 }

@@ -122,6 +122,12 @@ else
     logger.LogInformation("Send window: unbounded");
 }
 
+if (senderOptions.AcknowledgementTimeoutSeconds is { } acknowledgementSeconds)
+{
+    clientBuilder.WithAcknowledgementTimeout(TimeSpan.FromSeconds(acknowledgementSeconds));
+    logger.LogInformation("Acknowledgement timeout: {Seconds}s", acknowledgementSeconds);
+}
+
 if (senderOptions.WriteTransport is { } writeTransport)
 {
     clientBuilder.WithWriteTransport(writeTransport);
@@ -314,6 +320,12 @@ static async Task RunByteStreamAsync(
     else
     {
         logger.LogInformation("Send window: unbounded");
+    }
+
+    if (options.AcknowledgementTimeoutSeconds is { } acknowledgementSeconds)
+    {
+        clientBuilder.WithAcknowledgementTimeout(TimeSpan.FromSeconds(acknowledgementSeconds));
+        logger.LogInformation("Acknowledgement timeout: {Seconds}s", acknowledgementSeconds);
     }
 
     if (options.WriteTransport is { } writeTransport)
