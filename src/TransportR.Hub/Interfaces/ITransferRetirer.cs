@@ -13,7 +13,8 @@ internal interface ITransferRetirer
     /// <summary>
     /// Removes <paramref name="transferId"/>'s state and bridges, and tells nobody: both participants
     /// have seen the transfer end, and a cancellation would only reach sessions that are done. Never
-    /// throws: a failure is logged, and the bridges and state left behind are the idle sweeps' to find.
+    /// throws: a failure is logged. A store that fails leaves only the shared session behind, whose removal
+    /// is then owed (<see cref="ITransferManager.OwedRemovals"/>).
     /// </summary>
     Task RetireAsync(string transferId);
 }

@@ -49,24 +49,9 @@ internal class TransferTerminator : ITransferTerminator, ITransferRetirer, ITran
     {
         try
         {
-            // Both are read first: removing the transfer takes them with it.
-            var held = _transferManager.GetTransfer(transferId) != null;
+            // Read first: removing the transfer takes them with it.
             var participants = await ReadParticipantsAsync(transferId);
-
-            bool removedTransfer;
-            List<ConnectionBridge> bridges;
-            try
-            {
-                (removedTransfer, bridges) = await RemoveAsync(transferId);
-            }
-            catch (Exception ex)
-            {
-                // A withdrawn right takes effect here, so the streams are cut whatever the store answers.
-                // The session stays there for now: this instance refuses the streams its clients reopen, and
-                // deletes it once the store answers.
-                _logger.LogError(ex, "The state store did not delete the session of transfer {TransferId}: it is deleted once the store answers", transferId);
-                (removedTransfer, bridges) = (held, RemoveBridges(transferId));
-            }
+            var (removedTransfer, bridges) = await RemoveAsync(transferId);
 
             if (removedTransfer || bridges.Count > 0)
             {
@@ -198,7 +183,22 @@ internal class TransferTerminator : ITransferTerminator, ITransferRetirer, ITran
     // end, the receiver's data GET is still on its way out, and cutting it would cut the end.
     private async Task<(bool RemovedTransfer, List<ConnectionBridge> Bridges)> RemoveAsync(string transferId)
     {
-        var removedTransfer = await _transferManager.RemoveTransferAsync(transferId);
+        // Read first: a removal that fails does not say whether there was a transfer to remove.
+        var held = _transferManager.GetTransfer(transferId) != null;
+        bool removedTransfer;
+        try
+        {
+            removedTransfer = await _transferManager.RemoveTransferAsync(transferId);
+        }
+        catch (Exception ex)
+        {
+            // An end takes effect here whatever the store answers, a withdrawn right first of all. The
+            // session stays there for now: this instance refuses the streams its clients reopen, and
+            // deletes it once the store answers.
+            _logger.LogError(ex, "The state store did not delete the session of transfer {TransferId}: it is deleted once the store answers", transferId);
+            removedTransfer = held;
+        }
+
         return (removedTransfer, RemoveBridges(transferId));
     }
 

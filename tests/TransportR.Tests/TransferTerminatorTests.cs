@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 using TransportR.Hub;
 using TransportR.Hub.Interfaces;
 using TransportR.Hub.Models;
@@ -137,20 +138,28 @@ public class TransferTerminatorTests
     }
 
     [Fact]
-    public async Task RetireAsync_WhenTheStateCannotBeRemoved_DoesNotThrow_AndKeepsTheBridges()
+    public async Task RetireAsync_WhenTheStateCannotBeRemoved_DoesNotThrow_AndStillRetiresTheBridges()
     {
-        // The bridges stay, completed, and the idle sweep finds them: a retirement is not worth
-        // failing the data stream's last request over.
+        // The data stream's last request waits on the retirement: a store that fails must not fail it.
         const string transferId = "transfer-1";
-        var dataKey = BridgeManager.KeyFor(transferId, ConnectionType.Data);
+        var clock = new FakeTimeProvider();
         var transfers = new TransferManagerSpy(_transferManager, () => throw new IOException("the store is down"));
         var terminator = new TransferTerminator(
-            transfers, _bridgeManager, _stateStore, _notifier, _epochs, NullLogger<TransferTerminator>.Instance);
+            transfers, _bridgeManager, _stateStore, _notifier, _epochs, NullLogger<TransferTerminator>.Instance, timeProvider: clock);
         _bridgeManager.GetOrCreate(transferId, ConnectionType.Data);
+        var control = _bridgeManager.GetOrCreate(transferId, ConnectionType.Control);
+        await Task.WhenAll(
+            control.RegisterSenderAsync(Stream.Null, Guid.NewGuid()),
+            control.RegisterReceiverAsync(Stream.Null, Guid.NewGuid()));
+        var acknowledging = control.SenderToken;
 
         await terminator.RetireAsync(transferId);
 
-        Assert.True(_bridgeManager.Bridges.ContainsKey(dataKey));
+        Assert.Empty(_bridgeManager.Bridges);
+        Assert.True(control.CompletionTask.IsCompletedSuccessfully);
+        Assert.False(acknowledging.IsCancellationRequested, "the receiver's write stream was given no time to end");
+        clock.Advance(TimeSpan.FromSeconds(2));
+        Assert.True(SpinWait.SpinUntil(() => acknowledging.IsCancellationRequested, TimeSpan.FromSeconds(5)));
     }
 
     [Fact]

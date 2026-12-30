@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
 using System.Net;
 using System.Net.Http.Json;
@@ -9,6 +10,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Time.Testing;
 using TransportR.Client;
 using TransportR.Hub;
+using TransportR.Hub.Diagnostics;
 using TransportR.Hub.Interfaces;
 using TransportR.Hub.Services;
 using TransportR.Protocol;
@@ -110,7 +112,7 @@ public class StoreOutageTests
         await RegisterClientsAsync(store);
         var transfers = host.Services.GetRequiredService<ITransferManager>();
         await transfers.RegisterParticipantsAsync(TransferId, SenderId, ReceiverId);
-        using var ends = CountEnds(host, out var ended);
+        using var ends = RecordEnds(host.Services, out var ended);
 
         // Twice, as a host that is told nothing of the failure may ask.
         store.Down = true;
@@ -128,7 +130,61 @@ public class StoreOutageTests
             clock.Advance(TimeSpan.FromSeconds(1));
             return await store.GetSessionAsync(TransferId) == null;
         }, "the session deleted once the store is back");
-        Assert.Equal(1, ended());
+        Assert.Equal([TransferEndReasons.Host], ended);
+    }
+
+    [Fact]
+    public async Task ATransferThatEndsWellDuringAnOutage_IsCountedOnce_AndLeavesNoBridgeToAStreamThatReopens()
+    {
+        var store = new OutageStore();
+        await using var hub = await TestHubServerFactory.StartLoopbackAsync(services =>
+            services.Replace(ServiceDescriptor.Singleton<IStateStore>(store)));
+        var bridges = hub.Services.GetRequiredService<BridgeManager>();
+        using var ends = RecordEnds(hub.Services, out var ended);
+        using var bare = new HttpClient { BaseAddress = new Uri(hub.BaseUrl) };
+        await using var sender = TestClients.Create(handler: null, hub.BaseUrl);
+        await using var receiver = TestClients.Create(handler: null, hub.BaseUrl);
+        var started = new TaskCompletionSource<Receive<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        receiver.OnTransferStarted(receive =>
+        {
+            started.TrySetResult(receive);
+            return Task.CompletedTask;
+        });
+        await sender.ConnectAsync();
+        await receiver.ConnectAsync();
+        var send = await sender.InitTransferAsync(receiver.ClientId, batchSize: 10);
+        await using var receive = await started.Task.WaitAsync(Bound);
+        await using var items = receive.ReceiveAsync().GetAsyncEnumerator();
+        await send.SendAsync(Enumerable.Range(0, 10).Select(i => $"item-{i}"));
+        for (var i = 0; i < 10; i++) Assert.True(await items.MoveNextAsync().AsTask().WaitAsync(Bound));
+
+        store.Down = true;
+        var consumed = items.MoveNextAsync().AsTask();
+        await send.CompleteAsync().WaitAsync(Bound);
+        Assert.False(await consumed.WaitAsync(Bound));
+        await receive.WaitForCompletionAsync().WaitAsync(Bound);
+        await send.DisposeAsync();
+
+        await EventuallyAsync(() => Task.FromResult(bridges.Bridges.Count == 0), "both bridges given back during the outage");
+        await AssertReopenedStreamsFindItGoneAsync();
+
+        store.Down = false;
+        await AssertReopenedStreamsFindItGoneAsync();
+        await EventuallyAsync(async () => await store.GetSessionAsync(send.TransferId) == null, "the session deleted once the store is back");
+        await AssertReopenedStreamsFindItGoneAsync();
+        Assert.Equal([TransferEndReasons.Completed], ended);
+
+        async Task AssertReopenedStreamsFindItGoneAsync()
+        {
+            foreach (var type in new[] { ConnectionType.Data, ConnectionType.Control })
+            {
+                using var reopened = await ReceiveAsync(bare, send.TransferId, type).WaitAsync(Bound);
+                Assert.Equal(HttpStatusCode.NotFound, reopened.StatusCode);
+                Assert.True(reopened.Headers.Contains(WireRoutes.RefusedHeader));
+            }
+
+            Assert.Empty(bridges.Bridges);
+        }
     }
 
     [Fact]
@@ -213,18 +269,19 @@ public class StoreOutageTests
             $"http://localhost{WireRoutes.ClientBase}/{SenderId}/{WireRoutes.TransfersSegment}/{TransferId}/{WireRoutes.HeartbeatSegment}",
             new { Items = 1, Acks = 0 });
 
-    private static Task<HttpResponseMessage> ReceiveAsync(HttpClient client)
+    private static Task<HttpResponseMessage> ReceiveAsync(
+        HttpClient client, string transferId = TransferId, ConnectionType type = ConnectionType.Data)
     {
-        var request = new HttpRequestMessage(HttpMethod.Get, $"http://localhost{WireRoutes.StreamBase}/{TransferId}/{WireRoutes.ReceiveSegment}");
-        request.Headers.Add("X-Connection-Type", nameof(ConnectionType.Data));
+        var request = new HttpRequestMessage(HttpMethod.Get, $"{WireRoutes.StreamBase}/{transferId}/{WireRoutes.ReceiveSegment}");
+        request.Headers.Add("X-Connection-Type", type.ToString());
         return client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
     }
 
-    /// <summary>Counts the ends the hub's own meter records from here on.</summary>
-    private static MeterListener CountEnds(IHost host, out Func<long> ended)
+    /// <summary>Records the reason of every end the hub's own meter counts from here on.</summary>
+    private static MeterListener RecordEnds(IServiceProvider services, out ConcurrentQueue<string> ended)
     {
-        long count = 0;
-        var meters = host.Services.GetRequiredService<IMeterFactory>();
+        var reasons = ended = new ConcurrentQueue<string>();
+        var meters = services.GetRequiredService<IMeterFactory>();
         var listener = new MeterListener
         {
             InstrumentPublished = (instrument, self) =>
@@ -235,9 +292,8 @@ public class StoreOutageTests
                 }
             }
         };
-        listener.SetMeasurementEventCallback<long>((_, value, _, _) => Interlocked.Add(ref count, value));
+        listener.SetMeasurementEventCallback<long>((_, _, tags, _) => reasons.Enqueue((string)tags[0].Value!));
         listener.Start();
-        ended = () => Interlocked.Read(ref count);
         return listener;
     }
 
