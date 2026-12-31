@@ -234,8 +234,8 @@ builder
 - **When it fails**, see "Troubleshooting".
 
 ### Serialization
-MessagePack is the recommended default: it takes any POCO without attributes or schema. JSON is about 20 % slower
-to produce in our benchmark, and can be sent uncompressed for debugging (`WithJsonSerialization(compress: false)`).
+MessagePack is the recommended default: it takes any POCO without attributes or schema. JSON is slower
+to produce, and can be sent uncompressed for debugging (`WithJsonSerialization(compress: false)`).
 Both ends of a
 transfer must use the same serializer and settings: a batch the receiver cannot decode fails the transfer.
 Any other format is an `IBatchSerializer<T>` away (`WithSerializer(maxBatchBytes => ...)` gives your serializer the bound configured by `WithMaxBatchBytes`).

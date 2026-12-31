@@ -221,10 +221,9 @@ Unit and in-process integration tests run in CI; the scenarios run on demand.
 
 ### Performance, and its conditions
 
-On one machine over loopback, the `default` scenario moves 2 million orders (about 500 bytes each as JSON) at
-450,000 to 630,000 items per second on the sender side. The range covers MessagePack and JSON
-(five interleaved runs each). The sample receiver, which writes every row to CSV, holds the end-to-end rate near
-135,000 items per second. Over a real network, bandwidth and item size decide.
+On one laptop (Apple M5 Pro), over loopback, the `default` scenario moves 2 million orders of about 500 bytes each at
+roughly 700,000 items per second with MessagePack and 500,000 with JSON. With the receiver writing every row to CSV, it
+stays around 500,000 end to end. These are orders of magnitude: over a network, bandwidth and item size decide.
 
 **One transfer has a ceiling of its own**: one serialization worker, and one connection per hop, never spread over
 several. Over a long round trip:
