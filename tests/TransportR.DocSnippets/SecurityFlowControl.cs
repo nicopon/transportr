@@ -5,7 +5,7 @@ namespace TransportR.DocSnippets;
 
 /// <summary>
 /// The flow control snippet of <c>SecurityArchitecture.md</c> ("Group Access Rules"), compiled.
-/// Edit it and the document together, as <see cref="ReadmeQuickStart"/>.
+/// <c>DocSnippetsTests</c> fails when the document shows other code.
 /// </summary>
 internal static class SecurityFlowControl
 {

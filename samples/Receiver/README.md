@@ -4,8 +4,10 @@ Sample TransportR receiver application: it uses `TransportRClient<T>` as a data 
 
 ## Usage
 
+From the repository root, with a hub running:
+
 ```bash
-dotnet run
+dotnet run --project samples/Receiver
 ```
 
 ## Configuration
@@ -19,6 +21,7 @@ dotnet run
 | `Receiver__ReceiveMaxItems` | unbounded | Receive buffer bound, in items |
 | `Receiver__ReceiveMaxBytes` | unbounded | Receive buffer bound, in wire bytes |
 | `Receiver__ByteStreamBatchBytes` | unset (items) | Byte-stream mode: each transfer is written as it arrives to `orders_<transferId>.bin`. The figure is the sender's batch budget, which this end only needs to enter the mode. `SERIALIZER_TYPE` and `Receiver__BatchSize` are not read; `Receiver__ReceiveMaxItems` and `Receiver__ConsumeItemsPerSecond` are refused |
+| `RECEIVER__PARALLELISM` | 1 | Transfers to receive before the sample ends |
 | `Receiver__ConsumeItemsPerSecond` | 0 (no pacing) | Throttles the consumer |
 | `Receiver__ConsumeHoldSeconds` | 0 (no hold) | Holds the consumer for that long after its first 1000 items; items only |
 | `Receiver__Group` | receivers | Group announced in dev mode |

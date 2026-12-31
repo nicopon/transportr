@@ -12,15 +12,15 @@ dotnet add package TransportR.Serialization.Json
 ## Usage
 
 ```csharp
-var client = new TransportRClientBuilder<Order>()
+await using var client = new TransportRClientBuilder<Order>()
     .WithUrl("http://localhost:5252")
     .WithJsonSerialization()   // options, compressionLevel, compress
     .Build();
 ```
 
 `WithJsonSerialization(compress: false)` puts plain UTF-8 JSON on the wire, which is the reason to
-use this package while debugging. It is about 20 % slower to produce than MessagePack on
-the TransportR benchmark, and uncompressed it is about 2.8 times its compressed size on the wire.
+use this package while debugging. It is slower to produce than MessagePack, and uncompressed it is about 2.8
+times its compressed size on the wire.
 
 Both ends of a transfer must use the same serializer and settings, `compress` included: a batch the
 receiver cannot decode fails the transfer.

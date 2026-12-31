@@ -1,10 +1,14 @@
 # TransportR.Storage.Redis
 
-Redis state store implementation for TransportR High Availability deployments.
+The Redis store that several hubs of [TransportR](https://github.com/nicopon/TransportR) share: client registrations and
+transfer sessions, never the data of a transfer. A single hub does not need it.
 
-## Purpose
+What several hubs also ask of the load balancer is in the
+[hub's README](https://github.com/nicopon/TransportR/blob/main/src/TransportR.Hub/README.md#several-hubs).
 
-Provides `RedisStateStore`, an `IStateStore` implementation that stores client registrations and transfer sessions in Redis, so that several DataHub instances can share them.
+```bash
+dotnet add package TransportR.Storage.Redis
+```
 
 ## Usage
 
@@ -50,8 +54,7 @@ it on shutdown.
 ## Requirements
 
 - Redis 6.2 or later: ending a transfer uses `GETDEL`. The test suite runs on a `redis:7.0` container.
-- Sticky sessions at the load balancer, because the per-transfer progress counters are not stored here ("High Availability" in
-  `TransportRArchitecture.md`).
+- Sticky sessions at the load balancer, because the per-transfer progress counters are not stored here (["High Availability"](https://github.com/nicopon/TransportR/blob/main/TransportRArchitecture.md#high-availability-ha)).
 - **A Redis that keeps what it was given**: persistence, so that a restart does not empty it, and a replica close behind
   its primary, so that a failover does not. Redis replicates asynchronously: `min-replicas-to-write` and
   `min-replicas-max-lag` bound what a failover may lose, and do not bring it to nothing.
@@ -68,8 +71,7 @@ The registrations and the sessions of the transfers in flight are gone.
 | A transfer whose data stream is cut, with authentication | **Fails** if the stream reopens before its client is registered again: the hub refuses it (`404`), which the client reads as the end (`TransferFailedException`) |
 | A transfer that loses its hub instance | Fails: the other instances find no session to take it over from |
 
-An outage that loses nothing does not have these effects: the transfers go on, or wait for Redis to resume ("Affinity
-Handoff" in `ResilienceArchitecture.md`).
+An outage that loses nothing does not have these effects: the transfers go on, or wait for Redis to resume (["Affinity Handoff"](https://github.com/nicopon/TransportR/blob/main/ResilienceArchitecture.md#4-affinity-handoff-ha)).
 
 ## Dependencies
 

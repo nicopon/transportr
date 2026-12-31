@@ -4,8 +4,10 @@ Sample TransportR hub server application: it hosts a hub with ASP.NET Core, the 
 
 ## Quick Start
 
+From the repository root:
+
 ```bash
-dotnet run --urls http://localhost:5252
+dotnet run --project samples/DataHub --urls http://localhost:5252
 ```
 
 ## Endpoints

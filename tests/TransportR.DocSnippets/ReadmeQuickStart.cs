@@ -49,7 +49,7 @@ internal static class ReadmeQuickStart
         await using var receiver = new TransportRClientBuilder<Order>()
             .WithUrl(hubUrl)
             .WithMessagePackSerialization()
-            .WithReceiveCapacity(maxItems: 10_000)  // size backpressure to your payload; see Configuration
+            .WithReceiveCapacity(maxItems: 10_000)  // bounds what the receiver holds; no bound by default
             .Build();
 
         receiver.OnTransferStarted(async transfer =>
@@ -80,7 +80,7 @@ internal static class ReadmeQuickStart
         await using var sender = new TransportRClientBuilder<Order>()
             .WithUrl(hubUrl)
             .WithMessagePackSerialization()
-            .WithMaxInFlightBatches(8)              // size backpressure to your payload; see Configuration
+            .WithMaxInFlightBatches(8)              // bounds what the sender holds; no bound by default
             .Build();
 
         await sender.ConnectAsync(["senders"]);

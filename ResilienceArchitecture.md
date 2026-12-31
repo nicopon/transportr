@@ -1,6 +1,7 @@
 # Resilience & Reachability Architecture
 
-> Technical documentation of TransportR's fault tolerance mechanisms
+> How transfers survive faults, for whoever changes TransportR or debugs it. A deployment needs only
+> ["What a deployment sets"](#what-a-deployment-sets).
 
 ## Overview
 
@@ -323,7 +324,7 @@ record-sized payloads an unbounded buffer is a memory spike, for multi-megabyte 
 default would look handled and go unchecked. `Build()` warns when neither end is set, and a client that sets only one
 warns once when it first starts the role the other one bounds: a send without a window, a receive without a bound.
 
-**On a long round trip**, size the sender's window as "Sizing for WAN and high-throughput streaming" in
+**On a long round trip**, size the sender's window as "Long round trips" in
 `src/TransportR.Client/README.md` says.
 
 **A producer parked on a full window fails once nothing has been acknowledged for `CompleteStallTimeout`**, with

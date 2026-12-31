@@ -28,5 +28,5 @@ Use GitHub's [Private Vulnerability Reporting](https://github.com/nicopon/Transp
 2. Under **Reporting**, click **Report a vulnerability**.
 3. Provide details on the affected component, reproduction steps, and potential impact.
 
-Reports are acknowledged within 48 hours.
+This is a hobby project, maintained on spare time: reports are read and welcome, with no committed response time.
 

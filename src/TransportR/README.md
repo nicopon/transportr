@@ -1,10 +1,16 @@
 # TransportR
 
-Core library of the TransportR distributed data transfer solution: the few types the client and the hub both read.
+The types that the client and the hub of [TransportR](https://github.com/nicopon/TransportR) share. **You do not install this
+package yourself**; it comes with the one you need:
 
-## Purpose
+- [`TransportR.Client`](https://github.com/nicopon/TransportR/blob/main/src/TransportR.Client/README.md), to send or receive;
+- [`TransportR.Hub`](https://github.com/nicopon/TransportR/blob/main/src/TransportR.Hub/README.md), to host the hub.
 
-This project holds what both ends of a transfer share and neither keeps for itself, in the `TransportR` namespace:
+The [project's README](https://github.com/nicopon/TransportR#readme) says what TransportR is for, and has a Quick Start.
+
+## Contents
+
+In the `TransportR` namespace:
 
 - `WireRoutes`: the path segments of the hub's routes;
 - `ClientInfo` (with `IsConnected`) and `ConnectionType`: they describe a client and the stream it opens;
@@ -16,11 +22,8 @@ The handles and contracts of the client (`Send<T>`, `IBatchSerializer<T>`, `IDat
 those of the application hosting the hub (`IStateStore`, `IFlowControlService`, `ITransferInitiator`, ...) are in
 `TransportR.Hub`. It references no ASP.NET Core package and holds no hub service.
 
-## Protocols
+The wire protocol is described in [TransportRArchitecture.md](https://github.com/nicopon/TransportR/blob/main/TransportRArchitecture.md#binary-protocol).
 
-The chunk types and the protocol flow are described in [TransportRArchitecture.md](https://github.com/nicopon/TransportR/blob/main/TransportRArchitecture.md).
+## License
 
-## Dependencies
-
-None: the core references no package beyond the .NET base library.
-
+MIT
