@@ -216,6 +216,12 @@ On one laptop (Apple M5 Pro), over loopback, the `default` scenario moves 2 mill
 roughly 700,000 items per second with MessagePack and 500,000 with JSON. With the receiver writing every row to CSV, it
 stays around 500,000 end to end. These are orders of magnitude: over a network, bandwidth and item size decide.
 
+Raw bytes over a WebSocket, in 256 KB batches, cost about 3 ms of CPU per MiB for the two clients together and 3.5 ms
+for the hub; in 16 KB batches, about four times that.
+
+With 8 batches of 256 KB in flight, a transfer moves about 45, 20 and 10 MB/s at 20, 50 and 100 ms of simulated round
+trip between each client and the hub; a larger window lifts that bound.
+
 A transfer uses one connection per hop, never several. On a long round trip, that connection and the size of your batches
 set the pace ([sizing](./src/TransportR.Client/README.md#long-round-trips)).
 
