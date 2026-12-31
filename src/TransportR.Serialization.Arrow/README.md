@@ -52,4 +52,4 @@ Two things to know about that number:
   than you planned for throttles the transfer rather than stalling it.
 
 Bound the sender too, with `WithMaxInFlightBatches` (in batches, unbounded by default): with the receiver bounded
-alone, serialized batches pile up in the sender ("Backpressure" in `ResilienceArchitecture.md`).
+alone, serialized batches pile up in the sender (["Backpressure"](https://github.com/nicopon/TransportR/blob/main/ResilienceArchitecture.md#5-backpressure-both-ends-data-plane-only)).
