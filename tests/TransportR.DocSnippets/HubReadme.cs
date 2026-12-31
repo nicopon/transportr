@@ -52,6 +52,17 @@ internal static class HubReadme
             .UseAffinityHandoff();
     }
 
+    public static void Drain(WebApplicationBuilder builder)
+    {
+        builder.Services.AddDataHub().ConfigureDataPlane(o => o.DrainTimeoutSeconds = 25);
+    }
+
+    public static void Readiness(WebApplicationBuilder builder, WebApplication app)
+    {
+        builder.Services.AddHealthChecks().AddDataHub();
+        app.MapHealthChecks("/health/ready");
+    }
+
     public static async Task OpenATransfer(WebApplication app, Guid senderId, Guid receiverId)
     {
         var initiator = app.Services.GetRequiredService<ITransferInitiator>();
