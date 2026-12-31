@@ -1,6 +1,6 @@
 # TransportR - Architecture Overview
 
-> Bulk data transfer through a centralized hub for segmented network environments.
+> How TransportR works inside, for whoever changes it or debugs it. To use it, start with the [README](./README.md).
 
 ---
 
@@ -190,7 +190,8 @@ few bytes a stream ends on (an acknowledgement, a `Pong`) until the request is o
 once. Each segment carries the next bytes of one opening of the stream, its **epoch**, at their **offset** in it
 (`DataPlane`). The hub reads the epoch and the offset from the query, never a byte of the body.
 
-- **One segment in flight**, so a sender's rate is bounded by one segment per round trip. A flush is a segment, of at
+- **One segment in flight**, so a sender's rate is bounded by one segment per round trip: about 22, 9.3 and 4.7 MB/s
+  measured at 20, 50 and 100 ms, over loopback behind a latency-injecting proxy, 84 to 90 % of that bound. A flush is a segment, of at
   most `StreamBufferSize` (512 KB). The hub puts an epoch's segments end to end into the stream a bridge copies from,
   and answers each once the peer has it: a peer that reads slowly slows the flushes down. A segment beyond what the
   hub has taken is refused; nothing is reordered, and the hub keeps no byte past the request.

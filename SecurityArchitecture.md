@@ -1,5 +1,8 @@
 # TransportR Security Architecture
 
+> What TransportR protects, against whom, and how. To set up an authenticated hub, start from the program in the
+> [hub README](./src/TransportR.Hub/README.md#host-the-hub).
+
 ## Overview
 
 TransportR uses **JWT-based authentication** via OAuth 2.0. Groups are derived from token scopes (`transportr:group:*`), preventing spoofing.
@@ -69,7 +72,7 @@ Each plane has rows of its own, because each is armed on its own.
 | Unauthorized transfer | The flow control rules, when the host registers them (*Group Access Rules*) |
 | Learning from a refused transfer which clients exist, or in what state | One message and one category (`Refused`) for a target that is unknown, out of the caller's reach or gone; the hub's log says which |
 | Token tampering | Signature verified against IDP |
-| An authenticated client flooding `InitTransfer` | Per-client ceilings on the transfers it opens itself (`AccessOptions.MaxHandshakesPerClient`, `MaxOpenTransfersPerClient`), refused with a 429 before anything is written; values under "Transfers the host opens" in `src/TransportR.Hub/README.md` |
+| An authenticated client flooding `InitTransfer` | Per-client ceilings on the transfers it opens itself (`AccessOptions.MaxHandshakesPerClient`, `MaxOpenTransfersPerClient`), refused with a 429 before anything is written; values under "Before production" in `src/TransportR.Hub/README.md` |
 | A client letting its events pile up unread | Its events stream holds at most 1024 unread events: the write that finds it full closes it |
 | Expired tokens | `exp` validated by the host on each request (a write stream's segments included) and when a stream opens (a WebSocket's upgrade included); judged by the hub for as long as it runs (*Token Renewal*) |
 | The hub, a front end or a capture reading or rewriting the payload | Nothing by default; end-to-end encryption when both ends enable it (see End-to-End Encryption) |
@@ -134,7 +137,7 @@ pre-shared key (PSK) can be added; the protocol is under "End-to-End Encryption"
   array the provider returned is the provider's, and is left as it is.
 - **It does not replace TLS.** The tokens, the control plane and every chunk header still rely on each hop's TLS.
 - **No PSK rotation.** Each end tries one key per transfer, never an old and a new one: a key changes on both nodes
-  together ("Deploying it" in the client README).
+  together ("End-to-end encryption" in the client README).
 - **Transfers the host opens.** The sender takes the receiver the hub announces. Binding the ids stops a hub that tells
   the two ends different parties, not the host's choice of receiver.
 
