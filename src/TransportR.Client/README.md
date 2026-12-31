@@ -246,17 +246,18 @@ decompressed, which MessagePack and Arrow senders do not check: size their batch
 
 ### Long round trips
 
-A sender with a window waits once it is full, so the window has to cover the round trip:
+A sender with a window waits once it is full, until the receiver's acknowledgement comes back through the hub. So the
+window has to cover the two clients' round trips to the hub, added up:
 
 ```
-batch size in bytes × MaxInFlightBatches ≥ round-trip time × target bandwidth
+batch size in bytes × MaxInFlightBatches ≥ (sender–hub RTT + receiver–hub RTT) × target bandwidth
 ```
 
-At 25 ms and 100 MB/s, that is 2.5 MB. Eight batches of 64 KB (512 KB) would leave the sender waiting; batches of 256 or
-512 KB with a window of 4 to 8 MB keep it busy. A batch's size in bytes is `batchBytes` for raw bytes, and otherwise
-`WithBatchSize` times the serialized size of an item, once compressed.
+With each client at 25 ms of round trip from the hub, 100 MB/s takes 5 MB. Eight batches of 64 KB (512 KB) would leave
+the sender waiting; batches of 256 or 512 KB with a window of 8 to 16 MB keep it busy. A batch's size in bytes is
+`batchBytes` for raw bytes, and otherwise `WithBatchSize` times the serialized size of an item, once compressed.
 
-Over segments, a sender moves one 512 KB segment per round trip, whatever its window.
+Over segments, a sender moves one 512 KB segment per sender–hub round trip, whatever its window.
 
 ### Serialization
 

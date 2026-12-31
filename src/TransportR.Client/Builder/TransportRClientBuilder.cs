@@ -140,7 +140,7 @@ public sealed class TransportRClientBuilder<T>
     /// </para>
     /// <para>
     /// On a long round trip, the window in bytes (<c>max × batch size</c>) must cover
-    /// <c>RTT × bandwidth</c>, or acknowledgements set the rate.
+    /// <c>(sender–hub RTT + receiver–hub RTT) × bandwidth</c>, or acknowledgements set the rate.
     /// </para>
     /// </remarks>
     public TransportRClientBuilder<T> WithMaxInFlightBatches(int max)
