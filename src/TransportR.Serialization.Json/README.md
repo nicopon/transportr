@@ -12,7 +12,7 @@ dotnet add package TransportR.Serialization.Json
 ## Usage
 
 ```csharp
-var client = new TransportRClientBuilder<Order>()
+await using var client = new TransportRClientBuilder<Order>()
     .WithUrl("http://localhost:5252")
     .WithJsonSerialization()   // options, compressionLevel, compress
     .Build();

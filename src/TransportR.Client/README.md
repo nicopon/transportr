@@ -16,40 +16,37 @@ dotnet add package TransportR.Client
 dotnet add package TransportR.Serialization.MessagePack   # or another serializer package
 ```
 
-## Quick Start (Fluent API)
+## Quick Start
+
+`Order` is any type of yours, here `public record Order(int Id, decimal Amount);`. The hub runs in dev mode.
 
 ```csharp
 using TransportR.Client;
 using TransportR.Serialization.MessagePack;
-using Microsoft.Extensions.Logging;
 
-// 1. Configure the Client
-using var loggerFactory = LoggerFactory.Create(b => b.AddConsole());
-var client = new TransportRClientBuilder<Order>()
-    .WithUrl("http://localhost:5000")
-    .WithLoggerFactory(loggerFactory)
-    .WithClientCredentials(
-        tokenEndpoint: "http://localhost:5100/connect/token",
-        clientId: "my-client",
-        clientSecret: "my-secret",
-        scope: "transportr:group:senders"   // the client's groups come from these scopes
-    )
-    .WithMessagePackSerialization() // Use built-in MessagePack support
-    // .WithSerializer(new MyCustomSerializer()) // Or bring your own
-    .WithBatchSize(1000)
+await using var client = new TransportRClientBuilder<Order>()
+    .WithUrl("http://localhost:5252")
+    .WithMessagePackSerialization()
+    .WithMaxInFlightBatches(8)            // bounds what the sender holds
     .Build();
 
-// 2. Connect (with a token, groups passed here are ignored: the token's scopes decide)
-await client.ConnectAsync();
+await client.ConnectAsync(["senders"]);   // dev mode; with a token, its scopes give the groups
 
-// 3. Send Data
 var receivers = await client.GetReceiversAsync("receivers");
 await using var transfer = await client.InitTransferAsync(receivers.First(r => r.IsConnected).ClientId);
-await transfer.SendAsync(items); // accepts T, IEnumerable<T>, or IAsyncEnumerable<T>
-await transfer.CompleteAsync();
 
-// 4. Dispose
-await client.DisposeAsync();
+await transfer.SendAsync(orders);         // one item, an IEnumerable<T> or an IAsyncEnumerable<T>
+await transfer.CompleteAsync();           // returns once the receiver has acknowledged every batch
+```
+
+With an identity provider, give the client its credentials and call `ConnectAsync()` without groups:
+
+```csharp
+.WithClientCredentials(
+    tokenEndpoint: "https://idp.example.com/connect/token",
+    clientId: "my-client",
+    clientSecret: secret,
+    scope: "transportr:group:senders")
 ```
 
 ## Moving raw bytes
@@ -60,32 +57,36 @@ the argument of the builder, and are sent as they are: never compressed, and no 
 receiver.
 
 ```csharp
-// Sender
-var sender = new ByteStreamClientBuilder(batchBytes: 1 << 20)
-    .WithUrl("http://localhost:5000")
-    .WithMaxInFlightBatches(8)            // optional: bounds what the sender holds
+await using var client = new ByteStreamClientBuilder(batchBytes: 1 << 20)
+    .WithUrl("http://localhost:5252")
+    .WithMaxInFlightBatches(8)
     .Build();
-await sender.ConnectAsync(new[] { "senders" });
-var receivers = await sender.GetReceiversAsync("receivers");
-await using var send = await sender.InitTransferAsync(receivers.First(r => r.IsConnected).ClientId);
-await using var source = File.OpenRead("data.bin");
-await send.CopyFromAsync(source);         // or send.WriteAsync(bytes), which copies them before it returns
-await send.CompleteAsync();               // returns once the receiver has acknowledged everything (buffered, not yet consumed)
+await client.ConnectAsync(["senders"]);
 
-// Receiver
-var receiver = new ByteStreamClientBuilder(batchBytes: 1 << 20)
-    .WithUrl("http://localhost:5000")
-    .WithReceiveCapacity(64 << 20)        // optional: bounds what the receiver holds, in wire bytes
+var receivers = await client.GetReceiversAsync("receivers");
+await using var transfer = await client.InitTransferAsync(receivers.First(r => r.IsConnected).ClientId);
+
+await using var source = File.OpenRead("data.bin");
+await transfer.CopyFromAsync(source);   // or transfer.WriteAsync(bytes)
+await transfer.CompleteAsync();
+```
+
+```csharp
+await using var client = new ByteStreamClientBuilder(batchBytes: 1 << 20)
+    .WithUrl("http://localhost:5252")
+    .WithReceiveCapacity(maxBytes: 64 << 20)
     .Build();
-receiver.OnTransferStarted(async transfer =>
+
+client.OnTransferStarted(async transfer =>
 {
     await using (transfer)
     {
         await using var file = File.Create("out.bin");
-        await transfer.CopyToAsync(file); // or transfer.ReadAsync(buffer), which returns 0 once the transfer is over
+        await transfer.CopyToAsync(file);   // or transfer.ReadAsync(buffer), 0 once the transfer is over
     }
 });
-await receiver.ConnectAsync(new[] { "receivers" });
+
+await client.ConnectAsync(["receivers"]);
 ```
 
 The byte builder has the item builder's options that mean something for bytes (`WithClientCredentials`,
@@ -119,12 +120,8 @@ cloud regions, 256 KB or 512 KB batches with a window of 4-8 MB keep the pipelin
 ## Advanced Configuration
 
 ### Authentication
-You can provide a static token or a custom dynamic provider:
-```csharp
-.WithAccessToken("ey...") 
-// OR
-.WithTokenProvider(async ct => await GetMyTokenAsync(ct))
-```
+`WithClientCredentials` asks an OAuth2 token endpoint, `WithTokenProvider(ct => ...)` calls yours, and
+`WithAccessToken(token)` holds one static token.
 Only a provider is renewed (see "Token Renewal" in `SecurityArchitecture.md`). The hub closes the
 events stream of a client whose token it was not given a new one for, and a static token's client is closed
 when it expires. `WithTokenRefreshThreshold` sets how far ahead of the expiry the renewal starts.
@@ -133,10 +130,7 @@ When the hub refuses a token with a `401`, the client asks the provider for anot
 provider of your own that caches is not told which token was refused: until it returns another, the `401` is raised.
 
 A host that owns the rights of its clients (its own `IClientIdentityProvider` on the hub) and changes
-them while they run applies the change without waiting for a renewal:
-```csharp
-await client.RefreshRegistrationAsync();
-```
+them while they run applies the change without waiting for a renewal, with `client.RefreshRegistrationAsync()`.
 The client registers again under the same id, with the groups its identity holds now and a token from its
 provider, and returns once the hub has recorded both. It stays reachable and its transfers are not
 interrupted; the hub ends those the new groups no longer allow.
@@ -153,10 +147,7 @@ forgotten it (a restart, an eviction); the next presence heartbeat registers it 
 
 ### Write transport
 A write stream (the sender's data, the receiver's acknowledgements) goes over a WebSocket where the path to the hub
-carries one, and over short POST requests (segments) otherwise:
-```csharp
-.WithWriteTransport(WriteTransportPolicy.PreferWebSocket) // the default
-```
+carries one, and over short POST requests (segments) otherwise. `WithWriteTransport(policy)` decides:
 
 | Policy | Where the path carries no WebSocket |
 |---|---|
@@ -255,50 +246,14 @@ than building a client that fails on its first batch.
 
 ## Contracts
 
-### IBatchSerializer<T>
-
-```csharp
-public interface IBatchSerializer<T>
-{
-    Task SerializeBatchAsync(Stream destination, List<T> batch, CancellationToken cancellationToken = default);
-    Task<List<T>?> DeserializeBatchAsync(Stream source, CancellationToken cancellationToken = default);
-}
-```
-
-### IDataClient / IDataSender<T> / IDataReceiver<T>
-
-```csharp
-public interface IDataClient : IAsyncDisposable
-{
-    Guid ClientId { get; }
-    Task ConnectAsync(IEnumerable<string>? groups = null, CancellationToken cancellationToken = default);
-    Task RefreshRegistrationAsync(CancellationToken cancellationToken = default);
-    Task<bool> IsRegisteredAsync(CancellationToken cancellationToken = default);
-    Task DisconnectAsync();
-    IReadOnlyList<TransferInfo> GetTransfers();
-}
-
-public interface IDataSender<T> : IDataClient
-{
-    Task<Send<T>> InitTransferAsync(Guid targetClientId, int? batchSize = null, CancellationToken cancellationToken = default);
-    Task<List<ClientInfo>> GetReceiversAsync(CancellationToken ct = default);
-    Task<List<ClientInfo>> GetReceiversAsync(string group, CancellationToken ct = default);   // those of one group; one whose stream is down is kept
-    void OnSendRequested(Func<Send<T>, Task> handler);   // a transfer the hub's host opened (single handler)
-    void OnSendRequested(Func<Send<T>, Task> handler, bool disposeWhenCompleted);
-}
-
-public interface IDataReceiver<T> : IDataClient
-{
-    void OnTransferStarted(Func<Receive<T>, Task> handler);   // single handler; attach it before connecting, or transfers are refused
-    void OnTransferStarted(Func<Receive<T>, Task> handler, bool disposeWhenCompleted);
-}
-```
+`TransportRClient<T>` implements `IDataSender<T>` and `IDataReceiver<T>`; a serializer of your own implements the two
+methods of `IBatchSerializer<T>`. Their XML documentation says what each member returns, raises and expects.
 
 Pass `disposeWhenCompleted: true` only when the handler awaits the whole transfer in its body (never for hand-off handlers that return early); with the default `false`, the client logs a warning if a handler finishes after the session ended without disposing its handle.
 `WithHandshakeTimeout(TimeSpan)` configures the per-transfer handshake timeout (20 s default, up to 5 min).
 `Send<T>` and `ByteSend` expose `ReceiverId`; `Receive<T>` and `ByteReceive` expose `SenderId`; `TransferInfo` exposes `PeerId`.
 
-### ByteSend / ByteReceive
+### Byte streams
 
 The handles of a byte-stream transfer, which `ByteStreamClient` opens: raw bytes, no item type and no
 serializer. `ByteSend` has `WriteAsync(ReadOnlyMemory<byte>)`, `CopyFromAsync(Stream)` and `CompleteAsync`;

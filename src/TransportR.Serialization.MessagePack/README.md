@@ -12,7 +12,7 @@ dotnet add package TransportR.Serialization.MessagePack
 ## Usage
 
 ```csharp
-var client = new TransportRClientBuilder<Order>()
+await using var client = new TransportRClientBuilder<Order>()
     .WithUrl("http://localhost:5252")
     .WithMessagePackSerialization()
     .Build();

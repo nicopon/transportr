@@ -4,9 +4,14 @@ Sample TransportR sender application: it uses `TransportRClient<T>` as a data se
 
 ## Usage
 
+From the repository root, with a hub and a receiver running, once `./scripts/init.sh` has written `data/orders.bin`:
+
 ```bash
-dotnet run
+dotnet run --project samples/Sender
 ```
+
+Paths are relative to the current directory. A source file that is not found ends the sender with no message on the
+console: the reason is in `output/sender<date>.log`.
 
 ## Configuration
 
@@ -15,7 +20,7 @@ dotnet run
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `Sender__HubUrl` | http://localhost:5252 | Hub URL |
-| `Sender__BatchSize` | 500 (`appsettings.json`) | Items per batch |
+| `Sender__BatchSize` | 5000 (500 from this folder, whose `appsettings.json` is then read) | Items per batch |
 | `Sender__BatchTimeoutMs` | 500 | Batch flush timeout |
 | `Sender__SourceFilePath` | data/orders.bin | Data source file |
 | `Sender__Group` | senders | Group announced in dev mode |

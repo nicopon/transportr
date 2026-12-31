@@ -12,9 +12,10 @@ dotnet add package TransportR.Serialization.Arrow
 ## Usage
 
 ```csharp
-var client = new TransportRClientBuilder<RecordBatch>()
+await using var client = new TransportRClientBuilder<RecordBatch>()
     .WithUrl("http://localhost:5252")
     .WithArrowSerialization()
+    .WithReceiveCapacity(maxBytes: 256 * 1024 * 1024)   // see "Sizing the receive buffer"
     .Build();
 ```
 
@@ -36,15 +37,11 @@ batch gets its own chunk unless `WithBatchSize` overrides it.
 serialized bytes, never the batch. Batches you receive are yours, allocated through the `MemoryAllocator` you
 pass in.
 
-## Sizing the receive buffer — read this one
+## Sizing the receive buffer
 
 `WithReceiveCapacity` is unbounded by default, and the item dimension is close to meaningless
 here: ten thousand record batches is not a memory figure, it is somewhere between a few megabytes
-and a few hundred gigabytes. **Bound the bytes.**
-
-```csharp
-.WithReceiveCapacity(maxBytes: 256 * 1024 * 1024)
-```
+and a few hundred gigabytes. **Bound the bytes**, as above.
 
 Two things to know about that number:
 

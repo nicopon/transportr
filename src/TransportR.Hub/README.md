@@ -19,35 +19,58 @@ upgrade) or as segments (`POST`) on the same path ("Data Plane Transport" there)
 
 ## Integration
 
+```bash
+dotnet add package TransportR.Hub
+dotnet add package Microsoft.AspNetCore.Authentication.JwtBearer --version "10.0.*"
+```
+
 ```csharp
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using TransportR.Hub;
+
 var builder = WebApplication.CreateBuilder(args);
 
-// The hub forwards opaque chunks and never deserializes a payload, so it registers no
-// serializer: that is a client-side decision between the two ends of a transfer.
-// Tokens are validated by default; UseDevMode() trusts the client's claims for development, and an
-// IClientIdentityProvider the host registers, before or after this call, is the one that serves.
-builder.Services.AddDataHub();
+// Who is calling: tokens from your identity provider
+builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options =>
+    {
+        options.Authority = "https://idp.example.com";
+        options.Audience = "transportr";   // the audience your provider puts in its tokens
+    });
+builder.Services.AddAuthorization();
 
-// For HA deployment (Redis + Affinity):
-// builder.Services.AddDataHub()
-//     .UseRedisStore("localhost:6379")
-//     .UseAffinityHandoff()
-//     .ConfigureDataPlane(o => o.TransferInactivityTimeoutSeconds = 60);
-//     // Also available: ConfigureAccess(...), ConfigureClientRegistry(o => o.ExposeSubjectInDiscovery = true)
+// Who may send to whom
+builder.Services.AddDataHub().UseFlowControl(rules =>
+{
+    rules.Groups["senders"]   = new GroupAccess { CanSendTo = ["receivers"] };
+    rules.Groups["receivers"] = new GroupAccess { CanSendTo = [] };
+});
 
 var app = builder.Build();
-
-// With the JWT default the host also configures JwtBearer authentication and calls UseAuthentication()
-// and UseAuthorization(); MapDataHub() then arms authorization on both planes (see SecurityArchitecture.md).
+app.UseAuthentication();
+app.UseAuthorization();
 app.MapDataHub();
-// Optional route prefix (for reverse proxies or multi-service hosts; clients use WithUrl("https://host/transportr")):
-// app.MapDataHub("/transportr");
-
-// Readiness health check (Unhealthy while draining, Degraded when the IStateStore probe fails):
-// builder.Services.AddHealthChecks().AddDataHub();
-// app.MapHealthChecks("/health/ready");
-
 app.Run();
+```
+
+- **A hub validates tokens by default.** With none of the authentication lines it starts, then answers `500` to every
+  request.
+- **Without `UseFlowControl`**, any group reaches any other.
+- **The tokens** carry a `transportr:group:<name>` scope for each group of the client. A provider that puts rights
+  elsewhere needs an `IClientIdentityProvider` of yours, registered before or after `AddDataHub()`.
+- **An audience is worth having.** Where the provider sets none, set `TokenValidationParameters.ValidateAudience` to
+  `false`: the hub then accepts any token of that provider that carries a group scope.
+- **In development**, `AddDataHub().UseDevMode()` replaces all of the above and trusts what a client claims.
+- **Under a prefix**, `app.MapDataHub("/transportr")` serves clients whose URL is `https://host/transportr`.
+- **If NuGet warns `NU1903`** about `Microsoft.Bcl.Cryptography`, which JwtBearer brings, reference that package at
+  `10.0.*` too.
+
+Several hubs share a Redis store ([`TransportR.Storage.Redis`](https://github.com/nicopon/TransportR/blob/main/src/TransportR.Storage.Redis/README.md)):
+
+```csharp
+builder.Services.AddDataHub()
+    .UseRedisStore("localhost:6379")
+    .UseAffinityHandoff();
 ```
 
 ## Deploying the hub
@@ -165,21 +188,16 @@ fails. Under end-to-end encryption the host still chooses the receiver, which bi
 ("End-to-End Encryption" in `SecurityArchitecture.md`).
 
 ```csharp
-sender.OnSendRequested(send =>
+sender.OnSendRequested(async send =>
 {
-    _ = SendOrdersAsync(send);   // or send here: the hub is answered once the handler returns, not once its task ends
-    return Task.CompletedTask;
-});
-
-async Task SendOrdersAsync(Send<Order> send)
-{
+    await Task.Yield();   // the hub waits for the handler up to its first await: answer it before sending
     await using (send)
     {
         foreach (var order in GetOrders())
             await send.SendAsync(order);
         await send.CompleteAsync();
     }
-}
+});
 ```
 
 **HA constraint.** With `UseAffinityHandoff()` enabled, `ITransferInitiator.InitTransferAsync` refuses the transfer unless both clients' event streams are held by the same hub instance, and `ITransferTerminator.TerminateAsync` only cancels bridges held on the instance where it is called ("Affinity Handoff" in `ResilienceArchitecture.md`).
@@ -218,8 +236,8 @@ using var host = new HostBuilder()
         }))
     .Start();
 
-// Pass host.GetTestServer().CreateHandler() via WithHttpMessageHandler with WriteTransportPolicy.SegmentsOnly
-// (see the client README); clock.Advance(...) runs the hub's timeouts.
+// TestServer relays no WebSocket through CreateHandler(), hence SegmentsOnly.
+// clock.Advance(...) runs the hub's timeouts.
 await using var sender = new TransportRClientBuilder<Order>()
     .WithUrl("http://localhost")
     .WithHttpMessageHandler(host.GetTestServer().CreateHandler())
