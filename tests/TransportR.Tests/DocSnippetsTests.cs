@@ -27,8 +27,9 @@ public sealed class DocSnippetsTests
 
         var unknown = blocks
             .Where(block => !compiled.Any(file => file.Contains(Flattened(block.Code), StringComparison.Ordinal)))
-            .Select(block => $"{block.Page}:{block.Line}");
-        Assert.Empty(unknown);
+            .Select(block => $"{block.Page}:{block.Line}")
+            .ToList();
+        Assert.True(unknown.Count == 0, $"Not in tests/TransportR.DocSnippets, which has to compile it: {string.Join(", ", unknown)}");
     }
 
     private static IEnumerable<string> Pages() =>
