@@ -6,21 +6,21 @@
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/nicopon/TransportR?quickstart=1)
 
-**Move large record sets between .NET applications that cannot reach each other directly — through one hub
-both sides call out to, resuming after network cuts, with bounded memory.**
+**Bulk data transfer between .NET applications that cannot reach each other directly.**
 
-TransportR is a library, not a broker: a sender streams typed records to one receiver, the hub relays the
-bytes without decoding or keeping them, and the sender learns that the receiver acknowledged every batch.
-An acknowledged batch is in the receiver's buffer, not yet taken by the code that consumes it. A receiver that
-dies once `CompleteAsync` has returned loses what it had not consumed; confirming that a batch was
-processed is left to the application.
+Both applications connect out to a hub you host in ASP.NET Core. The sender streams records or raw bytes to one receiver;
+the hub relays them without decoding or storing them. After a network cut, the transfer resumes from the receiver's last
+batch.
+
+TransportR is not a message broker: one sender, one receiver, nothing kept. If the two applications can connect directly,
+gRPC or plain HTTP is simpler. If you need replay or several consumers, use Kafka or RabbitMQ.
 
 ---
 
 ## When it fits, and when it does not
 
-**It fits** when applications sit in different network zones and need to exchange bulk data — ETL, data sync,
-bulk imports — without opening a path between every pair of them:
+**It fits** when applications sit in different network zones and exchange bulk data (ETL, synchronization, imports), and
+you do not want to open a path between every pair of them:
 
 ```
 Without a hub:                         With TransportR:
@@ -37,34 +37,26 @@ by every sender: N × M paths.          only the hub is reachable: N + M paths.
 
 **It does not fit** when you need:
 
-- **Other languages than .NET** — the client exists for .NET only.
-- **Fan-out or pub/sub** — a transfer has one sender and one receiver.
-- **Persistence or replay** — the hub stores nothing; until the receiver acknowledges a batch, only the
-  sender holds it. A sender that dies takes its transfer with it: resilience covers network cuts, not the death
-  of a process, and resuming means a new transfer from the start ([Resilience](./ResilienceArchitecture.md)).
-  Use Kafka or RabbitMQ for that.
+- **Another language than .NET**: there is no other client.
+- **Fan-out, publish/subscribe, persistence or replay**: a transfer has one receiver, and the hub stores nothing.
+- **Proof that the data was processed**: the sender learns that the receiver holds every batch in memory, not what the
+  application did with it. That confirmation is yours to send.
+- **To survive the death of a process**: resuming covers network cuts. When a sender or a receiver dies, the transfer
+  starts over.
 
 ### Compared with what you may use today
 
-| | gRPC streaming | Outbound relay + gRPC | File drop (SFTP, MFT) | Kafka | **TransportR** |
+| | gRPC streaming | Relay + gRPC | File drop (SFTP, MFT) | Kafka | **TransportR** |
 |--|--|--|--|--|--|
-| **Must be reachable** | The server end | The relay; both ends connect out to it | The file server | The brokers | The hub |
-| **Data at rest in between** | None | None | Files, until picked up and deleted | Retained per topic | None |
-| **Who can read the payload in between** | Whoever terminates TLS on the path | The relay, unless the application encrypts | The file server, unless the files are encrypted | The brokers, unless the application encrypts | The hub and its front end, unless end-to-end encryption is on |
-| **Receiver starts consuming** | As data is sent | As data is sent | Once the file is complete | As data is produced | As data is sent |
-| **Sender learns delivery** | If the application builds it | If the application builds it | No — only that the upload ended | No — only that the brokers have it | Yes — every batch is acknowledged by the receiver |
-| **After a network cut** | Up to the application | Up to the application | Per file, where client and server support it | From the consumer's committed offset | From the receiver's last batch |
-| **Replay, fan-out** | No | No | Several readers can fetch a file | Yes | No |
-| **Languages** | Many | Many | Any | Many | .NET only |
-| **To operate** | Nothing | A relay: a managed service (Azure Relay Hybrid Connections) or a reverse tunnel you host | A file server | A cluster | One ASP.NET Core app (+ Redis and a sticky load balancer for HA) |
+| **Must be reachable** | The server end | The relay | The file server | The brokers | The hub |
+| **Data at rest in between** | None | None | Files | Retained per topic | None |
+| **Sender learns delivery** | If you build it | If you build it | Only that the upload ended | Only that the brokers have it | Yes, batch by batch |
+| **After a network cut** | Up to you | Up to you | Per file, if both tools support it | From the committed offset | From the receiver's last batch |
+| **Replay, fan-out** | No | No | Several readers | Yes | No |
+| **To operate** | Nothing | A relay, managed or your own | A file server | A cluster | One ASP.NET Core app; Redis and a sticky load balancer for several |
 
-An outbound relay that carries gRPC gives the same N + M topology, with outbound connections only. What it leaves
-to each application is what TransportR is for:
-
-- an acknowledgement for every batch;
-- resumption from the receiver's last batch;
-- a memory bound at each end, for a caller that sets one;
-- groups that decide who may send to whom.
+A relay that carries gRPC, such as Azure Relay, gives the same topology. TransportR adds what you would otherwise write on
+top: acknowledgement, resumption, memory bounds, and rules on who may send to whom.
 
 ---
 
@@ -131,7 +123,7 @@ Console.CancelKeyPress += (_, e) => { e.Cancel = true; stop.Cancel(); };
 await using var receiver = new TransportRClientBuilder<Order>()
     .WithUrl(hubUrl)
     .WithMessagePackSerialization()
-    .WithReceiveCapacity(maxItems: 10_000)  // size backpressure to your payload; see Configuration
+    .WithReceiveCapacity(maxItems: 10_000)  // bounds what the receiver holds; no bound by default
     .Build();
 
 receiver.OnTransferStarted(async transfer =>
@@ -167,7 +159,7 @@ var hubUrl = "http://localhost:5252";
 await using var sender = new TransportRClientBuilder<Order>()
     .WithUrl(hubUrl)
     .WithMessagePackSerialization()
-    .WithMaxInFlightBatches(8)              // size backpressure to your payload; see Configuration
+    .WithMaxInFlightBatches(8)              // bounds what the sender holds; no bound by default
     .Build();
 
 await sender.ConnectAsync(["senders"]);
@@ -183,8 +175,8 @@ for (var id = 1; id <= 1_000; id++)
 await transfer.CompleteAsync();
 ```
 
-`CompleteAsync` returns once the receiver has acknowledged every batch; it throws `TransferFailedException`
-otherwise, whose `Category` says why ("Failures" in the [client README](./src/TransportR.Client/README.md)).
+`CompleteAsync` throws `TransferFailedException` when the transfer fails, with a `Category` that says why
+([client README](./src/TransportR.Client/README.md#when-a-transfer-fails)).
 
 ### 5. Run them
 
@@ -196,141 +188,96 @@ dotnet run --project Receiver
 dotnet run --project Sender
 ```
 
-Start the sender once the receiver says it is connected: the sender looks for a receiver, and fails when there is none.
-The receiver then prints 1,000 orders and goes on listening; the sender ends.
+Start the sender once the receiver says it is connected: it fails when it finds none. The receiver prints 1,000 orders
+and goes on listening.
 
 ---
 
 ## What it guarantees, and how that is checked
 
-Each behaviour below is exercised by a scenario that runs real processes: hub, sender and receiver, and where
-needed an identity provider, a fault-injecting proxy or a second hub. A scenario asserts the exact
-number of rows received (2,000,000), the sender's own report that every batch was acknowledged and, where
-stated, a memory ceiling. `./scripts/test-all.sh` runs them all; see [`scripts/README.md`](./scripts/README.md).
+Scenarios run real processes (hub, clients and, where needed, an identity provider, a fault-injecting proxy, Redis or a
+second hub) and check that every item arrives once and in order, or that a file arrives identical.
 
-| Behaviour | Checked by |
+| Behaviour | Scenarios |
 |---|---|
-| **Resumes after network faults** from the receiver's last batch, without loss or duplicates | `chaos` (bandwidth cap, latency, connection resets and timeouts injected mid-transfer by Toxiproxy), `chaos-cut-sender`, `chaos-cut-receiver` (one side's link held silent, then closed) |
-| **Bounded memory** against a slow consumer, when bounds are set | `slow-receiver`: receiver under its 300 MB ceiling (182–193 MB measured), where the same run without the byte bound reaches 870 MB |
-| **Authentication on both planes**, groups taken from token scopes | `oidc`, `embedded-idp`; `data-plane-probe` asks the live hub to serve anonymous and wrong-role stream requests and expects refusals |
-| **Two hubs behind a load balancer**, with affinity handoff | `ha-redis` (Redis state store), `ha-no-shared-state`; `ha-transfer-affinity` (one sender's two transfers on two hubs, every stream back to the hub of its bridge after a cut) |
-| **This page's Quick Start** | Its receiver and sender run against a local hub in `ReadmeQuickStartTests`, which counts every order received and fails when this page shows other code; its hub configuration runs in an integration test |
-| **Encrypted end to end**, when both ends enable it | `sealed`, `byte-stream-sealed-cut-sender` (both ends report the level, and the key is in no output); in process, `EndToEndAdversaryTests` |
+| **Resumes after a network cut**, without loss or duplicate | `chaos`, `chaos-cut-sender`, `chaos-cut-receiver` |
+| **Bounded memory** in front of a slow consumer, once you set the bounds | `slow-receiver`: under 300 MB, where a run without the byte bound reaches 870 MB |
+| **Survives the loss of a hub**: with two hubs, the transfer resumes on the other after a crash or a planned stop, and goes on through a Redis outage | `ha-instance-loss`, `ha-drain`, `ha-store-outage` |
+| **Authentication** on control and data alike, groups taken from the token | `oidc`, `embedded-idp`, `data-plane-probe` |
+| **End-to-end encryption**, when both ends enable it | `sealed`, `byte-stream-sealed-cut-sender` |
+| **Raw bytes** arrive as they left (SHA-256) | `byte-stream`, `byte-stream-cut-sender`, `byte-stream-cut-receiver` |
 
-Unit and in-process integration tests run in CI; the scenarios run on demand.
+`./scripts/test-all.sh` runs them, and [`scripts/README.md`](./scripts/README.md) says what each one asserts. CI runs the
+unit and in-process tests, and compiles every C# example of the documentation.
 
-### Performance, and its conditions
+### Performance
 
 On one laptop (Apple M5 Pro), over loopback, the `default` scenario moves 2 million orders of about 500 bytes each at
 roughly 700,000 items per second with MessagePack and 500,000 with JSON. With the receiver writing every row to CSV, it
 stays around 500,000 end to end. These are orders of magnitude: over a network, bandwidth and item size decide.
 
-**One transfer has a ceiling of its own**: one serialization worker, and one connection per hop, never spread over
-several. Over a long round trip:
-
-- **hub to receiver**: one TCP connection's window;
-- **sender to hub in segments** (the fallback): one 512 KB segment per round trip, the price of a segment being a short
-  request, which passes a front end that holds request bodies back. Over loopback behind a latency-injecting proxy (not
-  a WAN), a transfer moved about 22, 9.3 and 4.7 MB/s at 20, 50 and 100 ms of round trip, 84 to 90 % of that bound.
-
-Where the path carries a WebSocket, a write stream uses it and waits for no answer between messages; otherwise it falls
-back on segments when the stream opens (`WithWriteTransport`;
-[Architecture](./TransportRArchitecture.md#data-plane-transport-http11-websocket-or-segments)).
-The figures above are those of segments; no WebSocket rate is published.
+A transfer uses one connection per hop, never several. On a long round trip, that connection and the size of your batches
+set the pace ([sizing](./src/TransportR.Client/README.md#long-round-trips)).
 
 ---
 
-## Configuration
+## Packages
 
-The library reads no environment variable: a client is configured on its builder, a hub on `AddDataHub()`.
-The variables used by `scripts/` belong to the samples, not to the packages.
+| Package | For |
+|---|---|
+| [`TransportR.Hub`](./src/TransportR.Hub/README.md) | The ASP.NET Core application that hosts the hub |
+| [`TransportR.Client`](./src/TransportR.Client/README.md) | Each sender and receiver; raw bytes need nothing else |
+| [`TransportR.Serialization.MessagePack`](./src/TransportR.Serialization.MessagePack/README.md) | Records in binary, LZ4-compressed: the recommended default |
+| [`TransportR.Serialization.Json`](./src/TransportR.Serialization.Json/README.md) | Records in JSON, Zstd-compressed, or plain for debugging |
+| [`TransportR.Serialization.Arrow`](./src/TransportR.Serialization.Arrow/README.md) | Apache Arrow `RecordBatch` |
+| [`TransportR.Storage.Redis`](./src/TransportR.Storage.Redis/README.md) | The state several hubs share |
 
-| Builder call | Default | What it sets |
-|---|---|---|
-| `WithClientId(id)` | random `Guid` | Stable client identifier across restarts (for targeted sends and per-pair pre-shared keys) |
-| `WithBatchSize(n)` | `1000` | Items per batch |
-| `WithBatchTimeout(timeout)` | `1 s` | Flush a partial batch after this long: a whole number of milliseconds, at least one |
-| `WithAcknowledgementTimeout(timeout)` | `60 s` | How long a sender tolerates a receiver that acknowledges nothing before it fails the transfer: above zero, at most 4,294,967,294 milliseconds |
-| `WithMaxInFlightBatches(n)` | unbounded | Sender-side backpressure, in batches |
-| `WithReceiveCapacity(items, bytes)` | unbounded | Receiver-side backpressure, first bound reached wins |
-| `WithMaxBatchBytes(bytes)` | `256 MiB` | The largest batch on the wire, at both ends: a receiver fails the transfer on a larger one |
-| `WithWriteTransport(policy)` | `PreferWebSocket` | What carries a write stream: a WebSocket, else segments; `RequireWebSocket` fails without one, `SegmentsOnly` never asks |
-| `ConfigureHttpHandler(configure)` | none | The `SocketsHttpHandler` of every request, for a proxy, a client certificate or a certificate authority: `Build()` refuses cookies and automatic decompression |
-| `WithEndToEndEncryption(...)` | off | Seals every batch from one end to the other, with an optional pre-shared key; both ends set it alike |
+Both ends of a transfer use the same serializer with the same settings.
 
-**Set both backpressure bounds.** Out of the box there is none, and either bound alone moves the backlog to the
-other process; `Build()` warns through `WithLoggerFactory` when neither is set, so configure a logger factory to see it ("Backpressure" in [Resilience](./ResilienceArchitecture.md)).
+**Set a memory bound at both ends.** There is none by default, since the right one depends on the size of your items:
+`WithMaxInFlightBatches` on the sender, `WithReceiveCapacity` on the receiver
+([all options](./src/TransportR.Client/README.md#options)).
 
-### Serialization
+## Security
 
-| Package | Format | Notes |
-|---|---|---|
-| `TransportR.Serialization.MessagePack` | Binary + LZ4 | Any POCO, no attributes or schema needed. Recommended default |
-| `TransportR.Serialization.Json` | Text + Zstd | `compress: false` puts plain JSON on the wire, for debugging |
-| `TransportR.Serialization.Arrow` | Arrow IPC + LZ4 | Apache Arrow `RecordBatch` only; bound the receiver in bytes |
-| `new ByteStreamClientBuilder(batchBytes)`, in `TransportR.Client` | Raw bytes, never compressed | A client of its own: no serializer, no codec, no item type ("Moving raw bytes" in the [client README](./src/TransportR.Client/README.md#moving-raw-bytes)) |
+- **Tokens**: any OAuth 2.0 / OpenID Connect provider that issues JWT access tokens with a `scope` claim; tried with
+  OpenIddict and IdentityServer. The client renews its token ahead of its expiry.
+- **Groups and rules**: a `transportr:group:<name>` scope puts a client in a group, and the hub's rules say which group may
+  send to which. Without rules, any group reaches any other.
+- **End-to-end encryption**, off by default: the hub then forwards batches it cannot read.
+- **Dev mode** (`UseDevMode()`) trusts whatever a client claims. It is for development only.
 
-Both ends of a transfer use the same serializer and settings, or are both `ByteStreamClient`s; otherwise the
-transfer fails.
-
-### Security
-
-- **OAuth 2.0 / OpenID Connect** — works with any provider issuing JWT access tokens with the standard `scope`
-  claim (tested with OpenIddict and IdentityServer). One that carries rights elsewhere, such as Entra ID app
-  roles, is supported through your own `IClientIdentityProvider`.
-- **Token renewal** — a client with a token provider renews ahead of expiry; the hub closes connections whose
-  token ran out and ends their transfers.
-- **Group access rules** — `transportr:group:<name>` scopes put a client in groups, and `DefaultFlowControlService`
-  says which group may send to which. Without a flow control service, any group reaches any other.
-- **End-to-end encryption**, off by default — the hub forwards batches it cannot read ("End-to-end encryption" in
-  the [client README](./src/TransportR.Client/README.md#end-to-end-encryption)).
-
-For development, `TransportR.Auth.SimpleIdp` (not published to NuGet) embeds an OpenIddict provider in the
-hub. See the [Security guide](./SecurityArchitecture.md).
+The [hub README](./src/TransportR.Hub/README.md) has a complete authenticated hub, and the
+[security guide](./SecurityArchitecture.md) what is protected, and against whom.
 
 ---
 
 ## Project status
 
-- **Stable (1.x).** No 1.x release breaks the public API or a documented contract: a breaking change waits for 2.0.
-  Every 1.x hub works with every 1.x client; which to update first is under
-  ["Deploying the hub"](./src/TransportR.Hub/README.md#deploying-the-hub).
-- **One downstream project integrates it so far**: [DtPipe](https://github.com/nicopon/dtpipe), a CLI that streams,
-  transforms and anonymizes data across databases and file formats.
-- **The hub is on the path.** All traffic crosses it. High availability needs the Redis state store and
-  effective session affinity at the load balancer, not merely preferred affinity
-  (see [Architecture](./TransportRArchitecture.md#high-availability-ha)).
-- **Tested on a limited set of environments**: YARP and a stock nginx, Azure App Service, a client behind a proxy,
-  clients on Windows, Linux and macOS, two identity providers, each with its settings under
-  ["Deploying the hub"](./src/TransportR.Hub/README.md#deploying-the-hub). Reports from other environments are welcome.
+- **A hobby project**, maintained on spare time, with no commitment on support or response times.
+- **Stable (1.x)**: no 1.x release breaks the public API or a documented contract, and every 1.x hub works with every 1.x
+  client.
+- **One known user**: [DtPipe](https://github.com/nicopon/dtpipe), a data-streaming CLI by the same author.
+- **Tried with** YARP, nginx and Azure App Service in front of the hub, and clients on Windows, Linux and macOS
+  ([details](./src/TransportR.Hub/README.md#validated-environments)). Reports from other environments are welcome.
 
 ---
 
 ## Documentation
 
-| To use it | Covers |
+| To use it | |
 |---|---|
-| [Client](./src/TransportR.Client/README.md) | Options, contracts, failures, troubleshooting |
-| [Hub](./src/TransportR.Hub/README.md) | Integration, deployment, transfers the host opens |
-| [Arrow](./src/TransportR.Serialization.Arrow/README.md), [Redis](./src/TransportR.Storage.Redis/README.md) | Moving `RecordBatch`es; the state store of several hubs |
-| [Security](./SecurityArchitecture.md) | Authentication, groups, access rules, token renewal |
+| [Client](./src/TransportR.Client/README.md) | Sending, receiving, failures, options, troubleshooting |
+| [Hub](./src/TransportR.Hub/README.md) | Hosting, production checklist, several hubs, reverse proxies |
+| [Security](./SecurityArchitecture.md) | Groups and rules, what is protected, token renewal |
 
-| To understand or change it | Covers |
+| To understand or change it | |
 |---|---|
-| [Architecture](./TransportRArchitecture.md) | Control plane and data plane, wire protocol, HA |
-| [Resilience](./ResilienceArchitecture.md) | Reconnection, resumption, backpressure, how a transfer ends, every timing |
+| [Architecture](./TransportRArchitecture.md) | Control plane and data plane, wire protocol, high availability |
+| [Resilience](./ResilienceArchitecture.md) | Reconnection, resumption, backpressure, every timing |
 | [Scripts](./scripts/README.md) | The scenarios, and what each one asserts |
 
-### Repository layout
-
-```
-src/        Libraries (NuGet packages): core, client, hub, serializers, Redis store, dev IdP
-samples/    DataHub, Sender, Receiver, TestIdp, DatabaseInitializer, Shared
-tests/      Unit and integration tests, Quick Start snippets, the YARP proxy of the HA scenarios
-scripts/    Build, data generation, scenarios
-```
-
-### Try it locally
+To run a scenario from a clone:
 
 ```bash
 git clone https://github.com/nicopon/TransportR.git
@@ -339,8 +286,9 @@ cd TransportR
 ./scripts/run-benchmark.sh default
 ```
 
----
+`src/` holds the packages, `samples/` a hub, a sender and a receiver, `tests/` the tests and the documentation's snippets,
+`scripts/` the scenarios.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE).
