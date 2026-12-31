@@ -10,8 +10,7 @@ From the repository root, with a hub and a receiver running, once `./scripts/ini
 dotnet run --project samples/Sender
 ```
 
-Paths are relative to the current directory. A source file that is not found ends the sender with no message on the
-console: the reason is in `output/sender<date>.log`.
+Paths are relative to the current directory.
 
 ## Configuration
 

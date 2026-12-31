@@ -51,8 +51,7 @@ try
 }
 catch (InvalidOperationException ex)
 {
-    logger.LogError("{Message}", ex.Message);
-    Environment.ExitCode = 1;
+    RefuseToStart(ex.Message, logger);
     return;
 }
 
@@ -65,7 +64,11 @@ var showProgress = configuration.GetValue<bool>("ShowProgress", false);
 
 if (!File.Exists(sourceFilePath))
 {
-    logger.LogError("Source file not found: {SourceFilePath}", sourceFilePath);
+    var searchedPath = Path.GetFullPath(sourceFilePath, Directory.GetCurrentDirectory());
+    RefuseToStart(
+        $"Source file not found: {searchedPath} (a relative path starts from the current directory). " +
+        "Run ./scripts/init.sh to write data/orders.bin at the repository root.",
+        logger);
     return;
 }
 
@@ -271,6 +274,14 @@ finally
 
 logger.LogInformation("=== Sender - Completed ===");
 
+// The log goes to a file only, so a refusal that is not on stderr as well looks like a run that worked.
+static void RefuseToStart(string reason, Microsoft.Extensions.Logging.ILogger logger)
+{
+    logger.LogError("{Reason}", reason);
+    Console.Error.WriteLine($"[SENDER] {reason}");
+    Environment.ExitCode = 1;
+}
+
 // Every released handle takes its session out of the client's registry, so a non-zero count here
 // is a transfer the client is still holding.
 static void ReportLiveSessions(string role, IDataClient client, Microsoft.Extensions.Logging.ILogger logger)
@@ -301,8 +312,7 @@ static async Task RunByteStreamAsync(
     // The source is the file as it is: a cap in items would mean nothing to it.
     if (options.MaxItems is not null)
     {
-        logger.LogError("A byte stream has no items to cap: MaxItems does not apply to the byte-stream mode.");
-        Environment.ExitCode = 1;
+        RefuseToStart("A byte stream has no items to cap: MaxItems does not apply to the byte-stream mode.", logger);
         return;
     }
 

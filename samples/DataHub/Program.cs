@@ -80,9 +80,6 @@ builder.Services.AddCors(options =>
 builder.Services.AddSingleton<ProgressMonitorService>();
 builder.Services.AddSingleton<TransportR.Hub.IHubProgressMonitor, ProgressMonitorAdapter>();
 
-// Register Serializer (required before AddDataHub)
-
-
 // Add DataHub Library Services with identity provider configuration
 var dataHubBuilder = builder.Services.AddDataHub();
 
@@ -109,7 +106,6 @@ if (!string.IsNullOrEmpty(shutdownTimeoutSeconds))
     builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = timeout);
 }
 
-// Configure State Store (InMemory vs TestProxy)
 // Configure State Store (InMemory vs TestProxy vs Redis)
 var testProxyUrl = Environment.GetEnvironmentVariable("USE_TEST_PROXY");
 var redisConn = Environment.GetEnvironmentVariable("USE_REDIS");
