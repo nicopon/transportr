@@ -1,22 +1,19 @@
-# TransportR - Client
+# TransportR.Client
 
-The client of [TransportR](https://github.com/nicopon/TransportR): streams typed records (`TransportRClient<T>`) or raw bytes (`ByteStreamClient`) between .NET applications through a hub both sides connect out to.
+The client of [TransportR](https://github.com/nicopon/TransportR): it streams typed records or raw bytes from one .NET
+application to another, through a hub both connect out to. When that fits, and when it does not, is in the
+[project's README](https://github.com/nicopon/TransportR/blob/main/README.md#when-it-fits-and-when-it-does-not).
 
-## Features
-
-- **Efficient Streaming**: Stream large datasets in batches, with opt-in backpressure at both ends to bound memory.
-- **Resilience**: Automatic reconnection and resumption from the receiver's last batch, checked by fault-injection scenarios (see the repository's `scripts/README.md`).
-- **Serializer-agnostic**: MessagePack, JSON or Apache Arrow, each in a package of its own (`TransportR.Serialization.*`), or your own `IBatchSerializer<T>`.
-- **Built-in auth**: OAuth2 client credentials or a token provider, renewed ahead of the token's expiry, or a static token.
-
-## Installation
+[Send](#send) · [Receive](#receive) · [Failures](#when-a-transfer-fails) · [Raw bytes](#moving-raw-bytes) ·
+[Authentication](#authentication) · [Encryption](#end-to-end-encryption) · [Options](#options) · [Network](#network) ·
+[Hosting and tests](#dependency-injection-and-tests) · [Troubleshooting](#troubleshooting)
 
 ```bash
 dotnet add package TransportR.Client
-dotnet add package TransportR.Serialization.MessagePack   # or another serializer package
+dotnet add package TransportR.Serialization.MessagePack   # or .Json, .Arrow
 ```
 
-## Quick Start
+## Send
 
 `Order` is any type of yours, here `public record Order(int Id, decimal Amount);`. The hub runs in dev mode.
 
@@ -39,22 +36,88 @@ await transfer.SendAsync(orders);         // one item, an IEnumerable<T> or an I
 await transfer.CompleteAsync();           // returns once the receiver has acknowledged every batch
 ```
 
-With an identity provider, give the client its credentials and call `ConnectAsync()` without groups:
+`CompleteAsync` tells that the receiver has every batch in memory, not that it has processed them.
+
+`GetReceiversAsync` also lists a client whose connection has just dropped, since it usually comes back within seconds:
+prefer those with `IsConnected`.
+
+## Receive
 
 ```csharp
-.WithClientCredentials(
-    tokenEndpoint: "https://idp.example.com/connect/token",
-    clientId: "my-client",
-    clientSecret: secret,
-    scope: "transportr:group:senders")
+await using var client = new TransportRClientBuilder<Order>()
+    .WithUrl("http://localhost:5252")
+    .WithMessagePackSerialization()
+    .WithReceiveCapacity(maxItems: 10_000)   // bounds what the receiver holds
+    .Build();
+
+client.OnTransferStarted(async transfer =>   // attach it before connecting, or transfers are refused
+{
+    await using (transfer)
+    {
+        await foreach (var order in transfer.ReceiveAsync())
+            Save(order);
+    }
+});
+
+await client.ConnectAsync(["receivers"]);
 ```
+
+- **The handler owns the handle** and disposes it. `ReceiveAsync` ends once the transfer has reached its outcome, not at
+  the last item, so disposing right after the loop is correct. `OnTransferStarted(handler, disposeWhenCompleted: true)`
+  does it for a handler that awaits the whole transfer; never use it with one that hands the transfer off and returns.
+- **It answers the sender at its first `await`**: do not block before that. The sender's
+  `WithHandshakeTimeout` (20 s by default, 5 min at most) bounds the wait.
+- **One client, one handler**, which runs once per transfer; those of two transfers may run at the same time.
+
+## When a transfer fails
+
+A network cut is not a failure: the client reconnects, resumes, and says so in its log. A transfer that ends without
+delivering its data throws `TransferFailedException`, from `SendAsync` or `CompleteAsync` on the sender and from
+`ReceiveAsync` on the receiver:
+
+```csharp
+try
+{
+    await transfer.SendAsync(orders);
+    await transfer.CompleteAsync();
+}
+catch (TransferFailedException e)
+{
+    logger.LogError(e, "Transfer {TransferId} failed: {Category}", e.TransferId, e.Category);
+}
+```
+
+The handle is then dead: dispose it, and open another transfer, which starts from the first item.
+
+| `TransferFailedException.Category` | |
+|---|---|
+| `EndedByHub` | The hub ended the transfer or no longer knows it: a right withdrawn, a timeout, the host's decision |
+| `AbandonedByPeer` | The other end gave up; the message says why |
+| `AcknowledgementTimedOut` | Nothing acknowledged for `WithAcknowledgementTimeout`; on a receiver, the transfer did not close within it |
+| `HandleReleased` | This end disposed its handle first |
+| `UndecodableOrUnserializableBatch` | This end could not serialize a batch, or decode one: both ends need the same serializer and settings |
+| `ProtocolViolation` | What arrived breaks the wire protocol |
+| `EndToEndEncryptionFailed` | The ends are not set alike, or a batch, a key confirmation or a receipt does not verify |
+| `Other` | `RequireWebSocket`, and the path to the hub carries no WebSocket |
+
+A request the hub refuses throws `HubRequestFailedException`:
+
+| `HubRequestFailedException.Category` | |
+|---|---|
+| `Refused` | The target is unknown, out of reach or gone: the hub does not say which. Or the client's own registration is refused, or opening transfers is reserved to the host |
+| `RateLimited` | Too many transfers open or opening; retry once one has ended |
+| `HandshakeTimedOut` | The handshake, or the hub's answer, took longer than the handshake timeout |
+| `TargetRefusedOrFailedToPrepare` | The receiver refused, or its handler failed |
+| `EndedDuringHandshake` | The hub ended the transfer before it started |
+| `Other` | The hub's answer named no instance to go to, or no transfer |
+
+A request that does not reach the hub, or an answer that is not the hub's or cannot be read (`HttpRequestError` is then
+`InvalidResponse`), throws `HttpRequestException`. Messages are generic on purpose: the detail is in the hub's log.
 
 ## Moving raw bytes
 
-A file, a pipe or any other stream of bytes needs no item type and no serializer: `ByteStreamClientBuilder` builds a
-`ByteStreamClient`, whose transfers are a `ByteSend` and a `ByteReceive`. The bytes are cut into batches of `batchBytes`,
-the argument of the builder, and are sent as they are: never compressed, and no boundary of the sender's calls reaches the
-receiver.
+`ByteStreamClient` moves a file, a pipe or any other stream, with no item type and no serializer. The bytes are cut into
+batches of `batchBytes` and never compressed; the boundaries of the sender's calls do not reach the receiver.
 
 ```csharp
 await using var client = new ByteStreamClientBuilder(batchBytes: 1 << 20)
@@ -89,87 +152,128 @@ client.OnTransferStarted(async transfer =>
 await client.ConnectAsync(["receivers"]);
 ```
 
-The byte builder has the item builder's options that mean something for bytes (`WithClientCredentials`,
-`WithAccessToken`, `WithTokenProvider`, `WithWriteTransport`, `WithLoggerFactory`, among others). Those that mean
-something only for items (`WithSerializer`, `WithBatchSize`, a bound in items) do not exist on it. Both ends of a
-transfer must be of the same kind: two `ByteStreamClient`s or two item clients. A byte transfer counts in
-`TransferInfo.BytesTransferred`; `ItemsProcessed` stays 0.
+`ByteStreamClientBuilder` has the options below, except those that count items or concern a serializer. Both ends are
+`ByteStreamClient`s, or neither is. `TransferInfo.BytesTransferred` counts the bytes; `ItemsProcessed` stays 0.
 
-`WithMaxBatchBytes`, on both builders, bounds one batch on the wire (256 MiB by default): a receiver fails the transfer
-on a larger chunk, and `Build()` refuses a `batchBytes` above it. On an item client it also bounds a batch once
-decompressed, which MessagePack and Arrow senders do not check: size their batches for the receiver (see
-`WithMaxBatchBytes`).
+## Authentication
 
-### Sizing for WAN and high-throughput streaming
+```csharp
+.WithClientCredentials(
+    tokenEndpoint: "https://idp.example.com/connect/token",
+    clientId: "my-client",
+    clientSecret: secret,
+    scope: "transportr:group:senders")
+```
 
-A sender that sets `WithMaxInFlightBatches` stops once that many batches await an acknowledgement, so on a long round
-trip the window, in bytes, has to cover the bandwidth-delay product, or the acknowledgements set the rate:
+With a token, call `ConnectAsync()` without groups: they come from the token's `transportr:group:<name>` scopes.
+
+| Source | Renewed |
+|---|---|
+| `WithClientCredentials(...)`: an OAuth2 token endpoint | Yes, ahead of the expiry |
+| `WithTokenProvider(ct => ...)`: your own code | Yes, by calling it again |
+| `WithAccessToken(token)` | No: the hub closes the client when the token expires |
+
+- **A token the hub refuses** (`401`) is replaced and the request sent again, once. A provider of yours that caches is not
+  told which token was refused: until it returns another, the `401` is raised.
+- **Rights that change while the client runs** apply at the next renewal, or at once with `RefreshRegistrationAsync()`.
+  The client keeps its id and its transfers, except those its new groups no longer allow. The call throws
+  `InvalidOperationException` when the client is not connected or cannot reach the hub, and the hub's refusal when no
+  group is left.
+- **`IsRegisteredAsync()`** asks whether the hub still knows the client. After `false` (a hub that restarted, for
+  instance), the client registers again by itself at its next heartbeat, or at once with `RefreshRegistrationAsync()`.
+
+The hub's side is in ["Token Renewal"](https://github.com/nicopon/TransportR/blob/main/SecurityArchitecture.md#token-renewal).
+
+## End-to-end encryption
+
+By default the hub, and whoever terminates TLS on the way, can read the batches. `WithEndToEndEncryption()`, set alike on
+both ends, seals them:
+
+```csharp
+var client = new TransportRClientBuilder<Order>()
+    .WithUrl(hubUrl)
+    .WithMessagePackSerialization()
+    .WithEndToEndEncryption(peerId => nodeKey) // 32 bytes from this node's own configuration
+    .Build();
+```
+
+- **Without a key** (`WithEndToEndEncryption()`), it protects against whoever reads the path, not against a hub that
+  rewrites it.
+- **With a pre-shared key**, a hub that rewrites, truncates or reroutes a transfer makes it fail.
+
+The hub still sees who talks to whom, when and how much. ["End-to-End Encryption"](https://github.com/nicopon/TransportR/blob/main/SecurityArchitecture.md#end-to-end-encryption)
+says what each level protects, and against whom.
+
+With one key per pair, give each node a stable identifier and look the key up by the peer's:
+
+```csharp
+builder
+    .WithClientId(nodeId)
+    // keys: a Dictionary<Guid, byte[]> read from this node's own configuration, one key per peer
+    .WithEndToEndEncryption(peerId => keys.GetValueOrDefault(peerId));
+```
+
+- **Generate a key** with `openssl rand -base64 32`, and give it to both nodes of the pair.
+- **Roll it out** in two steps: upgrade both nodes, then enable encryption on both together.
+- **No rotation**: change a key on both nodes together. A transfer under way keeps the key it started with.
+- **Check it** with `GetTransfers()[i].Protection`.
+
+## Options
+
+| Builder call | Default | What it sets |
+|---|---|---|
+| `WithMaxInFlightBatches(n)` | unbounded | What the sender holds, in batches not yet acknowledged |
+| `WithReceiveCapacity(maxItems, maxBytes)` | unbounded | What the receiver holds; the first bound reached wins |
+| `WithBatchSize(n)` | 1000 | Items per batch |
+| `WithBatchTimeout(timeout)` | 1 s | How long a partial batch waits before it is sent |
+| `WithMaxBatchBytes(bytes)` | 256 MiB | The largest batch, at both ends: a receiver fails the transfer on a larger one |
+| `WithAcknowledgementTimeout(timeout)` | 60 s | How long a sender goes without an acknowledgement before it fails the transfer |
+| `WithHandshakeTimeout(timeout)` | 20 s | How long opening a transfer may take |
+| `WithClientId(id)` | random | A stable identifier across restarts |
+| `WithWriteTransport(policy)` | `PreferWebSocket` | [WebSocket or segments](#websocket-or-segments) |
+| `WithTokenRefreshThreshold(time)` | 5 min | How far ahead of its expiry a token is renewed, half of what is left at most |
+| `WithLoggerFactory(factory)` | none | Where the client logs: set it, its warnings name most causes |
+| `ConfigureHttpHandler(configure)` | none | [Proxy, certificates](#network) |
+
+### Memory
+
+**Set both bounds.** One alone moves the backlog to the other process: a bounded receiver leaves the batches piling up in
+the sender. The right figure depends on the size of your items, which is why there is no default; `Build()` logs a warning
+when neither is set.
+
+`maxBytes` counts bytes on the wire: decoded MessagePack records can take several times that. `WithMaxBatchBytes` also bounds a batch once
+decompressed, which MessagePack and Arrow senders do not check: size their batches for the receiver.
+
+### Long round trips
+
+A sender with a window waits once it is full, so the window has to cover the round trip:
 
 ```
 batch size in bytes × MaxInFlightBatches ≥ round-trip time × target bandwidth
 ```
 
-A batch's size in bytes is `batchBytes` on a `ByteStreamClient`; on an item client it is `WithBatchSize` items times an
-item's serialized size, after compression. The window lifts no other bound: in segments, the fallback, a sender moves
-one 512 KB segment per round trip whatever its window ("Performance, and its conditions" in the repository's `README.md`).
+At 25 ms and 100 MB/s, that is 2.5 MB. Eight batches of 64 KB (512 KB) would leave the sender waiting; batches of 256 or
+512 KB with a window of 4 to 8 MB keep it busy. A batch's size in bytes is `batchBytes` for raw bytes, and otherwise
+`WithBatchSize` times the serialized size of an item, once compressed.
 
-Worked figures: on a 25 ms link aiming for 60-100 MB/s, the product is 1.5-2.5 MB. A window below it, such as 8 batches
-of 64 KB (512 KB), starves the producer while it waits for acknowledgements. For continuous streaming across a WAN or
-cloud regions, 256 KB or 512 KB batches with a window of 4-8 MB keep the pipeline full and memory bounded.
+Over segments, a sender moves one 512 KB segment per round trip, whatever its window.
 
-## Advanced Configuration
+### Serialization
 
-### Authentication
-`WithClientCredentials` asks an OAuth2 token endpoint, `WithTokenProvider(ct => ...)` calls yours, and
-`WithAccessToken(token)` holds one static token.
-Only a provider is renewed (see "Token Renewal" in `SecurityArchitecture.md`). The hub closes the
-events stream of a client whose token it was not given a new one for, and a static token's client is closed
-when it expires. `WithTokenRefreshThreshold` sets how far ahead of the expiry the renewal starts.
+MessagePack is the recommended default: it takes any POCO, without attributes or schema. JSON is slower to produce, and
+readable on the wire with `WithJsonSerialization(compress: false)`. Arrow carries `RecordBatch`. For another format,
+implement the two methods of `IBatchSerializer<T>` and pass it to `WithSerializer`; the overload that takes
+`maxBatchBytes => ...` gives your serializer the bound set by `WithMaxBatchBytes`.
 
-When the hub refuses a token with a `401`, the client asks the provider for another and sends the request again, once. A
-provider of your own that caches is not told which token was refused: until it returns another, the `401` is raised.
+Both ends use the same serializer with the same settings. The builder carries the item type, so a serializer that cannot
+carry it does not compile, rather than failing on the first batch.
 
-A host that owns the rights of its clients (its own `IClientIdentityProvider` on the hub) and changes
-them while they run applies the change without waiting for a renewal, with `client.RefreshRegistrationAsync()`.
-The client registers again under the same id, with the groups its identity holds now and a token from its
-provider, and returns once the hub has recorded both. It stays reachable and its transfers are not
-interrupted; the hub ends those the new groups no longer allow.
+## Network
 
-It raises:
+The client uses the system's proxy, with its exclusions and PAC script, and answers a Negotiate or NTLM challenge with the
+identity of the process; under a service account, that is the account's or the machine's. A Basic challenge goes
+unanswered. `ConfigureHttpHandler` changes that, for the hub and for the token requests of `WithClientCredentials`:
 
-- `InvalidOperationException` when the client is not connected, or its lost connection cannot reach the hub;
-- the hub's refusal when the identity holds no group, whether the connection is lost or not; the registration stays as
-  it was.
-
-`IsRegisteredAsync()` asks the hub whether it still knows the client. It answers `false` when the hub has
-forgotten it (a restart, an eviction); the next presence heartbeat registers it again, and
-`RefreshRegistrationAsync()` does so at once.
-
-### Write transport
-A write stream (the sender's data, the receiver's acknowledgements) goes over a WebSocket where the path to the hub
-carries one, and over short POST requests (segments) otherwise. `WithWriteTransport(policy)` decides:
-
-| Policy | Where the path carries no WebSocket |
-|---|---|
-| `PreferWebSocket` (default) | segments for the rest of the transfer, with a warning in the log |
-| `RequireWebSocket` | the transfer fails (`TransferFailedException`) |
-| `SegmentsOnly` | never asks for an upgrade |
-
-`GetTransfers()` reports `TransferInfo.WriteTransport` (`WebSocket` or `Segments`; null before the first opening) and
-`TransferInfo.WriteTransportFallback` (why a transfer has no WebSocket; null otherwise). A proxy in front of the hub
-must relay the upgrade: see the hub's README.
-
-`.WithWriteTransportProbe()`, off by default, has the client prove after each registration what the path carries of a
-write stream, for the hub to tell its `IHubProgressMonitor` before any transfer; the client logs the outcome. It costs up
-to 5 s per registration on a path that accepts the upgrade without relaying it, and each transfer still finds its own
-transport.
-
-### Network
-Every request of a client goes through one `SocketsHttpHandler`: its control plane, its data streams and their
-WebSockets. It takes the system's proxy, with its exclusions and PAC script, and answers a proxy's Negotiate or NTLM
-challenge with the process's identity. A Basic challenge goes unanswered.
-`ConfigureHttpHandler`, on both builders, changes that, and sets a client certificate or a private certificate
-authority:
 ```csharp
 .ConfigureHttpHandler(handler =>
 {
@@ -182,93 +286,36 @@ authority:
     };
 })
 ```
-Under a service account or `LocalSystem`, the identity a proxy receives is that account's or the machine's: set
-`DefaultProxyCredentials` to null where no proxy should receive it. A `Proxy` set here replaces the system's, with its
-exclusions and PAC script, for every request, and is answered with the process's identity unless it carries
-`Credentials` of its own.
 
-`Build()` refuses a handler that keeps cookies or decompresses responses, naming the setting. `WithClientCredentials`
-asks for its tokens through the same handler, so what is set here for the hub, a `ConnectCallback` included, applies to
-the identity provider too. Given an `HttpClient` of its own (its last parameter), it uses that one, which the caller
-keeps and disposes.
+- A `Proxy` set here replaces the system's for every request, and receives the process's identity unless it has
+  `Credentials` of its own.
+- `Build()` refuses a handler that keeps cookies or decompresses responses.
+- `WithClientCredentials` takes an `HttpClient` of yours as its last parameter, for an identity provider reached another
+  way. You keep it and dispose it.
 
-For integration tests (such as `TestServer.CreateHandler()`) or custom `DelegatingHandler` pipelines, pass the handler
-directly with `WithHttpMessageHandler(handler, disposeHandler: false)`. It is mutually exclusive with
-`ConfigureHttpHandler`, applies the same cookie and decompression check to any wrapped `SocketsHttpHandler` or
-`HttpClientHandler`, and pairs with `WriteTransportPolicy.SegmentsOnly` under `TestServer` (which does not relay
-WebSocket upgrades through `CreateHandler()`).
+### WebSocket or segments
 
-### End-to-end encryption
+What a client writes (a sender's data, a receiver's acknowledgements) goes over a WebSocket where the path to the hub
+carries one, and over short POST requests, the segments, otherwise.
 
-By default a batch crosses the hub in clear, under whatever TLS each hop has. `WithEndToEndEncryption()`, set alike
-on both ends, seals every batch so that the hub, and whoever terminates TLS on the way, forward bytes they cannot
-read:
+| `WithWriteTransport` | Where the path carries no WebSocket |
+|---|---|
+| `PreferWebSocket` (default) | segments for the rest of the transfer, with a warning in the log |
+| `RequireWebSocket` | the transfer fails |
+| `SegmentsOnly` | never asks for one |
 
-```csharp
-var client = new TransportRClientBuilder<Order>()
-    .WithUrl(hubUrl)
-    .WithMessagePackSerialization()
-    .WithEndToEndEncryption(peerId => nodeKey) // 32 bytes from this node's own configuration
-    .Build();
-```
+`TransferInfo.WriteTransport` says what a transfer uses, and `WriteTransportFallback` why it has no WebSocket. A proxy in
+front of the hub has to relay the upgrade
+(["In front of the hub"](https://github.com/nicopon/TransportR/blob/main/src/TransportR.Hub/README.md#in-front-of-the-hub)).
 
-- **Without a pre-shared key** it protects against whoever reads the path, not against a hub that rewrites it.
-- **With one**, a hub that rewrites, truncates or reroutes a transfer makes it fail; it never ends in a false success.
+`WithWriteTransportProbe()`, off by default, checks the path after each registration, before any transfer: the client logs
+the outcome and the hub gives it to its `IHubProgressMonitor`. It takes up to 5 s on a path that accepts the upgrade
+without relaying it, and each transfer still finds its own transport.
 
-The hub still sees who talks to whom, when and how much. What each level protects, and against whom, is under
-"End-to-End Encryption" in `SecurityArchitecture.md`.
+## Dependency injection and tests
 
-#### Deploying it
-
-With a key per pair, give each node a stable identifier via `WithClientId(Guid)` and look the peer's client id up:
-```csharp
-builder
-    .WithClientId(nodeId)
-    // keys: a Dictionary<Guid, byte[]> read from this node's own configuration, one key per peer
-    .WithEndToEndEncryption(peerId => keys.GetValueOrDefault(peerId));
-```
-- **Generate a key** with `openssl rand -base64 32`, and give it to both nodes of the pair.
-- **Roll it out** in two steps: upgrade both nodes, then enable encryption on both together.
-- **No rotation**: change a key on both nodes together. A transfer under way keeps the key it started with.
-- **Check it** with `GetTransfers()[i].Protection`.
-- **When it fails**, see "Troubleshooting".
-
-### Serialization
-MessagePack is the recommended default: it takes any POCO without attributes or schema. JSON is slower
-to produce, and can be sent uncompressed for debugging (`WithJsonSerialization(compress: false)`).
-Both ends of a
-transfer must use the same serializer and settings: a batch the receiver cannot decode fails the transfer.
-Any other format is an `IBatchSerializer<T>` away (`WithSerializer(maxBatchBytes => ...)` gives your serializer the bound configured by `WithMaxBatchBytes`).
-
-The builder carries the item type, so a serializer that cannot carry it is not an overload that
-exists: `new TransportRClientBuilder<string>().WithArrowSerialization()` does not compile, rather
-than building a client that fails on its first batch.
-
-## Contracts
-
-`TransportRClient<T>` implements `IDataSender<T>` and `IDataReceiver<T>`; a serializer of your own implements the two
-methods of `IBatchSerializer<T>`. Their XML documentation says what each member returns, raises and expects.
-
-Pass `disposeWhenCompleted: true` only when the handler awaits the whole transfer in its body (never for hand-off handlers that return early); with the default `false`, the client logs a warning if a handler finishes after the session ended without disposing its handle.
-`WithHandshakeTimeout(TimeSpan)` configures the per-transfer handshake timeout (20 s default, up to 5 min).
-`Send<T>` and `ByteSend` expose `ReceiverId`; `Receive<T>` and `ByteReceive` expose `SenderId`; `TransferInfo` exposes `PeerId`.
-
-### Byte streams
-
-The handles of a byte-stream transfer, which `ByteStreamClient` opens: raw bytes, no item type and no
-serializer. `ByteSend` has `WriteAsync(ReadOnlyMemory<byte>)`, `CopyFromAsync(Stream)` and `CompleteAsync`;
-`ByteReceive` has `ReadAsync(Memory<byte>)`, `CopyToAsync(Stream)` and `WaitForCompletionAsync`. Both are
-abstract, like `Send<T>` and `Receive<T>`, and are disposed once the transfer has ended. `ByteStreamClient`
-implements `IByteSender` and `IByteReceiver`: the members of `IDataSender<T>` and `IDataReceiver<T>` over these
-handles, without a batch size.
-
-### Dependency injection and `TimeProvider`
-
-Register a singleton client in ASP.NET Core or Generic Host applications with `AddTransportRClient<T>` or
-`AddByteStreamClient`. Both extensions pre-wire `ILoggerFactory` and `TimeProvider` from the container (which
-`configure` may override) and register `IDataSender<T>` / `IDataReceiver<T>` for typed clients,
-`IByteSender` / `IByteReceiver` for byte-stream clients, and `IDataClient` (`TryAddSingleton`, so the first client wins);
-the host calls `ConnectAsync` (for example from a `BackgroundService`).
+`AddTransportRClient<T>` and `AddByteStreamClient` register a singleton client that takes the container's `ILoggerFactory`
+and `TimeProvider`:
 
 ```csharp
 builder.Services.AddTransportRClient<Order>((sp, client) => client
@@ -276,50 +323,23 @@ builder.Services.AddTransportRClient<Order>((sp, client) => client
     .WithMessagePackSerialization());
 ```
 
-For deterministic unit tests over timeouts, heartbeats, batch flushes, or token renewal, supply a fake clock via
-`WithTimeProvider(TimeProvider)`.
+Inject `IDataSender<T>`, `IDataReceiver<T>`, `IByteSender` or `IByteReceiver`. The container disposes the client; your
+code connects it, from a `BackgroundService` for instance.
 
-### Failures
+In a test, `WithHttpMessageHandler(handler, disposeHandler: false)` takes the handler of a `TestServer`, with
+`WriteTransportPolicy.SegmentsOnly` since that handler relays no WebSocket; it excludes `ConfigureHttpHandler`.
+`WithTimeProvider` takes a fake clock. The hub's README has
+[a whole example](https://github.com/nicopon/TransportR/blob/main/src/TransportR.Hub/README.md#testing).
 
-A request the hub refuses or cannot carry out throws `HubRequestFailedException`, and a transfer that ends without
-delivering its data throws `TransferFailedException` (carrying `InnerException` when a public serializer or timeout
-exception caused the failure). Each carries a `Category`; the message stays generic, and the detail is in the hub's log.
+## Observability
 
-| `HubRequestFailedException.Category` | |
-|---|---|
-| `Refused` | An unknown target, one out of the caller's rights and one that is gone alike, on purpose; the caller's own registration refused; a route reserved to the host |
-| `RateLimited` | A ceiling of the hub's (429); retry once a transfer has ended |
-| `HandshakeTimedOut` | The handshake, or the hub's answer to the request, did not come within the handshake timeout |
-| `TargetRefusedOrFailedToPrepare` | A client asked to take part refused, or its handler failed |
-| `EndedDuringHandshake` | The hub ended the transfer before its handshake completed |
-| `Other` | The hub's answer to a transfer request named no instance to go to, or no transfer |
-
-| `TransferFailedException.Category` | |
-|---|---|
-| `EndedByHub` | The host, a reaper or a withdrawn right ended it, or the hub refuses its stream |
-| `AbandonedByPeer` | The other end gave up; the message says why |
-| `AcknowledgementTimedOut` | Nothing acknowledged for `WithAcknowledgementTimeout`, or, on a receiver, the transfer did not close within it |
-| `HandleReleased` | This end's handle was released first |
-| `UndecodableOrUnserializableBatch` | A batch this end could not serialize, or decode: both ends must use the same serializer and settings |
-| `ProtocolViolation` | What arrived breaks the wire protocol |
-| `EndToEndEncryptionFailed` | The two ends are not set alike for end-to-end encryption, or a sealed batch, key confirmation or receipt does not verify |
-| `Other` | `RequireWebSocket`, and the path to the hub carries no WebSocket |
-
-A request that fails on the way, or whose answer is not the hub's, throws an `HttpRequestException`. Its
-`HttpRequestError` is `InvalidResponse` for a 409 whose category the client cannot read, and for an accepted request
-whose body it cannot read.
-
-### Observability
-
-Both clients emit distributed tracing spans under `TransportRClientDiagnostics.ActivitySourceName` (`"TransportR.Client"`):
-`transportr.client.init_transfer` around `InitTransferAsync`, with W3C `traceparent`/`tracestate` headers propagated on
-WebSocket upgrades as well as HTTP requests. Use `GetTransfers()` (`TransferInfo`) for per-transfer counters, duration,
-transport, and protection status.
+- **`GetTransfers()`** gives each transfer's counters, duration, peer, transport and protection.
+- **Tracing**: the activity source `TransportRClientDiagnostics.ActivitySourceName` (`"TransportR.Client"`) has a span
+  around `InitTransferAsync`, `transportr.client.init_transfer`. The W3C context goes with every request and upgrade.
 
 ## Troubleshooting
 
-The hub never says why it refuses: the reason is in its log. The client's log (`WithLoggerFactory`) names most other
-causes. "Failures" lists the categories.
+The client's log (`WithLoggerFactory`) names most causes; why the hub refuses is in the hub's log only.
 
 ### Connecting
 
@@ -349,7 +369,7 @@ causes. "Failures" lists the categories.
 | `AcknowledgementTimedOut`, receiver connected | Its consumer paused that long with a full buffer: raise the sender's `WithAcknowledgementTimeout` |
 | Memory grows at one end | Set both bounds: `WithMaxInFlightBatches` on the sender, `WithReceiveCapacity` on the receiver |
 | Regular cuts, though the transfer completes | A front end's idle limit is under the 15 s between two keepalives |
-| `TransferInfo.WriteTransportFallback` is set | The front end carries no WebSocket; the property says why ("In front of the hub" in the hub's README) |
+| `TransferInfo.WriteTransportFallback` is set | The front end carries no WebSocket; the property says why ([proxy requirements](https://github.com/nicopon/TransportR/blob/main/src/TransportR.Hub/README.md#in-front-of-the-hub)) |
 
 ### With end-to-end encryption
 
